@@ -5,7 +5,7 @@
 //!
 //! Units: everything is in 96-dpi pixels (DIPs) once read: twips / 15, half points × 2/3, EMU / 9525.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 use roxmltree::{Document as Xml, Node};
@@ -62,9 +62,13 @@ pub struct RunProps {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub strike: Option<bool>,
+    /// A double line through (drawn as one): turning one of the two off leaves the other.
+    pub dstrike: Option<bool>,
     /// 0xRRGGBB; `Some(None)` = "auto" (black on the white page).
     pub color: Option<Option<u32>>,
     pub highlight: Option<Option<u32>>,
+    /// The shading behind the run, which its highlight goes over.
+    pub shade: Option<Option<u32>>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
     pub vert: Option<Option<Vert>>,
@@ -76,7 +80,14 @@ impl RunProps {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(font, size, bold, italic, underline, strike, color, highlight, caps, small_caps, vert, hidden);
+        take!(font, size, bold, italic, underline, strike, dstrike, color, highlight, shade, caps, small_caps, vert, hidden);
+    }
+    pub fn struck(&self) -> bool {
+        self.strike == Some(true) || self.dstrike == Some(true)
+    }
+    /// What's behind the run: its highlight, else its shading.
+    pub fn back(&self) -> Option<u32> {
+        self.highlight.flatten().or(self.shade.flatten())
     }
     pub fn size_px(&self) -> f32 {
         let s = pt(self.size.unwrap_or(11.0));
@@ -123,6 +134,8 @@ pub struct ParaProps {
     pub tabs: Option<Vec<Tab>>,
     /// Lines snap to the section's document grid (on unless a paragraph says otherwise).
     pub snap: Option<bool>,
+    /// Right to left: it starts at the right, and its left indent is from there.
+    pub rtl: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,7 +158,7 @@ impl ParaProps {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(align, left, right, first, before, after, line, keep_next, break_before, widow, contextual, shading, border_top, border_bottom, num, snap);
+        take!(align, left, right, first, before, after, line, keep_next, break_before, widow, contextual, shading, border_top, border_bottom, num, snap, rtl);
         // Tab stops add up through the levels; a "clear" removes one from under it.
         if let Some(t) = &o.tabs {
             let mut all = self.tabs.take().unwrap_or_default();
@@ -163,7 +176,8 @@ impl ParaProps {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
-    Page,
+    /// The page's number, in a format of the field's own (`PAGE \* roman`) or the section's.
+    Page(Option<&'static str>),
     Pages,
 }
 
@@ -195,10 +209,39 @@ pub enum YFrom {
     Paragraph,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Image {
+/// A picture as it's drawn: which part of it (`crop`), turned and mirrored about its middle.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Pic {
     /// The picture's part in the package ("word/media/image1.png"); empty = none could be found.
     pub part: String,
+    /// Its place before it's turned: in its `Image`'s box, on the page once laid out.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// How much is cut off its left, top, right and bottom, as shares of it (less than nothing = room added).
+    pub crop: [f32; 4],
+    /// Degrees clockwise.
+    pub turn: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl Pic {
+    pub fn moved(&self, dx: f32, dy: f32, k: f32) -> Pic {
+        Pic { x: self.x * k + dx, y: self.y * k + dy, w: self.w * k, h: self.h * k, ..self.clone() }
+    }
+    /// The room it takes once turned.
+    fn room(&self) -> (f32, f32) {
+        let (s, c) = self.turn.to_radians().sin_cos();
+        ((self.w * c).abs() + (self.h * s).abs(), (self.w * s).abs() + (self.h * c).abs())
+    }
+}
+
+/// A picture, or a group of them, in the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub pics: Vec<Pic>,
     pub w: f32,
     pub h: f32,
     pub place: Place,
@@ -277,6 +320,8 @@ pub struct Row {
     /// (height, exact?).
     pub height: Option<(f32, bool)>,
     pub header: bool,
+    /// Kept on one page when it fits one (`cantSplit`).
+    pub whole: bool,
     /// Grid columns skipped before the first cell.
     pub before: usize,
 }
@@ -315,6 +360,9 @@ pub struct Section {
     pub continuous: bool,
     /// An East Asian document grid's line pitch: every line takes a whole number of these.
     pub grid: Option<f32>,
+    /// The number its first page has (else it goes on from the page before), and how page numbers are written.
+    pub page_start: Option<i64>,
+    pub page_fmt: String,
     pub blocks: Vec<Block>,
 }
 
@@ -332,6 +380,8 @@ impl Default for Section {
             title_page: false,
             continuous: false,
             grid: None,
+            page_start: None,
+            page_fmt: "decimal".into(),
             blocks: Vec::new(),
         }
     }
@@ -364,7 +414,7 @@ impl Package {
         }
         let mut s = String::new();
         f.take(MAX_PART).read_to_string(&mut s).ok()?;
-        Some(s)
+        Some(if s.contains(STRICT) { transitional(s) } else { s })
     }
 
     fn bytes(&mut self, name: &str) -> Option<Vec<u8>> {
@@ -390,6 +440,22 @@ impl Package {
             .filter_map(|n| Some((n.attribute("Id")?.to_string(), resolve(dir, n.attribute("Target")?))))
             .collect()
     }
+}
+
+/// "Strict Open XML" documents say the same things in namespaces of their own.
+const STRICT: &str = "http://purl.oclc.org/ooxml/";
+
+/// A strict part with the usual namespaces.
+fn transitional(s: String) -> String {
+    [
+        ("wordprocessingml/main", W),
+        ("officeDocument/relationships", R),
+        ("drawingml/main", A),
+        ("drawingml/wordprocessingDrawing", WP),
+        ("drawingml/picture", "http://schemas.openxmlformats.org/drawingml/2006/picture"),
+    ]
+    .iter()
+    .fold(s, |s, (from, to)| s.replace(&format!("{STRICT}{from}"), to))
 }
 
 /// "media/image1.png" from "word" -> "word/media/image1.png"; "../x" climbs; "/word/x" is absolute.
@@ -486,9 +552,27 @@ fn border(n: &Node) -> Option<Border> {
     Some(Border { width: pt(sz / 8.0) * if double { 2.5 } else { 1.0 }, color, space: pt(num(wattr(n, "space")).unwrap_or(0.0)) })
 }
 
+/// What a shading fills with; Some(None) = nothing. A pattern is its two colours mixed.
 fn shading(n: &Node) -> Option<Option<u32>> {
-    let fill = wattr(n, "fill")?;
-    Some(if fill == "auto" { None } else { hex(fill) })
+    let fill = wattr(n, "fill").and_then(hex);
+    let share = match wval(n) {
+        Some("solid") => 1.0,
+        Some(v) => v.strip_prefix("pct").and_then(|p| p.parse::<f32>().ok()).map_or(0.0, |p| (p / 100.0).min(1.0)),
+        None => 0.0,
+    };
+    if share <= 0.0 {
+        return wattr(n, "fill").map(|_| fill);
+    }
+    let (ink, paper) = (wattr(n, "color").and_then(hex).unwrap_or(0), fill.unwrap_or(0xFFFFFF));
+    let mix = |s: u32| ((ink >> s & 255) as f32 * share + (paper >> s & 255) as f32 * (1.0 - share)).round() as u32;
+    Some(Some(mix(16) << 16 | mix(8) << 8 | mix(0)))
+}
+
+/// A font size in points: half points, or a measure with its unit (strict documents).
+fn font_size(s: Option<&str>) -> Option<f32> {
+    let v = num(s)?;
+    let unit = s.is_some_and(|s| s.trim().ends_with(|c: char| c.is_ascii_alphabetic()));
+    Some(if unit { v / 20.0 } else { v / 2.0 }).filter(|&v| v > 0.0)
 }
 
 // --- Styles -----------------------------------------------------------------------------------------
@@ -505,6 +589,118 @@ struct Style {
 struct TableLook {
     borders: Option<TableBorders>,
     margins: Option<Sides<Option<f32>>>,
+    /// How parts of the table look ("firstRow", "band1Horz"...), and every cell ("wholeTable").
+    parts: HashMap<String, PartLook>,
+    /// Rows and columns in a band.
+    row_band: Option<usize>,
+    col_band: Option<usize>,
+}
+
+/// A table style's look for some of its cells.
+#[derive(Default, Clone)]
+struct PartLook {
+    para: ParaProps,
+    run: RunProps,
+    shading: Option<Option<u32>>,
+    /// Round the part's outside, and between its cells.
+    sides: Sides<Option<Option<Border>>>,
+    inside_h: Option<Option<Border>>,
+    inside_v: Option<Option<Border>>,
+    valign: Option<VAlign>,
+}
+
+impl PartLook {
+    fn over(&mut self, o: &PartLook) {
+        self.para.over(&o.para);
+        self.run.over(&o.run);
+        macro_rules! take {
+            ($($($f:ident).+),*) => { $( if o.$($f).+.is_some() { self.$($f).+ = o.$($f).+; } )* };
+        }
+        take!(shading, sides.top, sides.left, sides.bottom, sides.right, inside_h, inside_v, valign);
+    }
+}
+
+/// Which of a table's styled parts are on (`tblLook`).
+struct TableParts {
+    first_row: bool,
+    last_row: bool,
+    first_col: bool,
+    last_col: bool,
+    row_bands: bool,
+    col_bands: bool,
+}
+
+impl TableParts {
+    fn read(n: Option<Node>) -> TableParts {
+        let bits = n.and_then(|n| wval(&n)).and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0x04A0);
+        let has = |name: &str, bit: u32| n.and_then(|n| wattr(&n, name)).map_or(bits & bit != 0, |v| v == "1" || v == "true" || v == "on");
+        TableParts {
+            first_row: has("firstRow", 0x20),
+            last_row: has("lastRow", 0x40),
+            first_col: has("firstColumn", 0x80),
+            last_col: has("lastColumn", 0x100),
+            row_bands: !has("noHBand", 0x200),
+            col_bands: !has("noVBand", 0x400),
+        }
+    }
+}
+
+impl TableLook {
+    /// How the cell at row `r` of `rows`, columns `c..c + span` of `cols`, looks: the parts it's in, one over another in
+    /// Word's order. Its `sides` are its own.
+    fn cell(&self, on: &TableParts, (r, rows): (usize, usize), (c, span, cols): (usize, usize, usize)) -> PartLook {
+        let mut out = PartLook::default();
+        let c1 = c + span.max(1);
+        let mut part = |name: &str, rs: (usize, usize), cs: (usize, usize)| {
+            let Some(p) = self.parts.get(name) else { return };
+            // Its edges are the part's where it's at the part's edge, else those between the part's cells.
+            let own = PartLook {
+                sides: Sides {
+                    top: if r == rs.0 { p.sides.top } else { p.inside_h },
+                    bottom: if r + 1 >= rs.1 { p.sides.bottom } else { p.inside_h },
+                    left: if c == cs.0 { p.sides.left } else { p.inside_v },
+                    right: if c1 >= cs.1 { p.sides.right } else { p.inside_v },
+                },
+                ..p.clone()
+            };
+            out.over(&own);
+        };
+        part("wholeTable", (0, rows), (0, cols));
+        let (top, left) = (on.first_row as usize, on.first_col as usize);
+        let (bottom, right) = (rows - (on.last_row as usize).min(rows), cols - (on.last_col as usize).min(cols));
+        if on.col_bands && c >= left && c < right {
+            let n = self.col_band.unwrap_or(1).max(1);
+            let k = (c - left) / n;
+            let from = left + k * n;
+            part(if k % 2 == 0 { "band1Vert" } else { "band2Vert" }, (top, bottom), (from, (from + n).min(right)));
+        }
+        if on.row_bands && r >= top && r < bottom {
+            let n = self.row_band.unwrap_or(1).max(1);
+            let k = (r - top) / n;
+            let from = top + k * n;
+            part(if k % 2 == 0 { "band1Horz" } else { "band2Horz" }, (from, (from + n).min(bottom)), (0, cols));
+        }
+        let (is_top, is_bottom) = (on.first_row && r == 0, on.last_row && r + 1 == rows);
+        let (is_left, is_right) = (on.first_col && c == 0, on.last_col && c1 >= cols);
+        if is_top {
+            part("firstRow", (0, 1), (0, cols));
+        }
+        if is_bottom {
+            part("lastRow", (rows - 1, rows), (0, cols));
+        }
+        if is_left {
+            part("firstCol", (0, rows), (0, 1));
+        }
+        if is_right {
+            part("lastCol", (0, rows), (cols - 1, cols));
+        }
+        for (here, name) in [(is_top && is_left, "nwCell"), (is_top && is_right, "neCell"), (is_bottom && is_left, "swCell"), (is_bottom && is_right, "seCell")] {
+            if here {
+                part(name, (r, r + 1), (c, c1));
+            }
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -562,6 +758,11 @@ impl Styles {
             if s.table.margins.is_some() {
                 t.margins = s.table.margins;
             }
+            t.row_band = s.table.row_band.or(t.row_band);
+            t.col_band = s.table.col_band.or(t.col_band);
+            for (name, p) in &s.table.parts {
+                t.parts.entry(name.clone()).or_default().over(p);
+            }
             p.over(&s.para);
             r.over(&s.run);
         }
@@ -583,10 +784,11 @@ fn read_run_props(n: &Node, theme: &Theme) -> RunProps {
                     .or_else(|| wattr(&c, "hAnsi").map(str::to_string))
                     .or(r.font);
             }
-            "sz" => r.size = num(wval(&c)).map(|v| v / 2.0).filter(|&v| v > 0.0).or(r.size),
+            "sz" => r.size = font_size(wval(&c)).or(r.size),
             "b" => r.bold = Some(on(&c)),
             "i" => r.italic = Some(on(&c)),
-            "strike" | "dstrike" => r.strike = Some(on(&c)),
+            "strike" => r.strike = Some(on(&c)),
+            "dstrike" => r.dstrike = Some(on(&c)),
             "u" => r.underline = Some(on(&c)),
             "caps" => r.caps = Some(on(&c)),
             "smallCaps" => r.small_caps = Some(on(&c)),
@@ -595,7 +797,7 @@ fn read_run_props(n: &Node, theme: &Theme) -> RunProps {
             "highlight" => r.highlight = Some(wval(&c).and_then(highlight)),
             "shd" => {
                 if let Some(s) = shading(&c) {
-                    r.highlight = Some(s);
+                    r.shade = Some(s);
                 }
             }
             "vertAlign" => {
@@ -655,6 +857,7 @@ fn read_para_props(n: &Node) -> ParaProps {
             "widowControl" => p.widow = Some(on(&c)),
             "contextualSpacing" => p.contextual = Some(on(&c)),
             "snapToGrid" => p.snap = Some(on(&c)),
+            "bidi" => p.rtl = Some(on(&c)),
             "shd" => p.shading = shading(&c).or(p.shading),
             "pBdr" => {
                 if let Some(b) = w(&c, "top") {
@@ -714,6 +917,39 @@ fn read_margins(n: &Node) -> Sides<Option<f32>> {
     Sides { top: m("top"), left: m("left").or_else(|| m("start")), bottom: m("bottom"), right: m("right").or_else(|| m("end")) }
 }
 
+/// The look a table style gives its cells (`n` = the style itself) or some of them (`tblStylePr`).
+fn read_part_look(n: &Node, theme: &Theme) -> PartLook {
+    let mut p = PartLook::default();
+    if let Some(b) = w(n, "tblPr").and_then(|t| w(&t, "tblBorders")) {
+        read_part_borders(&b, &mut p);
+    }
+    if let Some(tc) = w(n, "tcPr") {
+        if let Some(b) = w(&tc, "tcBorders") {
+            read_part_borders(&b, &mut p);
+        }
+        p.shading = w(&tc, "shd").and_then(|s| shading(&s));
+        p.valign = w(&tc, "vAlign").map(|v| read_valign(&v));
+    }
+    p.para = w(n, "pPr").map(|n| read_para_props(&n)).unwrap_or_default();
+    p.run = w(n, "rPr").map(|n| read_run_props(&n, theme)).unwrap_or_default();
+    p
+}
+
+fn read_part_borders(b: &Node, p: &mut PartLook) {
+    let side = |n: &str| w(b, n).map(|c| border(&c));
+    p.sides = Sides { top: side("top"), left: side("left").or_else(|| side("start")), bottom: side("bottom"), right: side("right").or_else(|| side("end")) };
+    p.inside_h = side("insideH");
+    p.inside_v = side("insideV");
+}
+
+fn read_valign(n: &Node) -> VAlign {
+    match wval(n) {
+        Some("center") => VAlign::Center,
+        Some("bottom") => VAlign::Bottom,
+        _ => VAlign::Top,
+    }
+}
+
 fn read_styles(s: &str, theme: &Theme) -> Styles {
     let mut out = Styles::default();
     let Ok(x) = Xml::parse(s) else { return out };
@@ -746,6 +982,21 @@ fn read_styles(s: &str, theme: &Theme) -> Styles {
         if let Some(tp) = w(&st, "tblPr") {
             s.table.borders = w(&tp, "tblBorders").map(|b| read_table_borders(&b));
             s.table.margins = w(&tp, "tblCellMar").map(|m| read_margins(&m));
+            let band = |n: &str| w(&tp, n).and_then(|b| num(wval(&b))).map(|v| v as usize);
+            s.table.row_band = band("tblStyleRowBandSize");
+            s.table.col_band = band("tblStyleColBandSize");
+        }
+        if kind == "table" {
+            // (Its borders, paragraphs and runs are read above.)
+            let own = read_part_look(&st, theme);
+            if own.shading.is_some() || own.valign.is_some() {
+                s.table.parts.insert("wholeTable".into(), PartLook { shading: own.shading, valign: own.valign, ..Default::default() });
+            }
+            for p in st.children().filter(|c| is(c, W, "tblStylePr")) {
+                if let Some(name) = wattr(&p, "type") {
+                    s.table.parts.entry(name.to_string()).or_default().over(&read_part_look(&p, theme));
+                }
+            }
         }
         out.by_id.insert(id.to_string(), s);
     }
@@ -776,50 +1027,98 @@ struct Level {
     run: RunProps,
     /// What follows the label: a tab (default), a space or nothing.
     suffix: String,
+    /// Counts from its start again after a level above this one (1 = the first); 0 = never. Else after any above it.
+    restart: Option<usize>,
+    /// Every number in its label is written 1, 2, 3 (`isLgl`).
+    legal: bool,
+}
+
+/// A list a paragraph can be in: Word counts by the definition it's made from, so two lists of one definition go on from
+/// each other unless one says where it starts.
+#[derive(Clone, Default)]
+struct List {
+    definition: String,
+    levels: Vec<Level>,
+    starts: HashMap<usize, i64>,
 }
 
 #[derive(Default)]
 struct Numbering {
-    /// numId -> (abstract levels, start overrides per level).
-    nums: HashMap<u32, (Vec<Level>, HashMap<usize, i64>)>,
-    counters: HashMap<u32, [Option<i64>; 9]>,
+    nums: HashMap<u32, List>,
+    /// Where each definition's levels have got to.
+    counters: HashMap<String, [Option<i64>; 9]>,
+    /// (Lists' levels whose own start has been used.)
+    started: HashSet<(u32, usize)>,
 }
 
-fn read_numbering(s: &str, theme: &Theme) -> Numbering {
+fn read_level(l: &Node, theme: &Theme) -> Level {
+    let text = |name: &str| w(l, name).and_then(|n| wval(&n));
+    Level {
+        start: num(text("start")).unwrap_or(1.0) as i64,
+        fmt: text("numFmt").unwrap_or("decimal").to_string(),
+        text: text("lvlText").unwrap_or("").to_string(),
+        para: w(l, "pPr").map(|n| read_para_props(&n)).unwrap_or_default(),
+        run: w(l, "rPr").map(|n| read_run_props(&n, theme)).unwrap_or_default(),
+        suffix: text("suff").unwrap_or("tab").to_string(),
+        restart: num(text("lvlRestart")).map(|v| v as usize),
+        legal: w(l, "isLgl").is_some_and(|n| on(&n)),
+    }
+}
+
+fn read_numbering(s: &str, theme: &Theme, styles: &Styles) -> Numbering {
     let mut out = Numbering::default();
     let Ok(x) = Xml::parse(s) else { return out };
     let root = x.root_element();
+    let level_at = |l: &Node| num(wattr(l, "ilvl")).unwrap_or(0.0) as usize;
     let mut abstracts: HashMap<String, Vec<Level>> = HashMap::new();
+    // A definition can stand for a list style's: which style, and which definition is that style's own.
+    let (mut links, mut owners) = (HashMap::new(), HashMap::new());
     for a in root.children().filter(|c| is(c, W, "abstractNum")) {
         let Some(id) = wattr(&a, "abstractNumId") else { continue };
         let mut levels = vec![Level::default(); 9];
         for l in a.children().filter(|c| is(c, W, "lvl")) {
-            let i = num(wattr(&l, "ilvl")).unwrap_or(0.0) as usize;
-            if i >= 9 {
-                continue;
+            if let Some(at) = levels.get_mut(level_at(&l)) {
+                *at = read_level(&l, theme);
             }
-            levels[i] = Level {
-                start: w(&l, "start").and_then(|n| num(wval(&n))).unwrap_or(1.0) as i64,
-                fmt: w(&l, "numFmt").and_then(|n| wval(&n)).unwrap_or("decimal").to_string(),
-                text: w(&l, "lvlText").and_then(|n| wval(&n)).unwrap_or("").to_string(),
-                para: w(&l, "pPr").map(|n| read_para_props(&n)).unwrap_or_default(),
-                run: w(&l, "rPr").map(|n| read_run_props(&n, theme)).unwrap_or_default(),
-                suffix: w(&l, "suff").and_then(|n| wval(&n)).unwrap_or("tab").to_string(),
-            };
+        }
+        if let Some(s) = w(&a, "numStyleLink").and_then(|n| wval(&n)) {
+            links.insert(id.to_string(), s.to_string());
+        }
+        if let Some(s) = w(&a, "styleLink").and_then(|n| wval(&n)) {
+            owners.insert(s.to_string(), id.to_string());
         }
         abstracts.insert(id.to_string(), levels);
     }
-    for n in root.children().filter(|c| is(c, W, "num")) {
-        let Some(id) = num(wattr(&n, "numId")).map(|v| v as u32) else { continue };
-        let Some(levels) = w(&n, "abstractNumId").and_then(|a| wval(&a)).and_then(|a| abstracts.get(a)) else { continue };
-        let mut overrides = HashMap::new();
-        for o in n.children().filter(|c| is(c, W, "lvlOverride")) {
-            let i = num(wattr(&o, "ilvl")).unwrap_or(0.0) as usize;
-            if let Some(s) = w(&o, "startOverride").and_then(|s| num(wval(&s))) {
-                overrides.insert(i, s as i64);
+    let nums: Vec<(u32, String, Node)> = root
+        .children()
+        .filter(|c| is(c, W, "num"))
+        .filter_map(|n| Some((num(wattr(&n, "numId"))? as u32, w(&n, "abstractNumId").and_then(|a| wval(&a))?.to_string(), n)))
+        .collect();
+    for (id, definition, n) in &nums {
+        let mut definition = definition.clone();
+        if let Some(style) = links.get(&definition) {
+            let by_style = || {
+                let of = styles.chain(style).iter().rev().find_map(|s| s.para.num)?.0;
+                nums.iter().find(|(i, ..)| *i == of).map(|(_, d, _)| d.clone())
+            };
+            if let Some(d) = owners.get(style).cloned().or_else(by_style) {
+                definition = d;
             }
         }
-        out.nums.insert(id, (levels.clone(), overrides));
+        let Some(levels) = abstracts.get(&definition) else { continue };
+        let mut list = List { definition, levels: levels.clone(), starts: HashMap::new() };
+        for o in n.children().filter(|c| is(c, W, "lvlOverride")) {
+            let i = level_at(&o);
+            let Some(at) = list.levels.get_mut(i) else { continue };
+            if let Some(l) = w(&o, "lvl") {
+                *at = read_level(&l, theme);
+                list.starts.insert(i, at.start);
+            }
+            if let Some(s) = w(&o, "startOverride").and_then(|s| num(wval(&s))) {
+                list.starts.insert(i, s as i64);
+            }
+        }
+        out.nums.insert(*id, list);
     }
     out
 }
@@ -844,8 +1143,10 @@ fn letters(n: i64) -> String {
     std::iter::repeat_n(ch, (n / 26 + 1) as usize).collect()
 }
 
-fn format_number(n: i64, fmt: &str) -> String {
+pub fn format_number(n: i64, fmt: &str) -> String {
     match fmt {
+        // (Letters and Roman numerals have no zero.)
+        "lowerLetter" | "upperLetter" | "lowerRoman" | "upperRoman" if !(1..=9999).contains(&n) => n.to_string(),
         "lowerLetter" => letters(n),
         "upperLetter" => letters(n).to_uppercase(),
         "lowerRoman" => roman(n),
@@ -862,6 +1163,11 @@ fn format_number(n: i64, fmt: &str) -> String {
             format!("{n}{s}")
         }
         "none" => String::new(),
+        "numberInDash" => format!("- {n} -"),
+        "chicago" => {
+            let k = (n.max(1) - 1) as usize;
+            ["*", "\u{2020}", "\u{2021}", "\u{A7}"][k % 4].repeat((k / 4 + 1).min(8))
+        }
         _ => n.to_string(),
     }
 }
@@ -890,13 +1196,20 @@ fn is_symbol_font(f: &str) -> bool {
 impl Numbering {
     /// The label of a numbered paragraph at (num, level), counting it.
     fn next(&mut self, id: u32, lvl: usize) -> Option<(String, ParaProps, RunProps, String)> {
-        let (levels, overrides) = self.nums.get(&id)?;
+        let list = self.nums.get(&id)?;
+        let levels = &list.levels;
         let level = levels.get(lvl)?.clone();
-        let starts: Vec<i64> = (0..9).map(|i| overrides.get(&i).copied().unwrap_or(levels[i].start)).collect();
-        let c = self.counters.entry(id).or_insert([None; 9]);
+        let starts: Vec<i64> = (0..9).map(|i| list.starts.get(&i).copied().unwrap_or(levels[i].start)).collect();
+        let c = self.counters.entry(list.definition.clone()).or_insert([None; 9]);
+        // A list with a start of its own begins there; any other goes on from the last of its definition.
+        if list.starts.contains_key(&lvl) && self.started.insert((id, lvl)) {
+            c[lvl] = None;
+        }
         c[lvl] = Some(c[lvl].map_or(starts[lvl], |v| v + 1));
-        for d in c.iter_mut().skip(lvl + 1) {
-            *d = None;
+        for (d, v) in c.iter_mut().enumerate().skip(lvl + 1) {
+            if levels[d].restart.is_none_or(|r| lvl < r) {
+                *v = None;
+            }
         }
         let c = *c;
         let mut text = String::new();
@@ -907,7 +1220,7 @@ impl Numbering {
                 if (1..=9).contains(&k) {
                     let i = k - 1;
                     let v = c[i].unwrap_or(starts[i]);
-                    let fmt = if i == lvl { level.fmt.as_str() } else { levels[i].fmt.as_str() };
+                    let fmt = if level.legal { "decimal" } else { levels[i].fmt.as_str() };
                     text.push_str(&format_number(v, fmt));
                 }
                 continue;
@@ -938,6 +1251,22 @@ struct Reader<'p> {
     /// Headers/footers: PAGE and NUMPAGES fields are drawn per page.
     in_header: bool,
     depth: usize,
+    footnotes: Notes,
+    endnotes: Notes,
+}
+
+/// Footnotes or endnotes, numbered as their marks come.
+struct Notes {
+    next: i64,
+    fmt: String,
+}
+
+impl Notes {
+    /// `kind`: "footnotePr" or "endnotePr", in the document's settings or a section's.
+    fn new(kind: &str, fmt: &str, from: [Option<Node>; 2]) -> Notes {
+        let said = |name: &str| from.iter().flatten().find_map(|n| w(n, kind).and_then(|p| w(&p, name)).and_then(|v| wval(&v)));
+        Notes { next: num(said("numStart")).map_or(1, |v| v as i64), fmt: said("numFmt").unwrap_or(fmt).to_string() }
+    }
 }
 
 /// The layers under a paragraph's own: the table style's, when inside a table.
@@ -1091,8 +1420,7 @@ impl Reader<'_> {
                     self.inlines(content, base, runs);
                 }
             } else if is(&c, W, "fldSimple") {
-                let instr = wattr(&c, "instr").unwrap_or("").trim().to_ascii_uppercase();
-                match field_kind(&instr).filter(|_| self.in_header) {
+                match field_kind(wattr(&c, "instr").unwrap_or("")).filter(|_| self.in_header) {
                     Some(f) => {
                         let rp = c.descendants().find(|n| is(n, W, "rPr")).map(|n| self.run_props(base, n)).unwrap_or_else(|| base.clone());
                         runs.out.push(Inline::Field(f, rp));
@@ -1146,7 +1474,7 @@ impl Reader<'_> {
                         let mut emit = None;
                         if let Some(f) = runs.fields.last_mut() {
                             f.1 = true;
-                            if let Some(k) = field_kind(&f.0.trim().to_ascii_uppercase()).filter(|_| in_header) {
+                            if let Some(k) = field_kind(&f.0).filter(|_| in_header) {
                                 f.2 = true;
                                 emit = Some(k);
                             }
@@ -1156,7 +1484,12 @@ impl Reader<'_> {
                         }
                     }
                     Some("end") => {
-                        runs.fields.pop();
+                        // A field with no stored result (python-docx writes them so): the page numbers still are.
+                        if let Some((instr, false, _)) = runs.fields.pop() {
+                            if let Some(k) = field_kind(&instr).filter(|_| self.in_header && !runs.hidden()) {
+                                runs.out.push(Inline::Field(k, props.clone()));
+                            }
+                        }
                     }
                     _ => {}
                 },
@@ -1190,10 +1523,16 @@ impl Reader<'_> {
                 "drawing" => self.drawing(c, runs),
                 "pict" | "object" => self.pict(c, runs),
                 "footnoteReference" | "endnoteReference" => {
-                    let id = wattr(&c, "id").unwrap_or("");
+                    // (A mark of the writer's own follows as text, and isn't counted.)
+                    if wattr(&c, "customMarkFollows").is_some_and(|v| v == "1" || v == "true" || v == "on") {
+                        continue;
+                    }
+                    let notes = if name == "footnoteReference" { &mut self.footnotes } else { &mut self.endnotes };
+                    let mark = format_number(notes.next, &notes.fmt);
+                    notes.next += 1;
                     let mut p = props.clone();
                     p.vert = Some(Some(Vert::Super));
-                    runs.text(id, &p);
+                    runs.text(&mark, &p);
                 }
                 _ => {}
             }
@@ -1229,12 +1568,29 @@ impl Reader<'_> {
             self.depth -= 1;
             runs.after.extend(blocks);
         }
-        let blip = frame.descendants().find(|n| is(n, A, "blip"));
-        let Some(blip) = blip else { return };
-        if !boxes.is_empty() || !(w > 0.5 && h > 0.5) {
+        if !(w > 0.5 && h > 0.5) {
             return;
         }
-        let part = self.image_part(blip.attribute((R, "embed")).or_else(|| blip.attribute((R, "link"))));
+        let Some(content) = frame.descendants().find(|n| is(n, A, "graphicData")) else { return };
+        let mut pics = Vec::new();
+        let (mut box_w, mut box_h) = (w, h);
+        if let Some(p) = content.children().find(|c| c.tag_name().name() == "pic") {
+            // One picture: the box is it, or the room it takes turned.
+            let mut p = self.pic(p);
+            (p.w, p.h) = (w, h);
+            if is(&frame, WP, "inline") {
+                (box_w, box_h) = p.room();
+            }
+            (p.x, p.y) = ((box_w - w) / 2.0, (box_h - h) / 2.0);
+            pics.push(p);
+        } else {
+            for g in content.children().filter(|c| matches!(c.tag_name().name(), "wgp" | "wpc" | "wsp")) {
+                self.group(g, Some((w, h)), (0.0, 0.0, 1.0, 1.0), &mut pics);
+            }
+        }
+        if pics.is_empty() {
+            return;
+        }
         let mut place = Place::Inline;
         let mut behind = false;
         if is(&frame, WP, "anchor") {
@@ -1260,7 +1616,87 @@ impl Reader<'_> {
                 place = Place::Block;
             }
         }
-        runs.out.push(Inline::Image(Image { part, w, h, place, behind }));
+        runs.out.push(Inline::Image(Image { pics, w: box_w, h: box_h, place, behind }));
+    }
+
+    /// A `pic:pic`, or a shape filled with a picture: the picture, how it's cropped, turned and mirrored, and where it
+    /// says it is (EMU).
+    fn pic(&mut self, n: Node) -> Pic {
+        let child = |n: &Node<'_, '_>, name: &str| -> Option<roxmltree::NodeId> { n.children().find(|c| c.tag_name().name() == name).map(|c| c.id()) };
+        let doc = n.document();
+        let get = |n: &Node, name: &str| child(n, name).and_then(|id| doc.get_node(id));
+        let shape = get(&n, "spPr");
+        let fill = get(&n, "blipFill").or_else(|| shape.and_then(|s| get(&s, "blipFill")));
+        let blip = fill.and_then(|f| get(&f, "blip"));
+        let part = self.image_part(blip.and_then(|b| b.attribute((R, "embed")).or_else(|| b.attribute((R, "link")))));
+        let mut p = Pic { part, ..Default::default() };
+        if let Some(r) = fill.and_then(|f| get(&f, "srcRect")) {
+            let side = |a: &str| r.attribute(a).and_then(|v| match v.strip_suffix('%') {
+                Some(v) => v.parse::<f32>().ok().map(|v| v / 100.0),
+                None => v.parse::<f32>().ok().map(|v| v / 100_000.0),
+            });
+            let c = ["l", "t", "r", "b"].map(|a| side(a).filter(|v| v.is_finite()).unwrap_or(0.0).max(-4.0));
+            if c[0] + c[2] < 0.999 && c[1] + c[3] < 0.999 {
+                p.crop = c;
+            }
+        }
+        if let Some(x) = shape.and_then(|s| get(&s, "xfrm")) {
+            let flag = |a: &str| matches!(x.attribute(a), Some("1" | "true"));
+            (p.flip_h, p.flip_v) = (flag("flipH"), flag("flipV"));
+            p.turn = num(x.attribute("rot")).unwrap_or(0.0) / 60_000.0;
+            let at = |n: &str, a: &str, b: &str| get(&x, n).map_or((0.0, 0.0), |o| (num(o.attribute(a)).unwrap_or(0.0), num(o.attribute(b)).unwrap_or(0.0)));
+            ((p.x, p.y), (p.w, p.h)) = (at("off", "x", "y"), at("ext", "cx", "cy"));
+        }
+        p
+    }
+
+    /// The pictures in a group, where the group puts them. `whole`: the outermost group's size on the page; `map`: how the
+    /// coordinates it's in become the box's pixels (from x, from y, scale across, scale down).
+    fn group(&mut self, g: Node, whole: Option<(f32, f32)>, map: (f32, f32, f32, f32), out: &mut Vec<Pic>) {
+        self.depth += 1;
+        if self.depth <= MAX_DEPTH {
+            let xfrm = g.children().find(|c| matches!(c.tag_name().name(), "grpSpPr")).and_then(|p| p.children().find(|c| c.tag_name().name() == "xfrm"));
+            let at = |n: &str, a: &str, b: &str| {
+                let o = xfrm.and_then(|x| x.children().find(|c| c.tag_name().name() == n))?;
+                Some((num(o.attribute(a))?, num(o.attribute(b))?))
+            };
+            // Its own place, and the coordinates its children are in.
+            let (off, ext) = (at("off", "x", "y").unwrap_or((0.0, 0.0)), at("ext", "cx", "cy"));
+            let (from, size) = (at("chOff", "x", "y").unwrap_or(off), at("chExt", "cx", "cy").or(ext));
+            let (x, y, w, h) = match (whole, ext) {
+                (Some((w, h)), _) => (0.0, 0.0, w, h),
+                (None, Some((w, h))) => ((off.0 - map.0) * map.2, (off.1 - map.1) * map.3, w * map.2, h * map.3),
+                (None, None) => (0.0, 0.0, 0.0, 0.0),
+            };
+            let shape = g.tag_name().name() == "wsp";
+            let size = size.filter(|s| s.0 > 0.0 && s.1 > 0.0).unwrap_or((w * 9525.0, h * 9525.0));
+            let (sx, sy) = (w / size.0.max(1.0), h / size.1.max(1.0));
+            // (`from` shifted by where the group itself is, so a child is one subtraction and one scaling away.)
+            let inner = (from.0 - x / sx.max(1e-9), from.1 - y / sy.max(1e-9), sx, sy);
+            let members: Vec<Node> = if shape { vec![g] } else { g.children().filter(|c| c.is_element()).collect() };
+            for c in members {
+                match c.tag_name().name() {
+                    "pic" | "wsp" => {
+                        let mut p = self.pic(c);
+                        // A plain shape isn't drawn; one alone in its frame fills it.
+                        if c.tag_name().name() == "wsp" && p.part.is_empty() {
+                            continue;
+                        }
+                        if shape {
+                            (p.x, p.y, p.w, p.h) = (0.0, 0.0, w, h);
+                        } else {
+                            (p.x, p.y, p.w, p.h) = ((p.x - inner.0) * sx, (p.y - inner.1) * sy, p.w * sx, p.h * sy);
+                        }
+                        if p.w > 0.5 && p.h > 0.5 {
+                            out.push(p);
+                        }
+                    }
+                    "grpSp" => self.group(c, None, inner, out),
+                    _ => {}
+                }
+            }
+        }
+        self.depth -= 1;
     }
 
     /// VML (older documents, and Word's fallback for shapes): `v:imagedata` pictures and text boxes.
@@ -1283,7 +1719,7 @@ impl Reader<'_> {
             };
             let (Some(w), Some(h)) = (measure("width"), measure("height")) else { continue };
             let part = self.image_part(data.attribute((R, "id")));
-            runs.out.push(Inline::Image(Image { part, w, h, place: Place::Inline, behind: false }));
+            runs.out.push(Inline::Image(Image { pics: vec![Pic { part, w, h, ..Default::default() }], w, h, place: Place::Inline, behind: false }));
         }
     }
 
@@ -1291,7 +1727,11 @@ impl Reader<'_> {
         let tpr = w(&t, "tblPr");
         let style = tpr.and_then(|n| w(&n, "tblStyle")).and_then(|n| wval(&n)).map(str::to_string).or_else(|| self.styles.default_table.clone());
         let (look, tpara, trun) = style.as_deref().map(|s| self.styles.table_of(s)).unwrap_or_default();
-        let ctx = Context { table_para: tpara, table_run: trun };
+        let parts = TableParts::read(tpr.and_then(|n| w(&n, "tblLook")));
+        // The borders the table names itself win over the parts of its style.
+        let named = tpr.and_then(|n| w(&n, "tblBorders"));
+        let own = |a: &str, b: &str| named.is_some_and(|n| w(&n, a).is_some() || !b.is_empty() && w(&n, b).is_some());
+        let own = [own("top", ""), own("left", "start"), own("bottom", ""), own("right", "end"), own("insideH", ""), own("insideV", "")];
         let mut table = Table {
             borders: look.borders.unwrap_or_default(),
             margins: Sides { top: 0.0, left: twips(108.0), bottom: 0.0, right: twips(108.0) },
@@ -1342,13 +1782,15 @@ impl Reader<'_> {
         if let Some(g) = w(&t, "tblGrid") {
             table.cols = g.children().filter(|c| is(c, W, "gridCol")).map(|c| tw(&c, "w").unwrap_or(0.0)).collect();
         }
-        for tr in t.children().filter(|c| is(c, W, "tr")) {
+        let rows: Vec<Node> = t.children().filter(|c| is(c, W, "tr")).collect();
+        for (ri, tr) in rows.iter().enumerate() {
             let mut row = Row::default();
             if let Some(trpr) = w(&tr, "trPr") {
                 if let Some(h) = w(&trpr, "trHeight") {
                     row.height = tw(&h, "val").map(|v| (v, wattr(&h, "hRule") == Some("exact")));
                 }
                 row.header = w(&trpr, "tblHeader").is_some_and(|n| on(&n));
+                row.whole = w(&trpr, "cantSplit").is_some_and(|n| on(&n));
                 row.before = w(&trpr, "gridBefore").and_then(|n| num(wval(&n))).unwrap_or(0.0) as usize;
             }
             let mut tcs: Vec<Node> = Vec::new();
@@ -1361,35 +1803,54 @@ impl Reader<'_> {
                     }
                 }
             }
+            let span_of = |tc: &Node| w(tc, "tcPr").and_then(|p| w(&p, "gridSpan")).and_then(|n| num(wval(&n))).map_or(1, |v| (v as usize).clamp(1, 64));
+            let ends: usize = row.before + tcs.iter().map(span_of).sum::<usize>();
+            let mut col = row.before;
             for tc in tcs {
-                let mut cell = Cell { span: 1, ..Default::default() };
+                let ncols = ends.max(table.cols.len());
+                let mut look = look.cell(&parts, (ri, rows.len()), (col, span_of(&tc), ncols));
+                let s = &mut look.sides;
+                for (side, named) in [
+                    (&mut s.top, if ri == 0 { own[0] } else { own[4] }),
+                    (&mut s.bottom, if ri + 1 == rows.len() { own[2] } else { own[4] }),
+                    (&mut s.left, if col == 0 { own[1] } else { own[5] }),
+                    (&mut s.right, if col + span_of(&tc) >= ncols { own[3] } else { own[5] }),
+                ] {
+                    if named {
+                        *side = None;
+                    }
+                }
+                let mut cell = Cell { span: span_of(&tc), shading: look.shading.flatten(), borders: look.sides, valign: look.valign.unwrap_or_default(), ..Default::default() };
+                col += cell.span;
                 if let Some(tcpr) = w(&tc, "tcPr") {
-                    cell.span = w(&tcpr, "gridSpan").and_then(|n| num(wval(&n))).map_or(1, |v| (v as usize).clamp(1, 64));
                     cell.width = w(&tcpr, "tcW").filter(|n| wattr(n, "type").is_none_or(|t| t == "dxa")).and_then(|n| tw(&n, "w"));
                     cell.vmerge = match w(&tcpr, "vMerge") {
                         Some(v) if wval(&v) == Some("restart") => VMerge::Restart,
                         Some(_) => VMerge::Continue,
                         None => VMerge::No,
                     };
-                    cell.valign = match w(&tcpr, "vAlign").and_then(|n| wval(&n)) {
-                        Some("center") => VAlign::Center,
-                        Some("bottom") => VAlign::Bottom,
-                        _ => VAlign::Top,
-                    };
-                    cell.shading = w(&tcpr, "shd").and_then(|s| shading(&s)).flatten();
+                    if let Some(v) = w(&tcpr, "vAlign") {
+                        cell.valign = read_valign(&v);
+                    }
+                    if let Some(s) = w(&tcpr, "shd").and_then(|s| shading(&s)) {
+                        cell.shading = s;
+                    }
                     if let Some(b) = w(&tcpr, "tcBorders") {
                         let side = |n: &str| w(&b, n).map(|c| border(&c));
                         cell.borders = Sides {
-                            top: side("top"),
-                            left: side("left").or_else(|| side("start")),
-                            bottom: side("bottom"),
-                            right: side("right").or_else(|| side("end")),
+                            top: side("top").or(cell.borders.top),
+                            left: side("left").or_else(|| side("start")).or(cell.borders.left),
+                            bottom: side("bottom").or(cell.borders.bottom),
+                            right: side("right").or_else(|| side("end")).or(cell.borders.right),
                         };
                     }
                     if let Some(m) = w(&tcpr, "tcMar") {
                         cell.margins = read_margins(&m);
                     }
                 }
+                let mut ctx = Context { table_para: tpara.clone(), table_run: trun.clone() };
+                ctx.table_para.over(&look.para);
+                ctx.table_run.over(&look.run);
                 self.blocks(tc, &ctx, &mut cell.blocks);
                 row.cells.push(cell);
             }
@@ -1422,6 +1883,10 @@ impl Reader<'_> {
                 sec.margin.top = 48.0;
                 sec.margin.bottom = 48.0;
             }
+        }
+        if let Some(n) = w(&s, "pgNumType") {
+            sec.page_start = num(wattr(&n, "start")).map(|v| v as i64);
+            sec.page_fmt = wattr(&n, "fmt").unwrap_or("decimal").to_string();
         }
         sec.title_page = w(&s, "titlePg").is_some_and(|n| on(&n));
         sec.grid = w(&s, "docGrid")
@@ -1457,9 +1922,21 @@ impl Reader<'_> {
 }
 
 fn field_kind(instr: &str) -> Option<Field> {
-    let word = instr.split_whitespace().next()?;
-    match word {
-        "PAGE" => Some(Field::Page),
+    let mut words = instr.split_whitespace();
+    match words.next()?.to_ascii_uppercase().as_str() {
+        "PAGE" => {
+            // A format of its own: "PAGE \\* roman" (its case says which).
+            let fmt = words.skip_while(|w| *w != "\\*").nth(1).and_then(|f| match f {
+                "Arabic" | "ARABIC" | "arabic" => Some("decimal"),
+                "roman" => Some("lowerRoman"),
+                "ROMAN" | "Roman" => Some("upperRoman"),
+                "alphabetic" => Some("lowerLetter"),
+                "ALPHABETIC" | "Alphabetic" => Some("upperLetter"),
+                "Ordinal" | "ordinal" => Some("ordinal"),
+                _ => None,
+            });
+            Some(Field::Page(fmt))
+        }
         "NUMPAGES" | "SECTIONPAGES" => Some(Field::Pages),
         _ => None,
     }
@@ -1508,10 +1985,11 @@ pub fn read(bytes: Vec<u8>) -> Result<Document, String> {
     };
     let theme = part_of("theme1.xml").or_else(|| rels.values().find(|t| t.contains("theme/")).cloned()).and_then(|p| pkg.part(&p)).map(|s| read_theme(&s)).unwrap_or_default();
     let styles = pkg.part(&named(&rels, "styles.xml")).map(|s| read_styles(&s, &theme)).unwrap_or_default();
-    let numbering = pkg.part(&named(&rels, "numbering.xml")).map(|s| read_numbering(&s, &theme)).unwrap_or_default();
+    let numbering = pkg.part(&named(&rels, "numbering.xml")).map(|s| read_numbering(&s, &theme, &styles)).unwrap_or_default();
     let settings = pkg.part(&named(&rels, "settings.xml"));
     let (mut default_tab, mut even_odd, mut compat) = (48.0, false, 12);
-    if let Some(s) = settings.as_deref().and_then(|s| Xml::parse(s).ok()) {
+    let settings = settings.as_deref().and_then(|s| Xml::parse(s).ok());
+    if let Some(s) = &settings {
         let root = s.root_element();
         if let Some(t) = w(&root, "defaultTabStop").and_then(|n| num(wval(&n))) {
             default_tab = twips(t).max(6.0);
@@ -1524,7 +2002,9 @@ pub fn read(bytes: Vec<u8>) -> Result<Document, String> {
     let x = Xml::parse_with_options(&body_xml, roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 16_000_000, ..Default::default() }).map_err(|e| format!("the document's XML is broken ({e})"))?;
     let body = x.root_element().children().find(|c| is(c, W, "body")).ok_or("the document has no body")?;
 
-    let mut r = Reader { pkg: &mut pkg, styles, numbering, theme, media: HashMap::new(), rels, in_header: false, depth: 0 };
+    let said = [body.children().find(|c| is(c, W, "sectPr")), settings.as_ref().map(|s| s.root_element())];
+    let (footnotes, endnotes) = (Notes::new("footnotePr", "decimal", said), Notes::new("endnotePr", "lowerRoman", said));
+    let mut r = Reader { pkg: &mut pkg, styles, numbering, theme, media: HashMap::new(), rels, in_header: false, depth: 0, footnotes, endnotes };
     let mut sections = Vec::new();
     let mut cur = Section::default();
     let ctx = Context::default();
@@ -1571,25 +2051,34 @@ pub(crate) mod tests {
 
     /// A minimal package: document.xml (and optional styles/numbering) in a zip in memory.
     pub(crate) fn package(document: &str, styles: Option<&str>, numbering: Option<&str>) -> Vec<u8> {
+        package_of(document, &[("styles", styles), ("numbering", numbering)], &[])
+    }
+
+    /// With any other parts ("styles", "settings"...) and pictures (rId "media/name").
+    pub(crate) fn package_of(document: &str, parts: &[(&str, Option<&str>)], media: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
         let mut buf = Cursor::new(Vec::new());
         {
             let mut z = zip::ZipWriter::new(&mut buf);
             let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             let mut rels = String::from(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
-            if styles.is_some() {
-                rels.push_str(r#"<Relationship Id="rS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#);
-            }
-            if numbering.is_some() {
-                rels.push_str(r#"<Relationship Id="rN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>"#);
-            }
-            rels.push_str("</Relationships>");
-            for (name, body) in [("word/document.xml", Some(document)), ("word/styles.xml", styles), ("word/numbering.xml", numbering), ("word/_rels/document.xml.rels", Some(rels.as_str()))] {
+            let mut put = |name: &str, body: &[u8]| {
+                z.start_file(format!("word/{name}"), o).unwrap();
+                z.write_all(body).unwrap();
+            };
+            put("document.xml", document.as_bytes());
+            for (name, body) in parts {
                 if let Some(b) = body {
-                    z.start_file(name, o).unwrap();
-                    z.write_all(b.as_bytes()).unwrap();
+                    rels.push_str(&format!(r#"<Relationship Id="r-{name}" Type="{R}/{name}" Target="{name}.xml"/>"#));
+                    put(&format!("{name}.xml"), b.as_bytes());
                 }
             }
+            for (name, body) in media {
+                rels.push_str(&format!(r#"<Relationship Id="{name}" Type="{R}/image" Target="media/{name}"/>"#));
+                put(&format!("media/{name}"), body);
+            }
+            rels.push_str("</Relationships>");
+            put("_rels/document.xml.rels", rels.as_bytes());
             z.finish().unwrap();
         }
         buf.into_inner()
@@ -1664,6 +2153,137 @@ pub(crate) mod tests {
         let p = paras(&d)[0];
         assert_eq!((p.props.left, p.props.first), (Some(48.0), Some(-24.0)));
         assert_eq!(paras(&d)[5].label.as_ref().unwrap().1.font, None);
+    }
+
+    fn labels(numbering: &str, items: &[(u32, u32)]) -> Vec<String> {
+        let body: String = items.iter().map(|(id, lvl)| format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{id}"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#)).collect();
+        let numbering = format!(r#"<w:numbering xmlns:w="{W}">{numbering}</w:numbering>"#);
+        let d = read(package(&doc(&body), None, Some(&numbering))).unwrap();
+        paras(&d).iter().map(|p| p.label.as_ref().map_or(String::new(), |l| l.0.clone())).collect()
+    }
+
+    #[test]
+    fn lists_of_one_definition_go_on_from_each_other() {
+        let lvl = |i: u32, text: &str| format!(r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{text}"/></w:lvl>"#);
+        let list = format!(
+            r#"<w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum>
+            <w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Outline"/></w:abstractNum>
+            <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Outline"/>{}</w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+            <w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>
+            <w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>
+            <w:num w:numId="4"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="upperLetter"/><w:lvlText w:val="(%1)"/></w:lvl></w:lvlOverride></w:num>
+            <w:num w:numId="5"><w:abstractNumId w:val="1"/></w:num>"#,
+            lvl(0, "%1."),
+            lvl(1, "%1.%2"),
+            lvl(0, "Part %1"),
+        );
+        assert_eq!(labels(&list, &[(1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 0)]), ["1.", "1.1", "2.", "2.1", "1.", "2."]);
+        assert_eq!(labels(&list, &[(1, 0), (4, 0), (4, 0)]), ["1.", "(C)", "(D)"]);
+        assert_eq!(labels(&list, &[(5, 0), (5, 0)]), ["Part 1", "Part 2"]);
+    }
+
+    #[test]
+    fn shading_and_strikes_dont_undo_each_other() {
+        let run = |pr: &str| {
+            let d = read(package(&doc(&format!(r#"<w:p><w:r><w:rPr>{pr}</w:rPr><w:t>x</w:t></w:r></w:p>"#)), None, None)).unwrap();
+            let Inline::Text(_, r) = &paras(&d)[0].inlines[0] else { panic!() };
+            (r.back(), r.struck())
+        };
+        assert_eq!(run(r#"<w:highlight w:val="yellow"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#).0, Some(0xFFFF00));
+        assert_eq!(run(r#"<w:shd w:val="clear" w:fill="00FF00"/>"#).0, Some(0x00FF00));
+        assert_eq!(run(r#"<w:shd w:val="pct50" w:color="000000" w:fill="FFFFFF"/>"#).0, Some(0x808080));
+        assert!(run(r#"<w:strike/><w:dstrike w:val="0"/>"#).1);
+        assert!(!run(r#"<w:strike w:val="0"/>"#).1);
+    }
+
+    #[test]
+    fn notes_are_numbered_in_the_order_they_come() {
+        let note = |k: &str, id: u32| format!(r#"<w:r><w:{k}Reference w:id="{id}"/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>"#);
+        let body = format!("<w:p>{}{}{}{}</w:p>", note("footnote", 2), note("footnote", 3), note("endnote", 7), note("endnote", 9));
+        let marks = |bytes: Vec<u8>| -> String {
+            let d = read(bytes).unwrap();
+            paras(&d)[0].inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect::<String>().trim().to_string()
+        };
+        assert_eq!(marks(package(&doc(&body), None, None)), "1 2 i ii");
+        let settings = format!(r#"<w:settings xmlns:w="{W}"><w:footnotePr><w:numFmt w:val="upperLetter"/><w:numStart w:val="3"/></w:footnotePr></w:settings>"#);
+        assert_eq!(marks(package_of(&doc(&body), &[("settings", Some(&settings))], &[])), "C D i ii");
+    }
+
+    #[test]
+    fn page_fields_without_a_stored_result_are_still_page_numbers() {
+        let field = |instr: &str, rest: &str| format!(r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> {instr} </w:instrText></w:r>{rest}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#);
+        let footer = format!(r#"<w:ftr xmlns:w="{W}">{}{}</w:ftr>"#, field("PAGE", ""), field(r"PAGE \* roman", r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>i</w:t></w:r>"#));
+        let body = r#"<w:p/><w:sectPr><w:footerReference w:type="default" r:id="r-footer"/><w:pgNumType w:fmt="upperRoman" w:start="4"/></w:sectPr>"#;
+        let d = read(package_of(&doc(body), &[("footer", Some(&footer))], &[])).unwrap();
+        let s = &d.sections[0];
+        assert_eq!((s.page_start, s.page_fmt.as_str()), (Some(4), "upperRoman"));
+        let fields: Vec<Field> = s.footers.default.as_ref().unwrap().iter().filter_map(|b| if let Block::Para(p) = b { p.inlines.iter().find_map(|i| if let Inline::Field(f, _) = i { Some(*f) } else { None }) } else { None }).collect();
+        assert_eq!(fields, [Field::Page(None), Field::Page(Some("lowerRoman"))]);
+    }
+
+    #[test]
+    fn strict_documents_open() {
+        let strict = doc(r#"<w:p><w:r><w:rPr><w:sz w:val="14pt"/></w:rPr><w:t>Strict</w:t></w:r></w:p>"#).replace(W, &format!("{STRICT}wordprocessingml/main")).replace(R, &format!("{STRICT}officeDocument/relationships"));
+        let d = read(package(&strict, None, None)).unwrap();
+        let Inline::Text(t, r) = &paras(&d)[0].inlines[0] else { panic!() };
+        assert_eq!((t.as_str(), r.size), ("Strict", Some(14.0)));
+    }
+
+    #[test]
+    fn table_styles_dress_their_parts() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{W}"><w:style w:type="table" w:styleId="Grid"><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>
+            <w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="12"/></w:tcBorders><w:shd w:val="clear" w:fill="4472C4"/></w:tcPr></w:tblStylePr>
+            <w:tblStylePr w:type="firstCol"><w:rPr><w:i/></w:rPr></w:tblStylePr>
+            <w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="D9E2F3"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#
+        );
+        let row = r#"<w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr>"#.repeat(4);
+        let table = |look: &str| {
+            let d = read(package(&doc(&format!(r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/>{look}</w:tblPr>{row}</w:tbl>"#)), Some(&styles), None)).unwrap();
+            let Block::Table(t) = d.sections[0].blocks[0].clone() else { panic!() };
+            t
+        };
+        let shades = |t: &Table| t.rows.iter().map(|r| r.cells[1].shading).collect::<Vec<_>>();
+        let run = |t: &Table, r: usize, c: usize| {
+            let Block::Para(p) = &t.rows[r].cells[c].blocks[0] else { panic!() };
+            let Inline::Text(_, r) = &p.inlines[0] else { panic!() };
+            (r.bold == Some(true), r.italic == Some(true))
+        };
+        let t = table(r#"<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>"#);
+        assert_eq!(shades(&t), [Some(0x4472C4), Some(0xD9E2F3), None, Some(0xD9E2F3)]);
+        assert_eq!((run(&t, 0, 1), run(&t, 1, 0), run(&t, 1, 1)), ((true, false), (false, true), (false, false)));
+        assert!(t.rows[0].cells[0].borders.bottom.is_some_and(|b| b.is_some()) && t.rows[1].cells[0].borders.bottom.is_none());
+        // Everything turned off.
+        assert_eq!(shades(&table(r#"<w:tblLook w:val="0600"/>"#)), [None; 4]);
+    }
+
+    #[test]
+    fn pictures_keep_their_crop_turn_and_group_places() {
+        let a = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="p" xmlns:wpg="g""#;
+        let pic = |id: &str, crop: &str, xfrm: &str, off: (i32, i32), ext: (i32, i32)| {
+            format!(r#"<pic:pic><pic:blipFill><a:blip r:embed="{id}"/>{crop}</pic:blipFill><pic:spPr><a:xfrm {xfrm}><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm></pic:spPr></pic:pic>"#, off.0, off.1, ext.0, ext.1)
+        };
+        let draw = |inner: &str| format!(r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="{WP}" {a}><wp:extent cx="1905000" cy="952500"/><a:graphic><a:graphicData>{inner}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#);
+        let image = |inner: &str| {
+            let d = read(package_of(&doc(&draw(inner)), &[], &[("one.png", b"1"), ("two.png", b"2")])).unwrap();
+            let Inline::Image(i) = &paras(&d)[0].inlines[0] else { panic!() };
+            i.clone()
+        };
+        let i = image(&pic("one.png", r#"<a:srcRect l="25000" b="50000"/>"#, r#"rot="5400000" flipH="1""#, (0, 0), (1905000, 952500)));
+        let p = &i.pics[0];
+        assert_eq!((p.crop, p.turn, p.flip_h, p.flip_v), ([0.25, 0.0, 0.0, 0.5], 90.0, true, false));
+        assert!((i.w - 100.0).abs() < 0.1 && (i.h - 200.0).abs() < 0.1, "turned, it takes the room it takes: {} x {}", i.w, i.h);
+        assert!((p.x + 50.0).abs() < 0.1 && (p.y - 50.0).abs() < 0.1 && (p.w - 200.0).abs() < 0.1);
+        // A group: each picture where the group puts it, in the group's own coordinates.
+        let group = format!(
+            r#"<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/><a:chOff x="1000" y="1000"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>"#,
+            pic("one.png", "", "", (1000, 1000), (500, 1000)),
+            pic("two.png", "", "", (2000, 1500), (1000, 500)),
+        );
+        let i = image(&group);
+        let at: Vec<_> = i.pics.iter().map(|p| (p.part.rsplit('/').next().unwrap(), p.x.round(), p.y.round(), p.w.round(), p.h.round())).collect();
+        assert_eq!(at, [("one.png", 0.0, 0.0, 50.0, 100.0), ("two.png", 100.0, 50.0, 100.0, 50.0)]);
     }
 
     #[test]

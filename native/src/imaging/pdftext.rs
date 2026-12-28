@@ -157,7 +157,9 @@ unsafe fn read_chars(lib: &Lib, page: Page, text: TextPage) -> PageText {
         let mut chars = Vec::with_capacity(n as usize);
         for i in 0..n {
             let u = (lib.GetUnicode)(text, i);
-            let Some(c) = char::from_u32(u).filter(|&c| c != '\0') else { continue };
+            // PDFium's own mark for the hyphen of a word broken over a line.
+            let c = if u == 2 { Some(crate::doctext::SOFT_HYPHEN) } else { char::from_u32(u) };
+            let Some(c) = c.filter(|&c| c != '\0') else { continue };
             let mut r = RectF::default();
             let generated = (lib.IsGenerated)(text, i) == 1;
             if generated || (lib.GetLooseCharBox)(text, i, &mut r) == 0 || c == '\r' || c == '\n' {

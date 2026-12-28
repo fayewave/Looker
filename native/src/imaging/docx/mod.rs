@@ -3,6 +3,8 @@
 //! Direct2D into a WIC bitmap at the size a page is asked for. Read-only: Looker shows a document, it doesn't
 //! edit one.
 //!
+//! Table styles' headers, banding and other parts are drawn as the table's options turn them on.
+//!
 //! Not drawn: footnote and endnote text (their numbers are), comments, tracked deletions, columns, shapes
 //! other than pictures and text boxes, text wrapped round pictures (a wrapped picture takes a line of its
 //! own), charts and SmartArt, EMF/WMF pictures (grey boxes).
@@ -23,15 +25,9 @@ use windows::core::Interface;
 use super::{Decoded, VECTOR_MAX_EDGE};
 use layout::Item;
 
-/// Pictures inside a document are kept at most this long on their longest edge (a page renders at up to
-/// `VECTOR_MAX_EDGE`, and a picture is a part of a page).
-const PICTURE_EDGE: u32 = 3000;
-
 pub struct WordDoc {
     laid: layout::Laid,
-    media: HashMap<String, Vec<u8>>,
-    /// Pictures decoded the first time a page draws them (None: not a picture WIC reads).
-    pictures: RefCell<HashMap<String, Option<std::rc::Rc<(u32, u32, Vec<u8>)>>>>,
+    pictures: super::pictures::Pictures,
 }
 
 fn err(e: windows::core::Error) -> String {
@@ -47,51 +43,13 @@ pub fn open(path: &Path) -> Result<WordDoc, String> {
 pub fn open_bytes(bytes: Vec<u8>) -> Result<WordDoc, String> {
     let mut doc = model::read(bytes)?;
     let laid = layout::lay_out(&doc)?;
-    Ok(WordDoc { laid, media: std::mem::take(&mut doc.media), pictures: RefCell::new(HashMap::new()) })
+    Ok(WordDoc { laid, pictures: super::pictures::Pictures::new(std::mem::take(&mut doc.media)) })
 }
 
 impl WordDoc {
     /// Every page's size in 96-dpi pixels, as `pdf::page_sizes` gives them.
     pub fn page_sizes(&self) -> Vec<(f32, f32)> {
         self.laid.pages.iter().map(|p| (p.w.round().max(1.0), p.h.round().max(1.0))).collect()
-    }
-
-    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
-        if let Some(p) = self.pictures.borrow().get(part) {
-            return p.clone();
-        }
-        let decoded = self.media.get(part).and_then(|b| decode_picture(f, b).ok()).map(std::rc::Rc::new);
-        self.pictures.borrow_mut().insert(part.to_string(), decoded.clone());
-        decoded
-    }
-}
-
-fn decode_picture(f: &IWICImagingFactory, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    unsafe {
-        let stream = f.CreateStream().map_err(err)?;
-        stream.InitializeFromMemory(bytes).map_err(err)?;
-        let dec = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(err)?;
-        let frame = dec.GetFrame(0).map_err(err)?;
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h).map_err(err)?;
-        if w == 0 || h == 0 {
-            return Err("empty picture".into());
-        }
-        let source: IWICBitmapSource = if w.max(h) > PICTURE_EDGE {
-            let k = PICTURE_EDGE as f64 / w.max(h) as f64;
-            let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
-            let s = f.CreateBitmapScaler().map_err(err)?;
-            s.Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant).map_err(err)?;
-            (w, h) = (nw, nh);
-            s.cast().map_err(err)?
-        } else {
-            frame.cast().map_err(err)?
-        };
-        let conv = f.CreateFormatConverter().map_err(err)?;
-        conv.Initialize(&source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(err)?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).map_err(err)?;
-        Ok((w, h, px))
     }
 }
 
@@ -176,25 +134,42 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &WordDoc,
                         x += step;
                     }
                 }
-                Item::Image { part, x, y, w, h, .. } => {
-                    let r = rect(*x, *y, *w, *h);
-                    match doc.picture(f, part) {
+                Item::Image { pic, .. } => {
+                    // Mirrored, then turned, about its middle.
+                    let (cx, cy) = (pic.x + pic.w / 2.0, pic.y + pic.h / 2.0);
+                    let (s, c) = pic.turn.to_radians().sin_cos();
+                    let (fx, fy) = (if pic.flip_h { -1.0 } else { 1.0 }, if pic.flip_v { -1.0 } else { 1.0 });
+                    let about = |x: f32, y: f32| windows_numerics::Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: x, M32: y };
+                    let turned = windows_numerics::Matrix3x2 { M11: fx * c, M12: fx * s, M21: -fy * s, M22: fy * c, M31: 0.0, M32: 0.0 };
+                    dc.SetTransform(&(about(-cx, -cy) * turned * about(cx, cy) * *base));
+                    match doc.pictures.get(f, &pic.part) {
                         Some(p) => {
-                            let (pw, ph, px) = (p.0, p.1, &p.2);
                             let bp = D2D1_BITMAP_PROPERTIES1 {
                                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                                 dpiX: 96.0,
                                 dpiY: 96.0,
                                 ..Default::default()
                             };
-                            let b = dc.CreateBitmap(D2D_SIZE_U { width: pw, height: ph }, Some(px.as_ptr() as _), pw * 4, &bp).map_err(err)?;
-                            dc.DrawBitmap(&b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                            let b = dc.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.px.as_ptr() as _), p.w * 4, &bp).map_err(err)?;
+                            // The part the crop leaves fills the box; a crop below nothing leaves room round the picture.
+                            let [l, t, r, bot] = pic.crop;
+                            let (kx, ky) = (pic.w / (1.0 - l - r), pic.h / (1.0 - t - bot));
+                            let from = rect(l.max(0.0) * p.w as f32, t.max(0.0) * p.h as f32, (1.0 - l.max(0.0) - r.max(0.0)) * p.w as f32, (1.0 - t.max(0.0) - bot.max(0.0)) * p.h as f32);
+                            let to = D2D_RECT_F {
+                                left: pic.x + (-l).max(0.0) * kx,
+                                top: pic.y + (-t).max(0.0) * ky,
+                                right: pic.x + pic.w - (-r).max(0.0) * kx,
+                                bottom: pic.y + pic.h - (-bot).max(0.0) * ky,
+                            };
+                            dc.DrawBitmap(&b, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&from), None);
                         }
                         None => {
+                            let r = rect(pic.x, pic.y, pic.w, pic.h);
                             dc.FillRectangle(&r, &brush(0xEEEEEE)?);
                             dc.DrawRectangle(&r, &brush(0xBBBBBB)?, (1.0 / k).max(0.5), None);
                         }
                     }
+                    dc.SetTransform(base);
                 }
                 Item::Text { at, x, y, clip } => {
                     let Some(t) = doc.laid.texts.get(*at) else { continue };

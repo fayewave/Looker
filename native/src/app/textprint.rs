@@ -1,9 +1,9 @@
 //! Printing the text editor's document (File > Print, Ctrl+P) and File > Page setup, as Notepad does: Windows'
 //! print and page setup dialogs, then GDI on the printer's device context. The text wraps at the page's width
-//! in the editor's font (at its point size, not the screen's zoom); the file's name heads each page and its
-//! number foots it.
+//! in the editor's font (at its point size, not the screen's zoom), a long line going on to the next page; the file's
+//! name heads each page and its number foots it.
 
-use windows::Win32::Foundation::{HGLOBAL, HWND, RECT};
+use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_PRINT_CANCELLED, GetLastError, HGLOBAL, HWND, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
 use windows::Win32::UI::Controls::Dialogs::*;
@@ -73,6 +73,42 @@ pub(super) fn print(hwnd: HWND, title: &str, text: &str, font: &FontSpec, margin
     }
 }
 
+/// `StartDocW`'s answer when the person at the computer called it off.
+const SP_USERABORT: i32 = -3;
+
+/// Splits a line into rows at most `width` wide in the font `dc` has, after a space where there is one.
+fn wrap(dc: HDC, line: &[u16], width: i32, rows: &mut Vec<Vec<u16>>) {
+    const SPACE: u16 = b' ' as u16;
+    let mut rest = line;
+    loop {
+        // (Windows measures at most 8192 characters at once.)
+        let ahead = &rest[..rest.len().min(8000)];
+        let (mut fit, mut size) = (0i32, SIZE::default());
+        let measured = unsafe { GetTextExtentExPointW(dc, PCWSTR(ahead.as_ptr()), ahead.len() as i32, width.max(1), Some(&mut fit), None, &mut size) };
+        let fit = if measured.as_bool() { fit as usize } else { ahead.len() };
+        if fit >= rest.len() {
+            rows.push(rest.to_vec());
+            return;
+        }
+        let mut end = if rest[fit] == SPACE { fit } else { rest[..fit].iter().rposition(|u| *u == SPACE).map_or(fit, |i| i + 1) };
+        // Never inside a character of two halves, and always something.
+        if end > 0 && (0xDC00..0xE000).contains(&rest[end]) {
+            end -= 1;
+        }
+        if end == 0 {
+            end = if rest.len() > 1 && (0xDC00..0xE000).contains(&rest[1]) { 2 } else { 1 };
+        }
+        rows.push(rest[..end].to_vec());
+        // The spaces it broke at don't start the next row.
+        rest = &rest[end..];
+        let spaces = rest.iter().take_while(|u| **u == SPACE).count();
+        rest = &rest[spaces..];
+        if rest.is_empty() {
+            return;
+        }
+    }
+}
+
 /// Lays the text out on pages of the printer `dc` and prints them (only `pages`, first to last, when given).
 /// `output`: a file to print into, for "Microsoft Print to PDF" without its dialog (the test).
 pub(super) fn print_to(dc: HDC, title: &str, text: &str, font: &FontSpec, margins: [i32; 4], pages: Option<(u32, u32)>, output: Option<&str>) -> Result<u32, String> {
@@ -109,26 +145,12 @@ pub(super) fn print_to(dc: HDC, title: &str, text: &str, font: &FontSpec, margin
         let mut tm = TEXTMETRICW::default();
         let _ = GetTextMetricsW(dc, &mut tm);
         let line_h = tm.tmHeight + tm.tmExternalLeading;
-        // Tabs are expanded here (every 4 columns, as on screen): DT_TABSTOP can't go with DT_NOPREFIX or DT_CALCRECT.
-        let fmt = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
-
-        // Pages: each line of the file wraps to as many rows as it needs; a page holds whole lines (a line
-        // taller than a page is cut at the page).
-        let mut layout: Vec<Vec<&str>> = vec![Vec::new()];
-        let mut used = 0;
-        let height = area.bottom - area.top;
+        // Each line of the file wraps to as many rows as it needs, and a page is as many rows as fit.
+        let mut rows: Vec<Vec<u16>> = Vec::new();
         for line in text.split('\n') {
-            let mut w = expand_tabs(line);
-            let mut r = RECT { left: 0, top: 0, right: area.right - area.left, bottom: 0 };
-            DrawTextW(dc, &mut w, &mut r, fmt | DT_CALCRECT);
-            let h = (r.bottom - r.top).max(line_h);
-            if used + h > height && used > 0 {
-                layout.push(Vec::new());
-                used = 0;
-            }
-            layout.last_mut().unwrap().push(line);
-            used += h;
+            wrap(dc, &expand_tabs(line), area.right - area.left, &mut rows);
         }
+        let layout: Vec<&[Vec<u16>]> = rows.chunks(((area.bottom - area.top) / line_h.max(1)).max(1) as usize).collect();
         let count = layout.len() as u32;
         let docname = HSTRING::from(title);
         let out = output.map(HSTRING::from);
@@ -138,15 +160,18 @@ pub(super) fn print_to(dc: HDC, title: &str, text: &str, font: &FontSpec, margin
             lpszOutput: out.as_ref().map_or(PCWSTR::null(), |o| PCWSTR(o.as_ptr())),
             ..Default::default()
         };
-        if StartDocW(dc, &di) <= 0 {
+        let started = StartDocW(dc, &di);
+        // "Microsoft Print to PDF" asks where to save here, and saying no to it isn't a failure.
+        let cancelled = started <= 0 && (started == SP_USERABORT || matches!(GetLastError(), ERROR_CANCELLED | ERROR_PRINT_CANCELLED));
+        if started <= 0 {
             SelectObject(dc, old);
             let _ = DeleteObject(hfont.into());
             let _ = DeleteObject(small.into());
-            return Err("the printer didn't start the document".into());
+            return if cancelled { Ok(0) } else { Err("the printer didn't start the document".into()) };
         }
         let (first, last) = pages.unwrap_or((1, count));
         let mut printed = 0;
-        for (k, lines) in layout.iter().enumerate() {
+        for (k, rows) in layout.iter().enumerate() {
             let n = k as u32 + 1;
             if n < first || n > last {
                 continue;
@@ -162,12 +187,8 @@ pub(super) fn print_to(dc: HDC, title: &str, text: &str, font: &FontSpec, margin
             let mut fr = RECT { left: area.left, top: area.bottom + band, right: area.right, bottom: area.bottom + band + line_h };
             DrawTextW(dc, &mut foot, &mut fr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(dc, hfont.into());
-            let mut y = area.top;
-            for line in lines {
-                let mut w = expand_tabs(line);
-                let mut r = RECT { left: area.left, top: y, right: area.right, bottom: area.bottom };
-                let h = DrawTextW(dc, &mut w, &mut r, fmt);
-                y += h.max(line_h);
+            for (i, row) in rows.iter().enumerate() {
+                let _ = TextOutW(dc, area.left, area.top + i as i32 * line_h, row);
             }
             EndPage(dc);
             printed += 1;
@@ -204,6 +225,38 @@ fn expand_tabs(line: &str) -> Vec<u16> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn long_lines_wrap_without_losing_a_word() {
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let of = |text: &str, width: i32| {
+            let mut rows = Vec::new();
+            wrap(dc, &expand_tabs(text), width, &mut rows);
+            for r in &rows {
+                let mut size = SIZE::default();
+                unsafe {
+                    let _ = GetTextExtentPoint32W(dc, r, &mut size);
+                }
+                assert!(size.cx <= width || r.len() <= 2, "{} wide", size.cx);
+            }
+            rows.iter().map(|r| String::from_utf16(r).unwrap()).collect::<Vec<_>>()
+        };
+        let words: Vec<String> = (0..6000).map(|i| format!("word{i}")).collect();
+        let rows = of(&words.join(" "), 500);
+        assert!(rows.len() > 500);
+        assert_eq!(rows.join(" ").split_whitespace().collect::<Vec<_>>(), words);
+        // One word past the width, and pairs of halves.
+        let long = "x".repeat(20_000);
+        assert_eq!(of(&long, 300).concat(), long);
+        let faces = "\u{1F600}".repeat(200);
+        assert_eq!(of(&faces, 100).concat(), faces);
+        assert_eq!(of("", 100), [" "]);
+        assert_eq!(of("short", 500), ["short"]);
+        assert!(of("narrower than a letter", 1).concat().starts_with("narrower"));
+        unsafe {
+            let _ = DeleteDC(dc);
+        }
+    }
+
     /// Prints a long text through "Microsoft Print to PDF" into `%TEMP%\looker-print-test.pdf`, no dialog.
     #[test]
     #[ignore]
@@ -212,13 +265,15 @@ mod tests {
             let dc = CreateDCW(&HSTRING::from("WINSPOOL"), &HSTRING::from("Microsoft Print to PDF"), PCWSTR::null(), None);
             assert!(!dc.is_invalid(), "no Microsoft Print to PDF");
             let text: String = (1..=150).map(|i| format!("Line {i}\tThe quick brown fox jumps over the lazy dog, again and again and again until it wraps.\n")).collect();
+            // And one line over several pages, its last word last.
+            let text = text + &(1..=6000).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
             let out = std::env::temp_dir().join("looker-print-test.pdf");
             let _ = std::fs::remove_file(&out);
             let font = FontSpec { family: "Consolas".into(), weight: 400, italic: false, px: 14.0 };
             let n = print_to(dc, "notes.txt", &text, &font, DEFAULT_MARGINS, None, Some(&out.to_string_lossy())).unwrap();
             let _ = DeleteDC(dc);
             println!("{n} pages to {}", out.display());
-            assert!(n >= 4);
+            assert!(n >= 10);
             // The PDF is written by the spooler a moment later.
             for _ in 0..50 {
                 if out.metadata().is_ok_and(|m| m.len() > 1000) {

@@ -111,6 +111,8 @@ pub struct Row {
     /// DIPs, when the row has its own height.
     pub height: Option<f32>,
     pub hidden: bool,
+    /// The whole row's own style (it goes before a column's).
+    pub style: Option<u32>,
     /// By column.
     pub cells: Vec<Cell>,
 }
@@ -129,6 +131,8 @@ pub struct ColWidth {
     pub max: u32,
     pub width: f32,
     pub hidden: bool,
+    /// The whole column's style.
+    pub style: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +156,11 @@ pub struct Sheet {
     pub last_col: u32,
     /// A chart sheet or dialog sheet: nothing to show as cells.
     pub chart: bool,
+    /// Rows without a height of their own are as tall as what's in them (`imaging::sheet::fit_rows`), as Excel sizes
+    /// them. False when the sheet sets every row's height.
+    pub fit: bool,
+    /// Some whole row or column has a fill or borders, which cells that aren't stored show too (`blanks`).
+    pub styled_blanks: bool,
 }
 
 impl Default for Sheet {
@@ -172,6 +181,8 @@ impl Default for Sheet {
             last_row: 0,
             last_col: 0,
             chart: false,
+            fit: true,
+            styled_blanks: false,
         }
     }
 }
@@ -191,6 +202,28 @@ impl Sheet {
             Some(w) => w.width,
             None => self.default_w,
         }
+    }
+    /// The style a cell that isn't stored has: its row's, else its column's.
+    pub fn blank_style(&self, r: u32, c: u32) -> Option<u32> {
+        self.row(r).and_then(|x| x.style).or_else(|| self.col_style(c))
+    }
+    fn col_style(&self, c: u32) -> Option<u32> {
+        self.cols.iter().find(|w| w.min <= c + 1 && c < w.max)?.style
+    }
+    /// The cells in rows `ra..rb` and columns `ca..cb` that aren't stored but show their row's or column's style.
+    pub fn blanks(&self, (ra, rb): (u32, u32), (ca, cb): (u32, u32)) -> Vec<(u32, u32, u32)> {
+        let mut out = Vec::new();
+        if !self.styled_blanks {
+            return out;
+        }
+        for r in ra..rb {
+            for c in ca..cb {
+                if let Some(s) = self.blank_style(r, c).filter(|_| self.cell(r, c).is_none() && self.merge_at(r, c).is_none()) {
+                    out.push((r, c, s));
+                }
+            }
+        }
+        out
     }
     pub fn row_height(&self, r: u32) -> f32 {
         match self.row(r) {
@@ -562,6 +595,64 @@ fn read_styles(s: &str, theme: &[u32], short_date: &str) -> Vec<Style> {
 
 // --- Shared strings and sheets --------------------------------------------------------------------------------
 
+/// Text as it reads: characters XML can't hold are written "_x000B_" (and an underscore that would read as one,
+/// "_x005F_"). A carriage return shows as nothing, as in Excel (line breaks are line feeds).
+fn plain_text(s: String) -> String {
+    if !s.contains("_x") && !s.contains('\r') {
+        return s;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(p) = rest.find("_x") {
+        let code = rest.get(p + 2..p + 6).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()) && rest[p + 6..].starts_with('_'));
+        let c = code.and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
+        out.push_str(&rest[..p]);
+        match c {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[p + 7..];
+            }
+            None => {
+                out.push_str("_x");
+                rest = &rest[p + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.retain(|c| c != '\r');
+    out
+}
+
+/// A date as strict workbooks store them ("2026-01-15T09:30:00") as Excel's day count, and whether it has a time.
+fn iso_serial(s: &str, date1904: bool) -> Option<(f64, bool)> {
+    let s = s.trim().trim_end_matches('Z');
+    let (date, time) = match s.split_once('T') {
+        Some((d, t)) => (Some(d), Some(t)),
+        None if s.contains(':') => (None, Some(s)),
+        None => (Some(s), None),
+    };
+    let mut v = 0.0;
+    if let Some(d) = date {
+        let mut p = d.split('-').map(|x| x.parse::<u32>().ok());
+        let (y, m, d) = (p.next()??, p.next()??, p.next()??);
+        v = numfmt::date_serial(y as i64, m, d, date1904)?;
+    }
+    let mut secs = 0.0;
+    if let Some(t) = time {
+        for (part, k) in t.split(':').zip([3600.0, 60.0, 1.0]) {
+            secs += part.parse::<f64>().ok()? * k;
+        }
+    }
+    Some((v + secs / 86400.0, secs != 0.0 || date.is_none()))
+}
+
+/// How far the workbook being read has got (rows and strings so far): a decode host that's still counting isn't hung.
+pub static PROGRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn step() {
+    PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn read_shared(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur: Option<String> = None;
@@ -575,7 +666,10 @@ fn read_shared(s: &str) -> Vec<String> {
                     cur = Some(String::new());
                 }
             }
-            Ev::End("si") => out.push(cur.take().unwrap_or_default()),
+            Ev::End("si") => {
+                step();
+                out.push(plain_text(cur.take().unwrap_or_default()));
+            }
             // Phonetic guides (Japanese readings) aren't part of the text.
             Ev::Start { name: "rPh", empty: false, .. } => in_ph += 1,
             Ev::End("rPh") => in_ph -= 1,
@@ -630,7 +724,7 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
     let mut f_si: Option<String> = None;
     let finish = |sheet: &mut Sheet, row: &mut Option<Row>, last_col: &mut u32| {
         if let Some(r) = row.take() {
-            if !r.cells.is_empty() || r.height.is_some() || r.hidden {
+            if !r.cells.is_empty() || r.height.is_some() || r.hidden || r.style.is_some() {
                 if let Some(c) = r.cells.last() {
                     *last_col = (*last_col).max(c.col);
                 }
@@ -642,6 +736,11 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
         }
     };
     let mut last_col = 0u32;
+    let shows = |style: Option<u32>| style.and_then(|s| ctx.styles.get(s as usize)).is_some_and(|s| s.fill.is_some() || s.borders != Borders::default());
+    // An empty cell is kept when its style shows, or when it hides its row's or column's.
+    let keeps = |sheet: &Sheet, row: &Option<Row>, col: u32, style: u32| {
+        shows(Some(style)) || (sheet.styled_blanks && shows(row.as_ref().and_then(|r| r.style).or_else(|| sheet.col_style(col))))
+    };
     for ev in Pull::new(s) {
         match ev {
             Ev::Start { name: "sheetFormatPr", attrs, .. } => {
@@ -654,12 +753,15 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
                 if let Some(h) = attr(attrs, "defaultRowHeight").and_then(|v| v.parse::<f32>().ok()) {
                     sheet.default_h = (h * 96.0 / 72.0).round().max(1.0);
                 }
+                sheet.fit = !attr(attrs, "customHeight").is_some_and(|v| v == "1" || v == "true");
             }
             Ev::Start { name: "col", attrs, .. } => {
                 let (Some(min), Some(max)) = (attr(attrs, "min").and_then(|v| v.parse::<u32>().ok()), attr(attrs, "max").and_then(|v| v.parse::<u32>().ok())) else { continue };
                 let width = attr(attrs, "width").and_then(|v| v.parse::<f32>().ok()).map(width_px).unwrap_or(sheet.default_w);
                 let hidden = attr(attrs, "hidden").is_some_and(|v| v == "1" || v == "true");
-                sheet.cols.push(ColWidth { min, max: max.min(MAX_COLS), width, hidden });
+                let style = attr(attrs, "style").and_then(|v| v.parse::<u32>().ok());
+                sheet.styled_blanks |= shows(style);
+                sheet.cols.push(ColWidth { min, max: max.min(MAX_COLS), width, hidden, style });
             }
             Ev::Start { name: "sheetView", attrs, .. } => {
                 if attr(attrs, "showGridLines").is_some_and(|v| v == "0" || v == "false") {
@@ -674,13 +776,15 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
             }
             Ev::Start { name: "row", attrs, empty } => {
                 finish(sheet, &mut row, &mut last_col);
+                step();
                 let r = attr(attrs, "r").and_then(|v| v.parse::<u32>().ok()).map(|r| r.saturating_sub(1)).unwrap_or(next_row);
                 next_row = r + 1;
                 next_col = 0;
-                let custom = attr(attrs, "customHeight").is_some_and(|v| v == "1" || v == "true");
-                let height = attr(attrs, "ht").and_then(|v| v.parse::<f32>().ok()).filter(|_| custom || true).map(|h| (h * 96.0 / 72.0).round());
+                let height = attr(attrs, "ht").and_then(|v| v.parse::<f32>().ok()).map(|h| (h * 96.0 / 72.0).round());
                 let hidden = attr(attrs, "hidden").is_some_and(|v| v == "1" || v == "true");
-                row = Some(Row { row: r, height, hidden, cells: Vec::new() });
+                let style = attr(attrs, "s").and_then(|v| v.parse::<u32>().ok()).filter(|_| attr(attrs, "customFormat").is_some_and(|v| v == "1" || v == "true"));
+                sheet.styled_blanks |= shows(style);
+                row = Some(Row { row: r, height, hidden, style, cells: Vec::new() });
                 if empty {
                     finish(sheet, &mut row, &mut last_col);
                 }
@@ -698,8 +802,8 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
                 is.clear();
                 f_si = None;
                 if empty {
-                    cell = None; // a styled empty cell draws its style through `style_at`? keep it simple: only fills.
-                    if style != 0 && ctx.styles.get(style as usize).is_some_and(|s| s.fill.is_some() || s.borders != Borders::default()) {
+                    cell = None;
+                    if keeps(sheet, &row, col, style) {
                         if let Some(r) = row.as_mut() {
                             r.cells.push(Cell { col, text: String::new(), raw: String::new(), kind: Kind::Text, style, formula: None, color: None });
                         }
@@ -734,16 +838,27 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
             },
             Ev::End("c") => {
                 let Some((col, style, t)) = cell.take() else { continue };
+                // A date stored as one, and whether it has a time.
+                let mut timed = None;
                 let (kind, raw) = match t.as_str() {
                     "s" => (Kind::Text, v.as_deref().and_then(|i| i.trim().parse::<usize>().ok()).and_then(|i| ctx.shared.get(i)).cloned().unwrap_or_default()),
-                    "inlineStr" => (Kind::Text, std::mem::take(&mut is)),
-                    "str" => (Kind::Text, v.take().unwrap_or_default()),
+                    "inlineStr" => (Kind::Text, plain_text(std::mem::take(&mut is))),
+                    "str" => (Kind::Text, plain_text(v.take().unwrap_or_default())),
                     "b" => (Kind::Bool, v.take().unwrap_or_default()),
                     "e" => (Kind::Error, v.take().unwrap_or_default()),
-                    "d" => (Kind::Text, v.take().unwrap_or_default()),
+                    "d" => {
+                        let t = v.take().unwrap_or_default();
+                        match iso_serial(&t, ctx.date1904) {
+                            Some((n, time)) => {
+                                timed = Some(time);
+                                (Kind::Number, n.to_string())
+                            }
+                            None => (Kind::Text, t),
+                        }
+                    }
                     _ => (Kind::Number, v.take().unwrap_or_default()),
                 };
-                if raw.is_empty() && f.is_none() && !ctx.styles.get(style as usize).is_some_and(|s| s.fill.is_some() || s.borders != Borders::default()) {
+                if raw.is_empty() && f.is_none() && !keeps(sheet, &row, col, style) {
                     continue;
                 }
                 if *cells_left == 0 {
@@ -751,7 +866,13 @@ fn read_sheet(s: &str, ctx: &SheetCtx, cells_left: &mut usize, sheet: &mut Sheet
                     continue;
                 }
                 *cells_left -= 1;
-                let (text, color) = if raw.is_empty() { (String::new(), None) } else { shown(kind, &raw, ctx.styles.get(style as usize), ctx.date1904) };
+                let st = ctx.styles.get(style as usize);
+                let (text, color) = match timed.filter(|_| st.is_none_or(|s| s.numfmt.eq_ignore_ascii_case("general"))) {
+                    _ if raw.is_empty() => (String::new(), None),
+                    // No format of its own: still a date, not a day count.
+                    Some(time) => (raw.parse().map_or(raw.clone(), |v| numfmt::format(v, if time { "yyyy-mm-dd hh:mm:ss" } else { "yyyy-mm-dd" }, ctx.date1904).text), None),
+                    None => shown(kind, &raw, st, ctx.date1904),
+                };
                 if let Some(r) = row.as_mut() {
                     r.cells.push(Cell { col, text, raw, kind, style, formula: f.take(), color });
                 }
@@ -995,6 +1116,50 @@ pub(crate) mod tests {
         assert_eq!(f(2, 2), "A3*$B$1+SUM(A$1:A3)+LOG10(A3)+'My A1 sheet'!A3+Tax1!B3&\"A2\"");
         assert_eq!(f(1, 3), "B2*$B$1+SUM(B$1:B2)+LOG10(B2)+'My A1 sheet'!B2+Tax1!C2&\"A2\"");
         assert_eq!(f(4, 1), "C$2:C5+SUM(E:E)+SUM(5:$5)+Rate_A1+T1[A1]+B1.5");
+    }
+
+    fn styled(fills: usize) -> Vec<Style> {
+        (0..=fills).map(|i| Style { fill: (i > 0).then_some(i as u32), numfmt: "General".into(), ..Default::default() }).collect()
+    }
+
+    /// A colour set on a whole row or column shows where no cell is stored; a stored cell without one hides it.
+    #[test]
+    fn whole_rows_and_columns_have_styles() {
+        let xml = format!(
+            r#"<worksheet {NS}><cols><col min="2" max="3" width="9" style="1"/></cols><sheetData>
+            <row r="2" s="2" customFormat="1"><c r="A2" s="2"><v>1</v></c></row>
+            <row r="3" s="2"><c r="B3"/><c r="C3" s="1"/></row></sheetData></worksheet>"#
+        );
+        let styles = styled(2);
+        let ctx = SheetCtx { shared: &[], styles: &styles, date1904: false };
+        let mut s = Sheet::default();
+        read_sheet(&xml, &ctx, &mut 1000, &mut s);
+        assert_eq!(s.blank_style(0, 1), Some(1));
+        assert_eq!(s.blank_style(0, 0), None);
+        assert_eq!(s.blank_style(1, 1), Some(2), "a row's goes before a column's");
+        assert_eq!(s.blank_style(900, 2), Some(1));
+        assert_eq!(s.blanks((0, 3), (0, 3)), vec![(0, 1, 1), (0, 2, 1), (1, 1, 2), (1, 2, 2)]);
+        assert_eq!(s.cell(2, 1).unwrap().style, 0);
+    }
+
+    #[test]
+    fn escapes_and_iso_dates() {
+        let sh = read_shared(&format!(r#"<sst {NS}><si><t>one_x000D_&#10;two_x005F_x000D_ a_xb_x00e9_</t></si></sst>"#));
+        assert_eq!(sh[0], "one\ntwo_x000D_ a_xbé");
+        let xml = format!(
+            r#"<worksheet {NS}><sheetData><row r="1"><c r="A1" t="d"><v>2026-01-15T00:00:00</v></c><c r="B1" t="d"><v>2026-01-15T09:30:00Z</v></c>
+            <c r="C1" s="1" t="d"><v>2026-01-15</v></c><c r="D1" t="d"><v>soon</v></c></row></sheetData></worksheet>"#
+        );
+        let mut styles = styled(1);
+        styles[1].numfmt = "d mmm yyyy".into();
+        let mut s = Sheet::default();
+        read_sheet(&xml, &SheetCtx { shared: &[], styles: &styles, date1904: false }, &mut 1000, &mut s);
+        let t = |c: u32| s.cell(0, c).unwrap().text.clone();
+        assert_eq!((t(0).as_str(), t(1).as_str(), t(2).as_str(), t(3).as_str()), ("2026-01-15", "2026-01-15 09:30:00", "15 Jan 2026", "soon"));
+        assert_eq!(s.cell(0, 0).unwrap().raw, "46037");
+        assert_eq!(iso_serial("1900-01-01", false), Some((1.0, false)));
+        assert_eq!(iso_serial("1904-01-02", true), Some((1.0, false)));
+        assert_eq!(iso_serial("12:00:00", false), Some((0.5, true)));
     }
 
     #[test]

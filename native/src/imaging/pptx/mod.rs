@@ -5,13 +5,16 @@
 //! vectors). Read-only: Looker shows a presentation, it doesn't edit one.
 //!
 //! Charts are drawn from the values their parts cache (`chart`): bars and columns, lines, areas, pies and
-//! doughnuts, scatter, with titles, legends, axes and data labels.
+//! doughnuts, scatter, with titles, legends, axes (a second value axis too) and data labels.
+//!
+//! Shapes are Office's own (`model::preset` and `presets`), or drawn from the outline and guides the file gives.
 //!
 //! Not drawn: radar, bubble and 3-D charts' depth (drawn flat), effects (shadows, glow, 3-D, reflections),
 //! WordArt transforms, text columns, animations and transitions, speaker notes, EMF/WMF pictures (grey boxes).
 
 mod chart;
 mod model;
+mod presets;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,12 +29,11 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result as WinResult, implement, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use super::pictures::Pictures;
 use super::{Decoded, VECTOR_MAX_EDGE};
 use model::{Align, Anchor, Arrow, Body, Cmd, Color, Dash, Fill, Kind, Line, Path as Outline, Spacing, Xf};
 
-/// Pictures inside a presentation are kept at most this long on their longest edge.
-const PICTURE_EDGE: u32 = 3000;
-/// The object replacement character: where the first line's indent sits in a layout's text.
+/// The object replacement character: where the first line's indent, or raised text, sits in a layout's text.
 const OBJ: u16 = 0xFFFC;
 const INF: f32 = 1.0e6;
 
@@ -78,19 +80,25 @@ fn shape_matrix(xf: &Xf, text: bool) -> Matrix3x2 {
     mul(&mul(&translate(-xf.w / 2.0, -xf.h / 2.0), &scale_rot), &translate(cx, cy))
 }
 
-// --- Inline object: room before a paragraph's first line ------------------------------------------
+// --- Inline objects: room before a paragraph's first line, and raised or lowered text ---------------
 
 #[implement(IDWriteInlineObject)]
 struct Spacer {
     w: f32,
+    h: f32,
+    base: f32,
+    nested: Option<IDWriteTextLayout>,
 }
 
 impl IDWriteInlineObject_Impl for Spacer_Impl {
-    fn Draw(&self, _ctx: *const c_void, _r: Ref<IDWriteTextRenderer>, _x: f32, _y: f32, _sideways: BOOL, _rtl: BOOL, _effect: Ref<IUnknown>) -> WinResult<()> {
-        Ok(())
+    fn Draw(&self, ctx: *const c_void, renderer: Ref<IDWriteTextRenderer>, x: f32, y: f32, _sideways: BOOL, _rtl: BOOL, _effect: Ref<IUnknown>) -> WinResult<()> {
+        match (&self.nested, renderer.ok()) {
+            (Some(l), Ok(r)) => unsafe { l.Draw(Some(ctx), r, x, y) },
+            _ => Ok(()),
+        }
     }
     fn GetMetrics(&self) -> WinResult<DWRITE_INLINE_OBJECT_METRICS> {
-        Ok(DWRITE_INLINE_OBJECT_METRICS { width: self.w, height: 0.0, baseline: 0.0, supportsSideways: false.into() })
+        Ok(DWRITE_INLINE_OBJECT_METRICS { width: self.w, height: self.h, baseline: self.base, supportsSideways: false.into() })
     }
     fn GetOverhangMetrics(&self) -> WinResult<DWRITE_OVERHANG_METRICS> {
         Ok(DWRITE_OVERHANG_METRICS::default())
@@ -110,6 +118,23 @@ impl IDWriteInlineObject_Impl for Spacer_Impl {
 
 // --- Laid-out text ----------------------------------------------------------------------------------
 
+/// Super- or subscript text: a character of its paragraph's layout, with a layout of its own.
+struct Raised {
+    at: usize,
+    layout: IDWriteTextLayout,
+    chars: Vec<u16>,
+    color: Color,
+}
+
+/// A paragraph's layout as `Engine::para_layout` makes it.
+struct ParaLayout {
+    layout: IDWriteTextLayout,
+    chars: Vec<u16>,
+    colors: Vec<(u32, u32, Color)>,
+    highlights: Vec<(u32, u32, Color)>,
+    raised: Vec<Raised>,
+}
+
 struct LaidPara {
     layout: IDWriteTextLayout,
     x: f32,
@@ -121,6 +146,7 @@ struct LaidPara {
     /// The layout's text (UTF-16), the spacer's character first when `spaced`.
     chars: Vec<u16>,
     spaced: bool,
+    raised: Vec<Raised>,
 }
 
 /// A text box laid out: its paragraphs in its own frame, which `m` puts on the slide.
@@ -210,8 +236,30 @@ impl Engine {
         }
     }
 
-    /// One paragraph at `width`, its first line pushed `spacer` further in. Returns the layout and its text.
-    fn para_layout(&mut self, p: &model::Para, width: f32, wrap: bool, spacer: f32) -> Result<(IDWriteTextLayout, Vec<u16>, Vec<(u32, u32, Color)>, Vec<(u32, u32, Color)>), String> {
+    /// Gives characters of a layout a run's font.
+    fn style(&mut self, l: &IDWriteTextLayout, rg: DWRITE_TEXT_RANGE, r: &model::Run) {
+        let fam = self.family(&r.font);
+        unsafe {
+            let _ = l.SetFontFamilyName(&fam, rg);
+            let _ = l.SetFontSize(pt(r.size).max(1.0), rg);
+            let _ = l.SetFontWeight(if r.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, rg);
+            let _ = l.SetFontStyle(if r.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL }, rg);
+            if r.underline {
+                let _ = l.SetUnderline(true, rg);
+            }
+            if r.strike {
+                let _ = l.SetStrikethrough(true, rg);
+            }
+            if r.spacing.abs() > 0.01 {
+                if let Ok(l1) = l.cast::<IDWriteTextLayout1>() {
+                    let _ = l1.SetCharacterSpacing(0.0, pt(r.spacing), 0.0, rg);
+                }
+            }
+        }
+    }
+
+    /// One paragraph at `width`, its first line pushed `spacer` further in.
+    fn para_layout(&mut self, p: &model::Para, width: f32, wrap: bool, spacer: f32) -> Result<ParaLayout, String> {
         let first = p.runs.first().unwrap_or(&p.end);
         let format = self.format(&first.font, first.size, first.bold, first.italic)?;
         let mut text: Vec<u16> = Vec::new();
@@ -221,7 +269,11 @@ impl Engine {
         let mut spans = Vec::new();
         for r in &p.runs {
             let s = text.len();
-            text.extend(r.text.encode_utf16());
+            if is_raised(r) {
+                text.push(OBJ);
+            } else {
+                text.extend(r.text.encode_utf16());
+            }
             spans.push((s, text.len() - s, r));
         }
         unsafe {
@@ -234,10 +286,10 @@ impl Engine {
             });
             let l = self.dw.CreateTextLayout(&text, &format, width.max(1.0), INF).map_err(err)?;
             if spacer > 0.0 {
-                let obj: IDWriteInlineObject = Spacer { w: spacer }.into();
+                let obj: IDWriteInlineObject = Spacer { w: spacer, h: 0.0, base: 0.0, nested: None }.into();
                 let _ = l.SetInlineObject(&obj, range(0, 1));
             }
-            let l1: Option<IDWriteTextLayout1> = l.cast().ok();
+            let mut raised = Vec::new();
             let mut colors = Vec::new();
             let mut highlights = Vec::new();
             for (s, n, r) in spans {
@@ -245,21 +297,20 @@ impl Engine {
                     continue;
                 }
                 let rg = range(s, n);
-                let fam = self.family(&r.font);
-                let _ = l.SetFontFamilyName(&fam, rg);
-                let _ = l.SetFontSize(pt(r.size).max(1.0), rg);
-                let _ = l.SetFontWeight(if r.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, rg);
-                let _ = l.SetFontStyle(if r.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL }, rg);
-                if r.underline {
-                    let _ = l.SetUnderline(true, rg);
-                }
-                if r.strike {
-                    let _ = l.SetStrikethrough(true, rg);
-                }
-                if r.spacing.abs() > 0.01 {
-                    if let Some(l1) = &l1 {
-                        let _ = l1.SetCharacterSpacing(0.0, pt(r.spacing), 0.0, rg);
-                    }
+                self.style(&l, rg, r);
+                if is_raised(r) {
+                    let chars: Vec<u16> = r.text.encode_utf16().collect();
+                    let f = self.format(&r.font, r.size, r.bold, r.italic)?;
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    let own = self.dw.CreateTextLayout(&chars, &f, INF, INF).map_err(err)?;
+                    self.style(&own, range(0, chars.len()), r);
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    own.GetMetrics(&mut m).map_err(err)?;
+                    let up = pt(r.raise);
+                    let base = first_baseline(&own).unwrap_or(m.height * 0.8) + up;
+                    let obj: IDWriteInlineObject = Spacer { w: m.widthIncludingTrailingWhitespace, h: m.height + up.max(0.0), base: base.max(1.0), nested: Some(own.clone()) }.into();
+                    let _ = l.SetInlineObject(&obj, rg);
+                    raised.push(Raised { at: s, layout: own, chars, color: r.color });
                 }
                 colors.push((s as u32, n as u32, r.color));
                 if let Some(h) = r.highlight {
@@ -283,7 +334,7 @@ impl Engine {
                     let _ = l3.SetLineSpacing(&s);
                 }
             }
-            Ok((l, text, colors, highlights))
+            Ok(ParaLayout { layout: l, chars: text, colors, highlights, raised })
         }
     }
 
@@ -325,22 +376,23 @@ impl Engine {
                 None => p.mar_l + p.indent,
             };
             let mut x = cont.min(first_x);
-            let (mut layout, mut chars, mut colors, mut highlights) = self.para_layout(p, avail - x, b.wrap, first_x - x)?;
-            if first_x < cont && line_count(&layout) > 1 {
+            let mut laid = self.para_layout(p, avail - x, b.wrap, first_x - x)?;
+            if first_x < cont && line_count(&laid.layout) > 1 {
                 // DirectWrite has no hanging indent: a wrapped paragraph keeps its other lines right.
                 x = cont;
-                (layout, chars, colors, highlights) = self.para_layout(p, avail - x, b.wrap, 0.0)?;
+                laid = self.para_layout(p, avail - x, b.wrap, 0.0)?;
             }
+            let ParaLayout { layout, chars, colors, highlights, raised } = laid;
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe {
                 let _ = layout.GetMetrics(&mut m);
             }
-            let spaced = chars.first() == Some(&OBJ);
+            let spaced = chars.first() == Some(&OBJ) && raised.first().is_none_or(|r| r.at > 0);
             let bullet = bullet.map(|(l, _, c)| {
                 let base = first_baseline(&layout).unwrap_or(0.0) - first_baseline(&l).unwrap_or(0.0);
                 (l, li + p.mar_l + p.indent, y + base, c)
             });
-            out.push(LaidPara { layout, x: li + x, y, colors, highlights, bullet, chars, spaced });
+            out.push(LaidPara { layout, x: li + x, y, colors, highlights, bullet, chars, spaced, raised });
             y += m.height + gap(p.after);
             if i + 1 == b.paras.len() {
                 y -= gap(p.after);
@@ -440,6 +492,11 @@ impl Engine {
     }
 }
 
+/// Set above or below the line (a line break has nowhere to go).
+fn is_raised(r: &model::Run) -> bool {
+    r.raise != 0.0 && !r.text.is_empty() && !r.text.contains('\u{2028}')
+}
+
 fn line_count(l: &IDWriteTextLayout) -> u32 {
     let mut n = 0u32;
     unsafe {
@@ -467,8 +524,7 @@ pub struct Presentation {
     deck: model::Deck,
     /// Per slide, per shape.
     laid: Vec<Vec<Laid>>,
-    /// Pictures decoded the first time a slide draws them (None: not a picture WIC reads).
-    pictures: RefCell<HashMap<String, Option<std::rc::Rc<(u32, u32, Vec<u8>)>>>>,
+    pictures: Pictures,
 }
 
 /// Reads and lays out a presentation (from a copy in memory: the file isn't held open).
@@ -478,7 +534,7 @@ pub fn open(path: &Path) -> Result<Presentation, String> {
 }
 
 pub fn open_bytes(bytes: Vec<u8>) -> Result<Presentation, String> {
-    let deck = model::read(bytes)?;
+    let mut deck = model::read(bytes)?;
     let mut e = Engine::new()?;
     let mut laid = Vec::with_capacity(deck.slides.len());
     for s in &deck.slides {
@@ -493,7 +549,8 @@ pub fn open_bytes(bytes: Vec<u8>) -> Result<Presentation, String> {
         }
         laid.push(items);
     }
-    Ok(Presentation { deck, laid, pictures: RefCell::new(HashMap::new()) })
+    let pictures = Pictures::new(std::mem::take(&mut deck.media));
+    Ok(Presentation { deck, laid, pictures })
 }
 
 impl Presentation {
@@ -502,48 +559,26 @@ impl Presentation {
         let s = (self.deck.w.round().max(1.0), self.deck.h.round().max(1.0));
         if self.deck.slides.is_empty() { vec![s] } else { vec![s; self.deck.slides.len()] }
     }
-
-    fn picture(&self, f: &IWICImagingFactory, part: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
-        if let Some(p) = self.pictures.borrow().get(part) {
-            return p.clone();
-        }
-        let decoded = self.deck.media.get(part).and_then(|b| decode_picture(f, b).ok()).map(std::rc::Rc::new);
-        self.pictures.borrow_mut().insert(part.to_string(), decoded.clone());
-        decoded
-    }
-}
-
-fn decode_picture(f: &IWICImagingFactory, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    unsafe {
-        let stream = f.CreateStream().map_err(err)?;
-        stream.InitializeFromMemory(bytes).map_err(err)?;
-        let dec = f.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(err)?;
-        let frame = dec.GetFrame(0).map_err(err)?;
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h).map_err(err)?;
-        if w == 0 || h == 0 {
-            return Err("empty picture".into());
-        }
-        let source: IWICBitmapSource = if w.max(h) > PICTURE_EDGE {
-            let k = PICTURE_EDGE as f64 / w.max(h) as f64;
-            let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
-            let s = f.CreateBitmapScaler().map_err(err)?;
-            s.Initialize(&frame, nw, nh, WICBitmapInterpolationModeFant).map_err(err)?;
-            (w, h) = (nw, nh);
-            s.cast().map_err(err)?
-        } else {
-            frame.cast().map_err(err)?
-        };
-        let conv = f.CreateFormatConverter().map_err(err)?;
-        conv.Initialize(&source, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).map_err(err)?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut px).map_err(err)?;
-        Ok((w, h, px))
-    }
 }
 
 fn d2d_color(c: Color) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: (c.rgb >> 16 & 0xFF) as f32 / 255.0, g: (c.rgb >> 8 & 0xFF) as f32 / 255.0, b: (c.rgb & 0xFF) as f32 / 255.0, a: c.a }
+}
+
+/// A fill lighter (or, below 0, darker) by a share.
+fn shaded(f: &Fill, k: f32) -> Fill {
+    let one = |c: Color| {
+        let part = |s: u32| {
+            let v = (c.rgb >> s & 0xFF) as f32;
+            (if k > 0.0 { v + (255.0 - v) * k } else { v * (1.0 + k) }).round() as u32
+        };
+        Color { rgb: part(16) << 16 | part(8) << 8 | part(0), a: c.a }
+    };
+    match f {
+        Fill::Solid(c) => Fill::Solid(one(*c)),
+        Fill::Grad { stops, angle, path } => Fill::Grad { stops: stops.iter().map(|(p, c)| (*p, one(*c))).collect(), angle: *angle, path: *path },
+        f => f.clone(),
+    }
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
@@ -640,8 +675,8 @@ impl Painter<'_> {
     }
 
     fn bitmap(&self, part: &str) -> Result<Option<(ID2D1Bitmap1, u32, u32)>, String> {
-        let Some(p) = self.doc.picture(self.wic, part) else { return Ok(None) };
-        let (pw, ph, px) = (p.0, p.1, &p.2);
+        let Some(p) = self.doc.pictures.get(self.wic, part) else { return Ok(None) };
+        let (pw, ph, px) = (p.w, p.h, &p.px);
         let bp = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
@@ -742,25 +777,25 @@ impl Painter<'_> {
         }
     }
 
-    fn stroke_style(&self, l: &Line, open: bool) -> Result<Option<ID2D1StrokeStyle>, String> {
+    fn stroke_style(&self, l: &Line) -> Result<ID2D1StrokeStyle, String> {
+        // (A sharp point, such as a brace's tip, ends there: Direct2D's own way draws a spike past it.)
         let dash = match l.dash {
-            Dash::Solid => return Ok(None),
+            Dash::Solid => D2D1_DASH_STYLE_SOLID,
             Dash::Dash => D2D1_DASH_STYLE_DASH,
             Dash::Dot => D2D1_DASH_STYLE_DOT,
             Dash::DashDot => D2D1_DASH_STYLE_DASH_DOT,
             Dash::LongDash => D2D1_DASH_STYLE_DASH,
         };
-        let cap = if open || l.dash == Dash::Dot { D2D1_CAP_STYLE_FLAT } else { D2D1_CAP_STYLE_FLAT };
-        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: cap, endCap: cap, dashCap: if l.dash == Dash::Dot { D2D1_CAP_STYLE_ROUND } else { D2D1_CAP_STYLE_FLAT }, lineJoin: D2D1_LINE_JOIN_MITER, miterLimit: 10.0, dashStyle: dash, dashOffset: 0.0 };
-        unsafe { Ok(Some(self.factory.CreateStrokeStyle(&props, None).map_err(err)?.cast().map_err(err)?)) }
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_FLAT, endCap: D2D1_CAP_STYLE_FLAT, dashCap: if l.dash == Dash::Dot { D2D1_CAP_STYLE_ROUND } else { D2D1_CAP_STYLE_FLAT }, lineJoin: D2D1_LINE_JOIN_MITER_OR_BEVEL, miterLimit: 8.0, dashStyle: dash, dashOffset: 0.0 };
+        unsafe { self.factory.CreateStrokeStyle(&props, None).map_err(err) }
     }
 
     fn stroke(&mut self, geo: &ID2D1Geometry, l: &Line, paths: &[Outline]) -> Result<(), String> {
         let width = l.width.max(1.0 / self.k);
-        let style = self.stroke_style(l, true)?;
+        let style = self.stroke_style(l)?;
         let b = self.brush(l.color)?;
         unsafe {
-            self.dc.DrawGeometry(geo, &b, width, style.as_ref());
+            self.dc.DrawGeometry(geo, &b, width, &style);
         }
         // Arrowheads on the first stroked path's ends.
         if let Some(p) = paths.iter().find(|p| p.stroke) {
@@ -797,10 +832,10 @@ impl Painter<'_> {
                         Arrow::Diamond => vec![(tip.0 + ux * size / 2.0, tip.1 + uy * size / 2.0), (tip.0 + nx, tip.1 + ny), (tip.0 - ux * size / 2.0, tip.1 - uy * size / 2.0), (tip.0 - nx, tip.1 - ny)],
                         _ => vec![tip, (back.0 + nx, back.1 + ny), (back.0 - nx, back.1 - ny)],
                     };
-                    let path = Outline { cmds: pts.iter().enumerate().map(|(i, &(x, y))| if i == 0 { Cmd::Move(x, y) } else { Cmd::Line(x, y) }).chain([Cmd::Close]).collect(), fill: true, stroke: true };
+                    let path = Outline { cmds: pts.iter().enumerate().map(|(i, &(x, y))| if i == 0 { Cmd::Move(x, y) } else { Cmd::Line(x, y) }).chain([Cmd::Close]).collect(), fill: true, stroke: true, shade: 0.0 };
                     if let Some(g) = self.geometry(std::slice::from_ref(&path), true)? {
                         if kind == Arrow::Open {
-                            let g2 = self.geometry(&[Outline { cmds: vec![Cmd::Move(back.0 + nx, back.1 + ny), Cmd::Line(tip.0, tip.1), Cmd::Line(back.0 - nx, back.1 - ny)], fill: false, stroke: true }], false)?;
+                            let g2 = self.geometry(&[Outline { cmds: vec![Cmd::Move(back.0 + nx, back.1 + ny), Cmd::Line(tip.0, tip.1), Cmd::Line(back.0 - nx, back.1 - ny)], fill: false, stroke: true, shade: 0.0 }], false)?;
                             if let Some(g2) = g2 {
                                 self.dc.DrawGeometry(&g2, &b, width, None);
                             }
@@ -833,6 +868,10 @@ impl Painter<'_> {
                     let b: IUnknown = self.brush(*c)?.cast().map_err(err)?;
                     let _ = p.layout.SetDrawingEffect(&b, DWRITE_TEXT_RANGE { startPosition: *s, length: *n });
                 }
+                for r in &p.raised {
+                    let b: IUnknown = self.brush(r.color)?.cast().map_err(err)?;
+                    let _ = r.layout.SetDrawingEffect(&b, range(0, r.chars.len()));
+                }
                 let black = self.brush(Color::BLACK)?;
                 self.dc.DrawTextLayout(Vector2 { X: p.x, Y: p.y }, &p.layout, &black, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
                 if let Some((l, x, y, c)) = &p.bullet {
@@ -846,10 +885,10 @@ impl Painter<'_> {
     }
 
     fn line_segment(&mut self, a: (f32, f32), b: (f32, f32), l: &Line) -> Result<(), String> {
-        let style = self.stroke_style(l, true)?;
+        let style = self.stroke_style(l)?;
         let br = self.brush(l.color)?;
         unsafe {
-            self.dc.DrawLine(Vector2 { X: a.0, Y: a.1 }, Vector2 { X: b.0, Y: b.1 }, &br, l.width.max(1.0 / self.k), style.as_ref());
+            self.dc.DrawLine(Vector2 { X: a.0, Y: a.1 }, Vector2 { X: b.0, Y: b.1 }, &br, l.width.max(1.0 / self.k), &style);
         }
         Ok(())
     }
@@ -915,14 +954,18 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &Presenta
                 match &sh.kind {
                     Kind::Shape { paths, fill, line } => {
                         dc.SetTransform(&m);
-                        if !matches!(fill, Fill::None) {
-                            if let Some(g) = p.geometry(paths, true)? {
-                                p.fill(&g.cast().map_err(err)?, fill, sh.xf.w, sh.xf.h)?;
+                        // One after another, each filled and then drawn round: where two overlap, the later is on top.
+                        let mut arrows = true;
+                        for path in paths.iter().map(std::slice::from_ref) {
+                            if !matches!(fill, Fill::None) {
+                                if let Some(g) = p.geometry(path, true)? {
+                                    p.fill(&g.cast().map_err(err)?, &shaded(fill, path[0].shade), sh.xf.w, sh.xf.h)?;
+                                }
                             }
-                        }
-                        if let Some(line) = line {
-                            if let Some(g) = p.geometry(paths, false)? {
-                                p.stroke(&g.cast().map_err(err)?, line, paths)?;
+                            if let Some(line) = line {
+                                if let Some(g) = p.geometry(path, false)? {
+                                    p.stroke(&g.cast().map_err(err)?, line, if std::mem::take(&mut arrows) { path } else { &[] })?;
+                                }
                             }
                         }
                         dc.SetTransform(base);
@@ -965,9 +1008,9 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &Presenta
                                 }
                                 chart::Item::Stroke(path, line) => {
                                     if let Some(g) = p.geometry(std::slice::from_ref(path), false)? {
-                                        let style = p.stroke_style(line, true)?;
+                                        let style = p.stroke_style(line)?;
                                         let b = p.brush(line.color)?;
-                                        dc.DrawGeometry(&g, &b, line.width.max(1.0 / p.k), style.as_ref());
+                                        dc.DrawGeometry(&g, &b, line.width.max(1.0 / p.k), &style);
                                     }
                                 }
                             }
@@ -975,7 +1018,9 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &Presenta
                         if let Some(line) = &c.border {
                             p.stroke(&frame, line, &[])?;
                         }
-                        p.text(&c.text)?;
+                        for t in &c.text {
+                            p.text(t)?;
+                        }
                     }
                     Kind::Table(_) => {
                         let Laid::Table(cells) = l else { continue };
@@ -1013,6 +1058,17 @@ pub fn draw_page(dc: &ID2D1DeviceContext, f: &IWICImagingFactory, doc: &Presenta
     }
 }
 
+/// UTF-16 text's characters, with where each starts.
+fn characters(t: &[u16]) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut at = 0;
+    char::decode_utf16(t.iter().copied()).map(move |c| {
+        let i = at;
+        let c = c.unwrap_or('\u{FFFD}');
+        at += c.len_utf16();
+        (i, c)
+    })
+}
+
 /// A slide's characters and their boxes (`crate::doctext`), shape by shape in the order the slide draws them: a
 /// paragraph's characters, then a line end.
 pub fn page_text(doc: &Presentation, index: usize) -> Result<crate::doctext::PageText, String> {
@@ -1025,27 +1081,23 @@ pub fn page_text(doc: &Presentation, index: usize) -> Result<crate::doctext::Pag
         match l {
             Laid::Text(t) => texts.push(t),
             Laid::Table(cells) => texts.extend(cells.iter().filter_map(|c| c.text.as_ref())),
-            Laid::Chart(c) => texts.push(&c.text),
+            Laid::Chart(c) => texts.extend(&c.text),
             Laid::None => {}
         }
     }
     for t in texts {
         for p in &t.paras {
             let before = chars.len();
-            let mut i = if p.spaced { 1 } else { 0 };
-            while i < p.chars.len() {
-                let u = p.chars[i];
-                let (c, width) = match char::decode_utf16([u, p.chars.get(i + 1).copied().unwrap_or(0)]).next() {
-                    Some(Ok(c)) => (c, c.len_utf16()),
-                    _ => ('\u{FFFD}', 1),
-                };
+            let place = |l: &IDWriteTextLayout, i: usize| {
                 let (mut px, mut py) = (0.0f32, 0.0f32);
                 let mut m = DWRITE_HIT_TEST_METRICS::default();
                 unsafe {
-                    let _ = p.layout.HitTestTextPosition(i as u32, false, &mut px, &mut py, &mut m);
+                    let _ = l.HitTestTextPosition(i as u32, false, &mut px, &mut py, &mut m);
                 }
-                let (l, top) = (p.x + m.left, p.y + m.top);
-                let (r, b) = (l + m.width.max(0.5), top + m.height);
+                m
+            };
+            let mut push = |c: char, l: f32, top: f32, w: f32, h: f32| {
+                let (r, b) = (l + w.max(0.5), top + h);
                 let corners = [apply(&t.m, l, top), apply(&t.m, r, top), apply(&t.m, l, b), apply(&t.m, r, b)];
                 let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                 for (x, y) in corners {
@@ -1058,7 +1110,19 @@ pub fn page_text(doc: &Presentation, index: usize) -> Result<crate::doctext::Pag
                     }
                     c => chars.push(Ch { c, l: x0, t: y0, r: x1, b: y1 }),
                 }
-                i += width;
+            };
+            for (i, c) in characters(&p.chars).skip_while(|(i, _)| p.spaced && *i == 0) {
+                let m = place(&p.layout, i);
+                match p.raised.iter().find(|r| r.at == i) {
+                    // Raised text is one character here: its own are in it, as tall as the line.
+                    Some(r) => {
+                        for (j, c) in characters(&r.chars) {
+                            let own = place(&r.layout, j);
+                            push(c, p.x + m.left + own.left, p.y + m.top, own.width, m.height);
+                        }
+                    }
+                    None => push(c, p.x + m.left, p.y + m.top, m.width, m.height),
+                }
             }
             if chars.len() > before {
                 chars.push(gap('\r'));
@@ -1141,6 +1205,38 @@ mod tests {
         assert_eq!(at(160, 176)[..3], [0xC4, 0x72, 0x44]);
         assert!(px.chunks_exact(4).take(320 * 60).any(|p| p[0] < 80));
         assert_eq!(at(300, 100), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn raised_text_stands_off_the_line_and_is_copied_in_place() {
+        let s = model::tests::slide(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525000" cy="952500"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr baseline="30000"/><a:t>a</a:t></a:r><a:r><a:t>mc</a:t></a:r><a:r><a:rPr baseline="30000"/><a:t>12</a:t></a:r><a:r><a:t>, H</a:t></a:r><a:r><a:rPr baseline="-25000"/><a:t>2</a:t></a:r><a:r><a:t>O</a:t></a:r></a:p></p:txBody></p:sp>"#,
+        );
+        let d = open_bytes(model::tests::package(&[s], &[])).unwrap();
+        let t = page_text(&d, 0).unwrap();
+        assert_eq!(t.text(0, t.len()), "amc12, H2O\r\n");
+        assert!(t.chars[..10].windows(2).all(|w| w[0].l < w[1].l + 0.01 && w[0].r <= w[1].l + 1.0), "one after another");
+        let Laid::Text(l) = d.laid[0].last().unwrap() else { panic!() };
+        let p = &l.paras[0];
+        let line = first_baseline(&p.layout).unwrap();
+        let mut shift = Vec::new();
+        for r in &p.raised {
+            let mut obj = None;
+            unsafe { p.layout.GetInlineObject(r.at as u32, &mut obj, None).unwrap() };
+            let m = unsafe { obj.unwrap().GetMetrics().unwrap() };
+            shift.push(m.baseline - first_baseline(&r.layout).unwrap());
+        }
+        assert!(shift[0] > 5.0 && shift[1] > 5.0 && shift[2] < -4.0, "{shift:?} on {line}");
+    }
+
+    #[test]
+    fn hidden_shapes_empty_fallbacks_and_inherited_pictures() {
+        let mc = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+        let sp = |extra: &str, name: &str| format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="S" {extra}/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{name}</a:t></a:r></a:p></p:txBody></p:sp>"#);
+        let s = model::tests::slide(&format!(r#"{}<mc:AlternateContent {mc}><mc:Choice Requires="p14">{}</mc:Choice><mc:Fallback/></mc:AlternateContent>"#, sp(r#"hidden="1""#, "HIDDEN"), sp("", "CHOICE")));
+        let d = open_bytes(model::tests::package(&[s], &[])).unwrap();
+        let t = page_text(&d, 0).unwrap();
+        assert_eq!(t.text(0, t.len()).trim(), "CHOICE");
     }
 
     #[test]

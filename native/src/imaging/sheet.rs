@@ -32,8 +32,98 @@ pub fn family(name: &str) -> &str {
     if name.to_ascii_lowercase().starts_with("aptos") { "Segoe UI" } else { name }
 }
 
+/// The workbook at `path`, its rows sized.
+pub fn open(path: &Path) -> Result<Workbook, String> {
+    let mut book = crate::xlsx::open(path)?;
+    let _ = fit_rows(&mut book);
+    Ok(book)
+}
+
+fn text_format(dw: &IDWriteFactory, font: &crate::xlsx::Font, wrap: bool) -> Result<IDWriteTextFormat, String> {
+    unsafe {
+        let f = dw
+            .CreateTextFormat(
+                &HSTRING::from(family(&font.name)),
+                None,
+                if font.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
+                if font.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
+                DWRITE_FONT_STRETCH_NORMAL,
+                (font.size * 96.0 / 72.0).max(4.0),
+                w!("en-us"),
+            )
+            .map_err(err)?;
+        let _ = f.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        Ok(f)
+    }
+}
+
+/// Text laid out to size rows, at most this many times; past that its lines are estimated from its length.
+const MAX_FITTED: usize = 60_000;
+
+/// Gives rows without a stored height the one their text needs, as Excel does when it opens a workbook another program
+/// wrote: text larger than the workbook's own, wrapped lines and line breaks. (Excel stores every other height, so
+/// a row it left out holds plain single lines.) Merged cells don't count, as in Excel.
+pub fn fit_rows(book: &mut Workbook) -> Result<(), String> {
+    let dw: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(err)? };
+    let usual = book.style(0).font.size.max(1.0);
+    // Per style: its format and a line's height.
+    let mut styles: HashMap<u32, Option<(IDWriteTextFormat, f32)>> = HashMap::new();
+    let mut fitted = 0;
+    let mut sheets = std::mem::take(&mut book.sheets);
+    for sheet in sheets.iter_mut().filter(|s| s.fit) {
+        let mut heights = Vec::new();
+        for (i, row) in sheet.rows.iter().enumerate().filter(|(_, r)| r.height.is_none() && !r.hidden) {
+            let mut need = 0.0f32;
+            for cell in row.cells.iter().filter(|c| !c.text.is_empty()) {
+                let st = book.style(cell.style);
+                let wraps = st.wrap && cell.kind != Kind::Number;
+                let bigger = st.font.size > usual + 0.01;
+                if !(wraps || bigger) || sheet.merge_at(row.row, cell.col).is_some() {
+                    continue;
+                }
+                let made = styles.entry(cell.style).or_insert_with(|| unsafe {
+                    let f = text_format(&dw, &st.font, st.wrap).ok()?;
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    dw.CreateTextLayout(&[b'X' as u16], &f, 1000.0, 1000.0).ok()?.GetMetrics(&mut m).ok()?;
+                    Some((f, m.height.ceil() + 2.0))
+                });
+                let Some((format, line)) = made else { continue };
+                let mut lines = 1;
+                if wraps {
+                    let room = (sheet.col_width(cell.col) - 4.0 - st.indent as f32 * 18.0).max(1.0);
+                    let size = st.font.size * 96.0 / 72.0;
+                    // Surely one line: every character is narrower than twice the font's size.
+                    if cell.text.contains('\n') || cell.text.chars().count() as f32 * size > room * 0.8 {
+                        lines = if fitted < MAX_FITTED {
+                            fitted += 1;
+                            let text: Vec<u16> = cell.text.encode_utf16().collect();
+                            let mut m = DWRITE_TEXT_METRICS::default();
+                            unsafe {
+                                let _ = dw.CreateTextLayout(&text, &*format, room, 1e6).and_then(|l| l.GetMetrics(&mut m));
+                            }
+                            m.lineCount.max(1)
+                        } else {
+                            cell.text.split('\n').map(|l| (l.chars().count() as f32 * size * 0.5 / room).ceil().max(1.0) as u32).sum()
+                        };
+                    }
+                }
+                need = need.max(lines as f32 * *line);
+            }
+            // (Excel's tallest row: 409 points.)
+            if need > sheet.default_h {
+                heights.push((i, need.min(546.0)));
+            }
+        }
+        for (i, h) in heights {
+            sheet.rows[i].height = Some(h);
+        }
+    }
+    book.sheets = sheets;
+    Ok(())
+}
+
 pub fn decode(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<super::Decoded, String> {
-    let book = crate::xlsx::open(path)?;
+    let book = open(path)?;
     let (box_w, box_h) = if box_w == 0 || box_h == 0 { (1024, 1024) } else { (box_w, box_h) };
     let k = (box_w as f32 / AREA_W).min(box_h as f32 / AREA_H).min(2.0);
     let (w, h) = (((AREA_W * k).round() as u32).max(1), ((AREA_H * k).round() as u32).max(1));
@@ -81,6 +171,41 @@ fn render(f: &IWICImagingFactory, book: &Workbook, w: u32, h: u32) -> Result<Vec
 mod tests {
     use super::*;
 
+    /// Rows another program stored no height for are as tall as their text; the rest keep theirs.
+    #[test]
+    fn rows_grow_to_their_text() {
+        use crate::xlsx::{Cell, ColWidth, Font, Range, Row, Style};
+        let font = |size: f32| Font { name: "Calibri".into(), size, ..Default::default() };
+        let styles = vec![
+            Style { font: font(11.0), numfmt: "General".into(), ..Default::default() },
+            Style { font: font(24.0), numfmt: "General".into(), ..Default::default() },
+            Style { font: font(11.0), wrap: true, numfmt: "General".into(), ..Default::default() },
+        ];
+        let long = "several words that need a few lines in a narrow column";
+        let row = |r: u32, text: &str, style: u32, height: Option<f32>| Row {
+            row: r,
+            height,
+            cells: vec![Cell { col: 0, text: text.into(), raw: text.into(), kind: Kind::Text, style, formula: None, color: None }],
+            ..Default::default()
+        };
+        let mut s = Sheet {
+            rows: vec![row(0, "plain", 0, None), row(1, "Title", 1, None), row(2, long, 2, None), row(3, long, 2, Some(20.0)), row(4, "a\nb\nc", 2, None), row(5, long, 2, None), row(6, long, 0, None)],
+            cols: vec![ColWidth { min: 1, max: 1, width: 100.0, hidden: false, style: None }],
+            merges: vec![Range { r0: 5, c0: 0, r1: 5, c1: 3 }],
+            ..Default::default()
+        };
+        s.index_merges();
+        let fixed = Sheet { fit: false, ..s.clone() };
+        let mut book = Workbook { sheets: vec![s, fixed], styles, truncated: false };
+        fit_rows(&mut book).unwrap();
+        let h: Vec<f32> = (0..7).map(|r| book.sheets[0].row_height(r)).collect();
+        assert_eq!((h[0], h[3], h[5], h[6]), (20.0, 20.0, 20.0, 20.0));
+        assert!((40.0..44.0).contains(&h[1]), "{h:?}");
+        assert!(h[2] >= 60.0 && h[2] <= 120.0, "{h:?}");
+        assert!((55.0..=64.0).contains(&h[4]), "{h:?}");
+        assert!((0..7).all(|r| book.sheets[1].row_height(r) == 20.0));
+    }
+
     #[test]
     fn draws_a_still_of_the_first_sheet() {
         let f: IWICImagingFactory = unsafe {
@@ -94,6 +219,26 @@ mod tests {
         assert!(px.iter().filter(|p| p[..3] == [255, 255, 255]).count() > px.len() / 2);
         assert!(px.iter().any(|p| p[0] < 100 && p[1] < 100 && p[2] < 100));
         assert!(px.iter().any(|p| p[0] > 200 && p[2] < p[0] && p[1] > 200 && p[2] > 150 && p[0] != p[2]));
+    }
+}
+
+/// A cell's fill and borders.
+unsafe fn draw_frame(dc: &ID2D1DeviceContext, area: &D2D_RECT_F, st: &crate::xlsx::Style, brush: &mut dyn FnMut(u32) -> Result<ID2D1SolidColorBrush, String>) -> Result<(), String> {
+    unsafe {
+        if let Some(fill) = st.fill {
+            dc.FillRectangle(area, &brush(fill)?);
+        }
+        for (side, line) in [(0, st.borders.left), (1, st.borders.top), (2, st.borders.right), (3, st.borders.bottom)] {
+            let Some(l) = line else { continue };
+            let (a, b) = match side {
+                0 => ((area.left, area.top), (area.left, area.bottom)),
+                1 => ((area.left, area.top), (area.right, area.top)),
+                2 => ((area.right, area.top), (area.right, area.bottom)),
+                _ => ((area.left, area.bottom), (area.right, area.bottom)),
+            };
+            dc.DrawLine(windows_numerics::Vector2 { X: a.0, Y: a.1 }, windows_numerics::Vector2 { X: b.0, Y: b.1 }, &brush(l.color)?, l.width, None);
+        }
+        Ok(())
     }
 }
 
@@ -130,7 +275,11 @@ unsafe fn draw_cells(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, book: &Workbo
                 dc.FillRectangle(&rect(m.c0 as usize, m.r0 as usize, (m.c1 as usize).min(nc - 1), (m.r1 as usize).min(nr - 1)), &brush(fill)?);
             }
         }
-        let mut formats: HashMap<(String, u32, bool, bool), IDWriteTextFormat> = HashMap::new();
+        // Whole rows' and columns' fills and borders, where no cell is stored.
+        for (r, c, s) in sheet.blanks((0, nr as u32), (0, nc as u32)) {
+            draw_frame(dc, &rect(c as usize, r as usize, c as usize, r as usize), book.style(s), brush)?;
+        }
+        let mut formats: HashMap<u32, IDWriteTextFormat> = HashMap::new();
         for row in sheet.rows.iter().take_while(|r| (r.row as usize) < nr) {
             for cell in row.cells.iter().take_while(|c| (c.col as usize) < nc) {
                 let st = book.style(cell.style);
@@ -140,40 +289,14 @@ unsafe fn draw_cells(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, book: &Workbo
                     Some(_) => continue,
                     None => rect(c, r, c, r),
                 };
-                if let Some(fill) = st.fill {
-                    dc.FillRectangle(&area, &brush(fill)?);
-                }
-                for (side, line) in [(0, st.borders.left), (1, st.borders.top), (2, st.borders.right), (3, st.borders.bottom)] {
-                    let Some(l) = line else { continue };
-                    let (a, b) = match side {
-                        0 => ((area.left, area.top), (area.left, area.bottom)),
-                        1 => ((area.left, area.top), (area.right, area.top)),
-                        2 => ((area.right, area.top), (area.right, area.bottom)),
-                        _ => ((area.left, area.bottom), (area.right, area.bottom)),
-                    };
-                    dc.DrawLine(windows_numerics::Vector2 { X: a.0, Y: a.1 }, windows_numerics::Vector2 { X: b.0, Y: b.1 }, &brush(l.color)?, l.width, None);
-                }
+                draw_frame(dc, &area, st, brush)?;
                 if cell.text.is_empty() {
                     continue;
                 }
-                let size = (st.font.size * 96.0 / 72.0).max(4.0);
-                let key = (st.font.name.clone(), (size * 10.0) as u32, st.font.bold, st.font.italic);
-                if !formats.contains_key(&key) {
-                    let f = dw
-                        .CreateTextFormat(
-                            &HSTRING::from(family(&st.font.name)),
-                            None,
-                            if st.font.bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
-                            if st.font.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            size,
-                            w!("en-us"),
-                        )
-                        .map_err(err)?;
-                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                    formats.insert(key.clone(), f);
+                if !formats.contains_key(&cell.style) {
+                    formats.insert(cell.style, text_format(dw, &st.font, st.wrap)?);
                 }
-                let fmt = &formats[&key];
+                let fmt = &formats[&cell.style];
                 let text: Vec<u16> = cell.text.encode_utf16().collect();
                 let inner = D2D_RECT_F { left: area.left + 3.0, right: area.right - 3.0, ..area };
                 let l = dw.CreateTextLayout(&text, fmt, (inner.right - inner.left).max(1.0), (inner.bottom - inner.top).max(1.0)).map_err(err)?;

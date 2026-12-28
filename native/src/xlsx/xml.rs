@@ -47,7 +47,7 @@ impl<'a> Iterator for Pull<'a> {
             }
             if let Some(r) = rest.strip_prefix("<![CDATA[") {
                 let end = r.find("]]>").unwrap_or(r.len());
-                self.i += 9 + end + 3;
+                self.i += (9 + end + 3).min(rest.len());
                 return Some(Ev::Text(Cow::Borrowed(&r[..end])));
             }
             if rest.starts_with("<!--") {
@@ -178,5 +178,19 @@ mod tests {
         assert_eq!(attr(r#" r="2" spans="1:3""#, "spans").as_deref(), Some("1:3"));
         assert_eq!(attr(r#" xml:space="preserve" r='B&lt;'"#, "r").as_deref(), Some("B<"));
         assert_eq!(attr(r#" r="2""#, "s"), None);
+    }
+
+    /// Files cut off anywhere end the events; nothing runs past the end.
+    #[test]
+    fn stops_at_the_end_of_a_cut_off_part() {
+        let x = r#"<?xml version="1.0"?><!-- n --><sst><si><t a="1" b='2'><![CDATA[a & é]]></t></si></sst>"#;
+        for n in (0..=x.len()).filter(|&n| x.is_char_boundary(n)) {
+            for ev in Pull::new(&x[..n]) {
+                if let Ev::Start { attrs, .. } = ev {
+                    let _ = attr(attrs, "b");
+                }
+            }
+        }
+        assert_eq!(Pull::new("<t><![CDATA[ab").last(), Some(Ev::Text(Cow::Borrowed("ab"))));
     }
 }

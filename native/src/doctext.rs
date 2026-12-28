@@ -44,6 +44,9 @@ pub struct PageText {
     pub chars: Vec<Ch>,
 }
 
+/// A hyphen that's only there because the word broke over a line: it's on the page, but not in the word.
+pub const SOFT_HYPHEN: char = '\u{00AD}';
+
 /// Room round a character that still counts as over it (the I-beam, a double-click).
 const NEAR: f32 = 2.0;
 
@@ -84,7 +87,7 @@ impl PageText {
     /// The word (letters, digits and joiners) under a point, as a range; None off the text or on a space.
     pub fn word_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         let i = self.chars.iter().position(|c| c.boxed() && x >= c.l - NEAR && x <= c.r + NEAR && y >= c.t - NEAR && y <= c.b + NEAR)?;
-        let wordy = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '\u{2019}' || c == '-';
+        let wordy = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '\u{2019}' | '-' | SOFT_HYPHEN);
         if !wordy(self.chars[i].c) {
             return Some((i, i + 1));
         }
@@ -119,7 +122,8 @@ impl PageText {
     }
 
     /// Where `query` is on the page, as character ranges: ignoring case, any run of spaces, tabs and line ends in
-    /// either counting as one space (a phrase that wraps onto the next line is still found). Matches don't overlap.
+    /// either counting as one space (a phrase that wraps onto the next line is still found), and a word broken over a
+    /// line found with a hyphen or without. Matches don't overlap.
     pub fn find(&self, query: &str) -> Vec<(usize, usize)> {
         let mut q: Vec<char> = Vec::new();
         for c in query.trim().chars() {
@@ -137,9 +141,6 @@ impl PageText {
         // The page as one lower-case line, each character remembering which page character it came from.
         let (mut hay, mut from) = (Vec::with_capacity(self.chars.len()), Vec::with_capacity(self.chars.len()));
         for (i, c) in self.chars.iter().enumerate() {
-            if c.c == '\u{00AD}' {
-                continue; // a soft hyphen
-            }
             if c.c.is_whitespace() {
                 if hay.last().is_some_and(|&l| l != ' ') {
                     hay.push(' ');
@@ -154,10 +155,20 @@ impl PageText {
         }
         let mut out = Vec::new();
         let mut s = 0;
-        while s + q.len() <= hay.len() {
-            if hay[s..s + q.len()] == q[..] {
-                out.push((from[s], from[s + q.len() - 1] + 1));
-                s += q.len();
+        while s < hay.len() {
+            let (mut at, mut k) = (s, 0);
+            while k < q.len() && at < hay.len() {
+                let soft = hay[at] == SOFT_HYPHEN;
+                if hay[at] == q[k] || (soft && q[k] == '-') {
+                    k += 1;
+                } else if !soft || k == 0 {
+                    break;
+                }
+                at += 1;
+            }
+            if k == q.len() {
+                out.push((from[s], from[at - 1] + 1));
+                s = at;
             } else {
                 s += 1;
             }
@@ -165,9 +176,9 @@ impl PageText {
         out
     }
 
-    /// The text of characters `a..b`, with Windows line ends.
+    /// The text of characters `a..b`, with Windows line ends and words broken over a line whole.
     pub fn text(&self, a: usize, b: usize) -> String {
-        let s: String = self.chars.get(a.min(self.len())..b.min(self.len())).unwrap_or(&[]).iter().map(|c| c.c).collect();
+        let s: String = self.chars.get(a.min(self.len())..b.min(self.len())).unwrap_or(&[]).iter().map(|c| c.c).filter(|c| *c != SOFT_HYPHEN).collect();
         s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n")
     }
 
@@ -357,6 +368,20 @@ mod tests {
         assert_eq!(t.find("o w"), vec![(4, 7)]);
         assert!(t.find("   ").is_empty());
         assert!(t.find("nowhere").is_empty());
+    }
+
+    #[test]
+    fn a_word_broken_over_a_line_is_one_word() {
+        let mut t = PageText::default();
+        for (i, c) in "a won\u{AD}derful well\u{AD}known one".chars().enumerate() {
+            t.chars.push(Ch { c, l: 10.0 * i as f32, t: 0.0, r: 10.0 * i as f32 + 10.0, b: 20.0 });
+        }
+        assert_eq!(t.text(0, t.len()), "a wonderful wellknown one");
+        assert_eq!(t.find("wonderful"), vec![(2, 12)]);
+        assert_eq!(t.find("well-known"), vec![(13, 23)]);
+        assert_eq!(t.find("wellknown"), vec![(13, 23)]);
+        assert_eq!(t.find("derful"), vec![(6, 12)]);
+        assert_eq!(t.word_at(25.0, 10.0), Some((2, 12)));
     }
 
     #[test]

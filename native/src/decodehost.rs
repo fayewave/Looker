@@ -51,7 +51,7 @@ use crate::imaging::{Colour, Decoded, Frame};
 use crate::metadata::{Exif, ExifTime};
 
 mod jobs;
-pub use jobs::{full_image, full_image_own_space, load_mesh, page_text};
+pub use jobs::{full_image, full_image_own_space, load_mesh, page_text, workbook};
 
 /// How long a job may go without a word (an answer or progress) before its host is taken for hung and killed.
 /// Generous: a huge PSD, a RAW or a video on a slow network share can take seconds.
@@ -1036,7 +1036,7 @@ fn send_progress(fields: impl FnOnce(&mut wire::W)) {
     let _ = wire::write_frame(&mut std::io::stdout().lock(), &w.0);
 }
 
-/// In a host, during an archive job: an empty progress frame every few seconds for as long as the file is being read, so
+/// In a host, during an archive or workbook job: an empty progress frame every few seconds for as long as the file is being read, so
 /// the watchdog doesn't take a large archive for a hung one. libarchive says nothing while it reads past an entry, and a
 /// solid 7z or a .tar.bz2 has to be unpacked to do it; one that's truly stuck reads nothing.
 struct Beat {
@@ -1050,7 +1050,8 @@ impl Beat {
         let read = || unsafe {
             let mut c = windows::Win32::System::Threading::IO_COUNTERS::default();
             let _ = windows::Win32::System::Threading::GetProcessIoCounters(GetCurrentProcess(), &mut c);
-            c.ReadTransferCount
+            // (A workbook is read into memory first: it counts its rows as it goes.)
+            c.ReadTransferCount + crate::xlsx::PROGRESS.load(Ordering::Relaxed)
         };
         let thread = std::thread::Builder::new()
             .name("archive-beat".into())
@@ -1127,7 +1128,7 @@ pub fn host_main(sta: bool) {
         }
         JOB_CANCEL.with(|c| c.set(cancel as isize));
         let mut w = wire::W(vec![0]);
-        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD).then(Beat::start);
+        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD | jobs::WORKBOOK).then(Beat::start);
         let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
         drop(beat); // (its last frame goes before the answer)
         if cancel != 0 {
@@ -1250,7 +1251,7 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             let (Some(k), Some(px)) = (r.icon_kind(), r.u32()) else { return false };
             w.icon(&crate::shell_icons::fetch_here(&k, px));
         }
-        jobs::FULL | jobs::FULL_OWN | jobs::MESH | jobs::PAGE_TEXT => return jobs::serve(kind, &path, r, w, shared),
+        jobs::FULL | jobs::FULL_OWN | jobs::MESH | jobs::PAGE_TEXT | jobs::WORKBOOK => return jobs::serve(kind, &path, r, w, shared),
         wire::COVER => {
             let Some(bytes) = r.bytes() else { return false };
             let res = cover_here(&bytes);

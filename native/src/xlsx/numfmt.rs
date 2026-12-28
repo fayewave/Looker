@@ -86,6 +86,20 @@ pub fn serial_to_date(v: f64, date1904: bool) -> Option<(i64, u32, u32, u32, u32
     Some((y, m, d, whole / 3600, whole / 60 % 60, whole % 60, secs - secs.floor()))
 }
 
+/// A date as a serial day (`serial_to_date` backwards).
+pub fn date_serial(y: i64, m: u32, d: u32, date1904: bool) -> Option<f64> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(1900..=9999).contains(&y) {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    Some(if date1904 {
+        days - days_from_civil(1904, 1, 1)
+    } else {
+        let n = days - days_from_civil(1900, 1, 1) + 1;
+        if n >= 60 { n + 1 } else { n }
+    } as f64)
+}
+
 /// Days since 1970-01-01 (Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -128,8 +142,11 @@ enum Tok {
     Slash,
     Date(String),
     AmPm(bool),
-    Elapsed(char),
+    /// `[h]`, `[mm]`: all the hours, minutes or seconds, and how many digits at least.
+    Elapsed(char, usize),
     Text,
+    /// The word General: the number as General shows it.
+    General,
 }
 
 struct Section {
@@ -222,7 +239,7 @@ fn tokenize(s: &str) -> Section {
                     // [$€-409]: the currency symbol before the dash.
                     lit(&mut toks, cur.split('-').next().unwrap_or(""));
                 } else if matches!(inner.to_ascii_lowercase().as_str(), "h" | "hh" | "m" | "mm" | "s" | "ss") {
-                    toks.push(Tok::Elapsed(inner.chars().next().unwrap().to_ascii_lowercase()));
+                    toks.push(Tok::Elapsed(inner.chars().next().unwrap().to_ascii_lowercase(), inner.len()));
                 } else if let Some(op) = ["<=", ">=", "<>", "<", ">", "="].iter().find(|op| inner.starts_with(**op)) {
                     if let Ok(v) = inner[op.len()..].trim().parse::<f64>() {
                         cond = Some((op.to_string(), v));
@@ -252,6 +269,11 @@ fn tokenize(s: &str) -> Section {
                 i += 3;
                 continue;
             }
+            _ if lower == 'g' && c[i..].iter().take(7).collect::<String>().eq_ignore_ascii_case("general") => {
+                toks.push(Tok::General);
+                i += 7;
+                continue;
+            }
             _ if matches!(lower, 'y' | 'm' | 'd' | 'h' | 's') => {
                 let mut j = i;
                 while j < c.len() && c[j].to_ascii_lowercase() == lower {
@@ -269,7 +291,7 @@ fn tokenize(s: &str) -> Section {
 }
 
 fn is_date(s: &Section) -> bool {
-    s.toks.iter().any(|t| matches!(t, Tok::Date(_) | Tok::AmPm(_) | Tok::Elapsed(_)))
+    s.toks.iter().any(|t| matches!(t, Tok::Date(_) | Tok::AmPm(_) | Tok::Elapsed(..)))
 }
 
 // --- Formatting -----------------------------------------------------------------------------------------------
@@ -305,8 +327,9 @@ pub fn general(v: f64) -> String {
 /// say (so 2.675, stored as 2.67499..., still rounds to 2.68).
 fn round_away(v: f64, decimals: usize) -> f64 {
     let v: f64 = format!("{v:.14e}").parse().unwrap_or(v);
-    let k = 10f64.powi(decimals as i32);
-    (v * k).round() / k
+    let k = 10f64.powi(decimals.min(300) as i32);
+    // (Too big to have that many decimals.)
+    if !(v * k).is_finite() || (v * k).abs() >= 1e15 { v } else { (v * k).round() / k }
 }
 
 /// General with at most `decimals` places (trailing zeros dropped): Excel's General gives up decimals to fit a
@@ -317,124 +340,269 @@ pub fn general_places(v: f64, decimals: usize) -> String {
     if s == "-0" { "0".into() } else { s }
 }
 
-fn group(int: &str) -> String {
-    let mut out = String::new();
-    for (i, ch) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+/// A fraction's parts in a section ("# ?/?", "0 ??/100"): where its numerator starts, the slash, where its
+/// denominator ends, and a denominator written out.
+struct Fraction {
+    num: usize,
+    slash: usize,
+    end: usize,
+    /// How many of the denominator's last token's characters belong to it, when that's a literal ("8 in": 1).
+    lit: usize,
+    fixed: Option<u64>,
+    width: usize,
 }
 
-fn format_number(v: f64, s: &Section) -> String {
-    let toks = &s.toks;
-    // Each % multiplies by a hundred.
-    let percents = toks.iter().filter(|t| **t == Tok::Percent).count() as i32;
-    let v = v * 100f64.powi(percents);
-    let point = toks.iter().position(|t| *t == Tok::Point);
-    let exp = toks.iter().position(|t| matches!(t, Tok::Exp(_)));
-    let digit_end = exp.unwrap_or(toks.len());
-    let decimals = match point {
-        Some(p) => toks[p + 1..digit_end].iter().filter(|t| matches!(t, Tok::Digit(_))).count(),
-        None => 0,
-    };
-    let int_part_end = point.unwrap_or(digit_end);
-    let first_digit = toks.iter().position(|t| matches!(t, Tok::Digit(_)));
-    let last_digit = toks[..digit_end].iter().rposition(|t| matches!(t, Tok::Digit(_)));
-    let thousands = toks[..int_part_end].iter().enumerate().any(|(i, t)| *t == Tok::Comma && first_digit.is_some_and(|f| i > f) && i < int_part_end);
-    // Trailing commas after the last digit scale by a thousand each.
-    let scale = last_digit.map_or(0, |l| toks[l + 1..].iter().take_while(|t| **t == Tok::Comma).count()) as i32;
-    let v = v / 1000f64.powi(scale);
-    let min_int = toks[..int_part_end].iter().filter(|t| **t == Tok::Digit('0')).count();
-
-    let body = if let Some(e) = exp {
-        let mant_digits = decimals;
-        let exp_digits = toks[e + 1..].iter().filter(|t| matches!(t, Tok::Digit(_))).count().max(1);
-        let always = matches!(toks[e], Tok::Exp(true));
-        let int_slots = toks[..int_part_end].iter().filter(|t| matches!(t, Tok::Digit(_))).count().max(1);
-        let a = v.abs();
-        let mut ex = if a == 0.0 { 0 } else { a.log10().floor() as i32 };
-        // "##0.0E+0": the exponent a multiple of the integer slots (engineering).
-        if int_slots > 1 {
-            ex = ex.div_euclid(int_slots as i32) * int_slots as i32;
-        }
-        let mant = if a == 0.0 { 0.0 } else { a / 10f64.powi(ex) };
-        let m = format!("{:.*}", mant_digits, mant);
-        let sign = if ex < 0 { "-" } else if always { "+" } else { "" };
-        format!("{m}E{sign}{:0width$}", ex.abs(), width = exp_digits)
-    } else {
-        let rounded = format!("{:.*}", decimals, round_away(v.abs(), decimals));
-        let (int, frac) = rounded.split_once('.').map_or((rounded.as_str(), ""), |(a, b)| (a, b));
-        let mut int = if int == "0" && min_int == 0 { String::new() } else { int.to_string() };
-        while int.len() < min_int {
-            int.insert(0, '0');
-        }
-        // '?' holds a digit's place with a space.
-        let spaced = min_int + toks[..int_part_end].iter().filter(|t| **t == Tok::Digit('?')).count();
-        while int.chars().count() < spaced {
-            int.insert(0, ' ');
-        }
-        let int = if thousands { group(&int) } else { int };
-        // Optional decimals ('#') drop trailing zeros.
-        let required = point.map_or(0, |p| toks[p + 1..digit_end].iter().filter(|t| **t == Tok::Digit('0')).count());
-        let mut frac = frac.to_string();
-        while frac.len() > required && frac.ends_with('0') {
-            frac.pop();
-        }
-        if point.is_some() && (!frac.is_empty() || required > 0 || toks[point.unwrap() + 1..digit_end].iter().any(|t| matches!(t, Tok::Digit(_)))) {
-            if frac.is_empty() && required == 0 {
-                format!("{int}.")
-            } else {
-                format!("{int}.{frac}")
-            }
-        } else {
-            int
-        }
-    };
-    // The literals round the number keep their places: before the first digit, after the last.
-    let mut out = String::new();
-    let mut placed = false;
-    for (i, t) in toks.iter().enumerate() {
+fn fraction_of(toks: &[Tok]) -> Option<Fraction> {
+    let digit = |t: &Tok| matches!(t, Tok::Digit(_));
+    let slash = toks.iter().position(|t| *t == Tok::Slash)?;
+    let num = slash - toks[..slash].iter().rev().take_while(|t| digit(t)).count();
+    if num == slash {
+        return None;
+    }
+    let (mut end, mut lit, mut written, mut fixed) = (slash + 1, 0, String::new(), false);
+    while let Some(t) = toks.get(end) {
         match t {
-            Tok::Lit(l) => out.push_str(l),
-            Tok::Percent => out.push('%'),
-            Tok::Text => {}
-            Tok::Digit(_) | Tok::Point | Tok::Comma | Tok::Exp(_) | Tok::Slash => {
-                if !placed && first_digit.is_some_and(|f| i >= f) {
-                    out.push_str(&body);
-                    placed = true;
+            Tok::Digit(_) => written.push('0'),
+            Tok::Lit(l) => {
+                let n = l.bytes().take_while(u8::is_ascii_digit).count();
+                if n == 0 {
+                    break;
+                }
+                written.push_str(&l[..n]);
+                fixed = true;
+                if n < l.len() {
+                    lit = n;
+                    end += 1;
+                    break;
                 }
             }
-            _ => {}
+            _ => break,
+        }
+        end += 1;
+    }
+    if written.is_empty() {
+        return None;
+    }
+    let fixed = if fixed { Some(written.parse::<u64>().ok().filter(|&d| d > 0)?) } else { None };
+    Some(Fraction { num, slash, end, lit, fixed, width: written.len() })
+}
+
+/// `x` (0 to 1, or more without a whole part) as a fraction whose denominator is at most `max`: the last of its
+/// continued fraction's that fits, as Excel picks it (pi with two digits is 3 1/7).
+fn nearest_fraction(x: f64, max: u64) -> (u64, u64) {
+    let (mut p, mut q) = ((1u64, x.floor() as u64), (0u64, 1u64));
+    let mut rest = x - x.floor();
+    while rest > 1e-9 {
+        let r = 1.0 / rest;
+        let a = r.floor();
+        let next = a * q.1 as f64 + q.0 as f64;
+        if next > max as f64 {
+            break;
+        }
+        p = (p.1, a as u64 * p.1 + p.0);
+        q = (q.1, next as u64);
+        rest = r - a;
+        if (x - p.1 as f64 / q.1 as f64).abs() < 1e-12 {
+            break;
         }
     }
-    if !placed {
-        out.push_str(&body);
+    (p.1, q.1)
+}
+
+/// The whole digits `int` put into the integer placeholders at `slots`, last digit in the last one; the first takes
+/// whatever is left. A placeholder without a digit is a zero (`0`), a space (`?`) or nothing (`#`).
+fn fill_int(out: &mut [String], toks: &[Tok], slots: &[usize], int: &str, thousands: bool) {
+    let mut digits = int.chars().rev();
+    let mut n = 0;
+    for (k, &at) in slots.iter().enumerate().rev() {
+        let pad = match toks[at] {
+            Tok::Digit('0') => Some('0'),
+            Tok::Digit('?') => Some(' '),
+            _ => None,
+        };
+        let mut put = Vec::new();
+        loop {
+            let next = digits.next();
+            let Some(c) = next.or(if put.is_empty() { pad } else { None }) else { break };
+            if thousands && n > 0 && n % 3 == 0 {
+                put.push(if c == ' ' { ' ' } else { ',' });
+            }
+            put.push(c);
+            n += 1;
+            if k > 0 {
+                break;
+            }
+        }
+        out[at] = put.iter().rev().collect();
     }
-    out
+}
+
+/// The size of `v` (its sign is the caller's) in a section with digit placeholders. Every placeholder gets its own
+/// digits, so what's written between them stays between them ("000-00-0000").
+fn format_number(v: f64, s: &Section) -> String {
+    let toks = &s.toks;
+    if !v.is_finite() {
+        return "#NUM!".into();
+    }
+    let is_digit = |t: &Tok| matches!(t, Tok::Digit(_));
+    let mut out: Vec<String> = toks
+        .iter()
+        .map(|t| match t {
+            Tok::Lit(l) => l.clone(),
+            Tok::Percent => "%".into(),
+            Tok::Point => ".".into(),
+            Tok::Slash => "/".into(),
+            _ => String::new(),
+        })
+        .collect();
+    // Each % multiplies by a hundred.
+    let percents = toks.iter().filter(|t| **t == Tok::Percent).count() as i32;
+    let v = v.abs() * 100f64.powi(percents);
+    if let Some(fr) = fraction_of(toks) {
+        let slots: Vec<usize> = (0..fr.num).filter(|&i| is_digit(&toks[i])).collect();
+        let mixed = !slots.is_empty();
+        let (whole, part) = if mixed { (v.floor(), v - v.floor()) } else { (0.0, v) };
+        let (mut num, den) = match fr.fixed {
+            Some(d) => ((part * d as f64).round() as u64, d),
+            None => nearest_fraction(part, 10u64.pow(fr.width.min(9) as u32) - 1),
+        };
+        let mut whole = whole;
+        if mixed && num >= den {
+            whole += 1.0;
+            num = 0;
+        }
+        let zeros = |a: usize, b: usize| toks[a..b].contains(&Tok::Digit('0'));
+        let int = if whole == 0.0 && !(num == 0 && mixed) { String::new() } else { format!("{whole:.0}") };
+        fill_int(&mut out, toks, &slots, &int, false);
+        let tail = match &toks[fr.end - 1] {
+            Tok::Lit(l) if fr.lit > 0 => l[fr.lit..].to_string(),
+            _ => String::new(),
+        };
+        let wide = fr.slash - fr.num;
+        for o in &mut out[fr.num..fr.end] {
+            o.clear();
+        }
+        out[fr.num] = if num == 0 && mixed && !zeros(fr.num, fr.slash) {
+            // A whole number leaves the fraction's room empty.
+            " ".repeat(wide + 1 + fr.width)
+        } else {
+            let n = num.to_string();
+            let n = if zeros(fr.num, fr.slash) { format!("{n:0>wide$}") } else if toks[fr.num..fr.slash].contains(&Tok::Digit('?')) { format!("{n:>wide$}") } else { n };
+            let d = den.to_string();
+            let w = fr.width;
+            let d = if fr.fixed.is_some() { d } else if zeros(fr.slash, fr.end) { format!("{d:0>w$}") } else if toks[fr.slash..fr.end].contains(&Tok::Digit('?')) { format!("{d:<w$}") } else { d };
+            format!("{n}/{d}")
+        };
+        out[fr.end - 1].push_str(&tail);
+        return out.concat();
+    }
+
+    let exp = toks.iter().position(|t| matches!(t, Tok::Exp(_)));
+    let digit_end = exp.unwrap_or(toks.len());
+    let point = toks[..digit_end].iter().position(|t| *t == Tok::Point);
+    let int_end = point.unwrap_or(digit_end);
+    let ints: Vec<usize> = (0..int_end).filter(|&i| is_digit(&toks[i])).collect();
+    let fracs: Vec<usize> = (int_end..digit_end).filter(|&i| is_digit(&toks[i])).collect();
+    let decimals = fracs.len();
+    let between = |c: usize| ints.first().is_some_and(|&f| f < c) && ints.last().is_some_and(|&l| l > c);
+    let thousands = (0..int_end).any(|i| toks[i] == Tok::Comma && between(i));
+    // Commas straight after the last digit, or straight before the point, scale by a thousand each.
+    let after = |at: Option<&usize>| at.map_or(0, |&l| toks[l + 1..].iter().take_while(|t| **t == Tok::Comma).count());
+    let scale = after(ints.last()) + after(fracs.last());
+    let v = v / 1000f64.powi(scale as i32);
+
+    let mut mant = v;
+    if let Some(e) = exp {
+        // "##0.0E+0": the exponent is a multiple of the integer placeholders (engineering).
+        let step = ints.len().max(1) as i32;
+        let mut ex = if v == 0.0 { 0 } else { (v.log10().floor() as i32).div_euclid(step) * step };
+        let scaled = |ex: i32| if ex < -300 { v * 1e300 / 10f64.powi(ex + 300) } else { v / 10f64.powi(ex) };
+        mant = round_away(scaled(ex), decimals);
+        // 9.999 rounds to 10.00: that's 1.00 and one more on the exponent.
+        if mant >= 10f64.powi(step) {
+            ex += step;
+            mant = round_away(scaled(ex), decimals);
+        }
+        out[e] = match (ex < 0, &toks[e]) {
+            (true, _) => "E-".into(),
+            (false, Tok::Exp(true)) => "E+".into(),
+            _ => "E".into(),
+        };
+        let slots: Vec<usize> = (e + 1..toks.len()).filter(|&i| is_digit(&toks[i])).collect();
+        let digits = ex.abs().to_string();
+        if slots.is_empty() {
+            out[e].push_str(&digits);
+        } else {
+            fill_int(&mut out, toks, &slots, &digits, false);
+        }
+    }
+    let rounded = format!("{:.*}", decimals, round_away(mant, decimals));
+    let (int, frac) = rounded.split_once('.').unwrap_or((&rounded, ""));
+    let int = if int == "0" { "" } else { int };
+    match (ints.is_empty(), point) {
+        // ".00": there's no placeholder for the whole part, which shows all the same.
+        (true, Some(p)) => out[p] = format!("{int}."),
+        _ => fill_int(&mut out, toks, &ints, int, thousands),
+    }
+    // Decimals past the last that's a figure or a `0` are a space (`?`) or nothing (`#`).
+    let frac: Vec<char> = frac.chars().collect();
+    let last = (0..decimals).rev().find(|&i| frac[i] != '0' || toks[fracs[i]] == Tok::Digit('0'));
+    for (i, &at) in fracs.iter().enumerate() {
+        out[at] = if last.is_some_and(|l| i <= l) {
+            frac[i].to_string()
+        } else if toks[at] == Tok::Digit('?') {
+            " ".into()
+        } else {
+            String::new()
+        };
+    }
+    out.concat()
 }
 
 fn format_date(v: f64, s: &Section, date1904: bool) -> Option<String> {
-    let (y, mo, d, h, mi, sec, frac) = serial_to_date(v, date1904)?;
-    let ampm = s.toks.iter().any(|t| matches!(t, Tok::AmPm(_)));
-    let mut out = String::new();
     let toks = &s.toks;
+    let places_after = |i: usize| if toks.get(i) == Some(&Tok::Point) { toks[i + 1..].iter().take_while(|t| **t == Tok::Digit('0')).count() } else { 0 };
+    let seconds = |t: &Tok| matches!(t, Tok::Elapsed('s', _)) || matches!(t, Tok::Date(p) if p.starts_with('s'));
+    // Everything shown comes from one instant, rounded to the smallest part of a second the code shows: 8 hours stored a
+    // hair short is 8:00, not 7:00.
+    let timed = toks.iter().any(|t| matches!(t, Tok::Elapsed(..) | Tok::AmPm(_)) || seconds(t) || matches!(t, Tok::Date(p) if p.starts_with('h')));
+    let v = if timed {
+        let places = (0..toks.len()).filter(|&i| seconds(&toks[i])).map(|i| places_after(i + 1)).max().unwrap_or(0).min(3);
+        let k = 86400.0 * 10f64.powi(places as i32);
+        (v * k).round() / k
+    } else {
+        v
+    };
+    let (y, mo, d, h, mi, sec, frac) = serial_to_date(v, date1904)?;
+    let ampm = toks.iter().any(|t| matches!(t, Tok::AmPm(_)));
+    // The whole seconds since the start (a thousandth's slack for the division above).
+    let total = (v * 86400.0 + 0.0005).floor() as i64;
+    let mut out = String::new();
     let mut i = 0;
+    let fraction = |out: &mut String, i: &mut usize| {
+        // "ss.0": tenths (the next tokens are a point and zeros).
+        let places = places_after(*i);
+        if places > 0 {
+            let f = format!("{:.*}", places, frac.min(1.0 - 10f64.powi(-(places as i32))));
+            out.push_str(&f[1..]);
+            *i += 1 + places;
+        }
+    };
     while i < toks.len() {
         let t = &toks[i];
         i += 1;
         match t {
             Tok::Lit(l) => out.push_str(l),
-            Tok::Elapsed(c) => {
-                let total = v * 86400.0;
+            Tok::Elapsed(c, width) => {
                 let n = match c {
-                    'h' => (total / 3600.0).floor() as i64,
-                    'm' => (total / 60.0).floor() as i64,
-                    _ => total.floor() as i64,
+                    'h' => total / 3600,
+                    'm' => total / 60,
+                    _ => total,
                 };
-                out.push_str(&n.to_string());
+                out.push_str(&format!("{n:0width$}"));
+                if *c == 's' {
+                    fraction(&mut out, &mut i);
+                }
             }
             Tok::Date(p) => {
                 let n = p.len();
@@ -452,19 +620,11 @@ fn format_date(v: f64, s: &Section, date1904: bool) -> Option<String> {
                     }
                     b's' => {
                         out.push_str(&if n >= 2 { format!("{sec:02}") } else { sec.to_string() });
-                        // "ss.0": tenths (the next tokens are a point and zeros).
-                        if toks.get(i) == Some(&Tok::Point) {
-                            let places = toks[i + 1..].iter().take_while(|t| **t == Tok::Digit('0')).count();
-                            if places > 0 {
-                                let f = format!("{:.*}", places, frac);
-                                out.push_str(&f[1..]);
-                                i += 1 + places;
-                            }
-                        }
+                        fraction(&mut out, &mut i);
                     }
                     b'm' => {
                         // Minutes after an hour or before a second; otherwise the month.
-                        let prev_h = toks[..i - 1].iter().rev().find(|t| matches!(t, Tok::Date(_) | Tok::Elapsed(_))).is_some_and(|t| matches!(t, Tok::Date(p) if p.starts_with('h')) || matches!(t, Tok::Elapsed('h')));
+                        let prev_h = toks[..i - 1].iter().rev().find(|t| matches!(t, Tok::Date(_) | Tok::Elapsed(..))).is_some_and(|t| matches!(t, Tok::Date(p) if p.starts_with('h')) || matches!(t, Tok::Elapsed('h', _)));
                         let next_s = toks[i..].iter().find(|t| matches!(t, Tok::Date(_))).is_some_and(|t| matches!(t, Tok::Date(p) if p.starts_with('s')));
                         if (prev_h || next_s) && n <= 2 {
                             out.push_str(&if n == 2 { format!("{mi:02}") } else { mi.to_string() });
@@ -533,8 +693,22 @@ pub fn format(v: f64, code: &str, date1904: bool) -> Shown {
         (0, false)
     };
     let s = &secs[sec.min(secs.len() - 1)];
-    if s.toks.iter().any(|t| *t == Tok::Text) && !s.toks.iter().any(|t| matches!(t, Tok::Digit(_))) {
-        return plain(general(v));
+    if s.toks.iter().any(|t| matches!(t, Tok::Text | Tok::General)) && !is_date(s) && !s.toks.iter().any(|t| matches!(t, Tok::Digit(_))) {
+        // "General kg": the number as General shows it, with what's written round it.
+        let body: String = s
+            .toks
+            .iter()
+            .map(|t| match t {
+                Tok::Text | Tok::General => general(v.abs()),
+                Tok::Lit(l) => l.clone(),
+                Tok::Percent => "%".into(),
+                Tok::Point => ".".into(),
+                Tok::Comma => ",".into(),
+                Tok::Slash => "/".into(),
+                _ => String::new(),
+            })
+            .collect();
+        return Shown { text: if v < 0.0 && !negate { format!("-{body}") } else { body }, color: s.color };
     }
     let text = if is_date(s) {
         match format_date(v, s, date1904) {
@@ -618,6 +792,84 @@ mod tests {
         assert_eq!(f(0.0, "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)"), " -   ");
         assert_eq!(f(1234.5, "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)"), " 1,234.50 ");
         assert_eq!(format(-5.0, "0;[Red]-0", false), Shown { text: "-5".into(), color: Some(0xFF0000) });
+    }
+
+    /// Odd codes show something and never panic.
+    #[test]
+    fn any_code_is_safe() {
+        let parts = ["0", "#", "?", ".", ",", "%", "E+", "E-", "/", "@", "General", "\"a", "\\", "_", "*", "[h]", "[Red", "[$-", ";", "m", "s", "AM/PM", "d", " ", "é"];
+        for a in parts {
+            for b in parts {
+                for c in parts {
+                    for d in ["", "0", ".", "/", "E+"] {
+                        for v in [0.0, 1.5, -12345.678, 1e300, 1e-300, f64::NAN, f64::INFINITY] {
+                            let _ = format(v, &format!("{a}{b}{c}{d}"), false);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(f(12345.0, "0E+0.0"), "1E+0.4");
+    }
+
+    #[test]
+    fn fractions() {
+        assert_eq!(f(0.5, "# ?/?"), " 1/2");
+        assert_eq!(f(1.25, "# ?/?"), "1 1/4");
+        assert_eq!(f(3.0, "# ?/?"), "3    ");
+        assert_eq!(f(0.0, "# ?/?"), "0    ");
+        assert_eq!(f(-1.25, "# ?/?"), "-1 1/4");
+        assert_eq!(f(0.99, "# ?/?"), "1    ");
+        assert_eq!(f(3.14159, "# ??/??"), "3  1/7 ");
+        assert_eq!(f(0.3, "# ??/??"), "  3/10");
+        assert_eq!(f(3.14159, "# ???/???"), "3  16/113");
+        assert_eq!(f(1.25, "?/?"), "5/4");
+        assert_eq!(f(2.375, "# ?/8"), "2 3/8");
+        assert_eq!(f(0.3, "# ??/100"), " 30/100");
+        assert_eq!(f(5.5, "0 0/0\" in\""), "5 1/2 in");
+    }
+
+    #[test]
+    fn literals_between_digits_keep_their_places() {
+        assert_eq!(f(123456789.0, "000-00-0000"), "123-45-6789");
+        assert_eq!(f(5551234567.0, "(000) 000-0000"), "(555) 123-4567");
+        assert_eq!(f(5551234567.0, "[<=9999999]###-####;(###) ###-####"), "(555) 123-4567");
+        assert_eq!(f(5551234.0, "[<=9999999]###-####;(###) ###-####"), "555-1234");
+        assert_eq!(f(1234567.0, "00-00"), "12345-67");
+        assert_eq!(f(7.0, "000-00"), "000-07");
+        assert_eq!(f(12.345, "0.0\"-\"00"), "12.3-45");
+        assert_eq!(f(1234.0, "#,##0\" x\""), "1,234 x");
+        assert_eq!(f(1234567.0, "00\"a\"#,##0"), "1,23a4,567");
+    }
+
+    #[test]
+    fn general_among_other_parts() {
+        assert_eq!(f(12.5, "General\" kg\""), "12.5 kg");
+        assert_eq!(f(-12.5, "General\" kg\""), "-12.5 kg");
+        assert_eq!(f(-3.0, "General;[Red]-General"), "-3");
+        assert_eq!(f(3.0, "\"~\"general"), "~3");
+    }
+
+    #[test]
+    fn exponents_carry() {
+        assert_eq!(f(9.999, "0.00E+00"), "1.00E+01");
+        assert_eq!(f(999.96, "##0.0E+0"), "1.0E+3");
+        assert_eq!(f(-0.00012345, "0.00E+00"), "-1.23E-04");
+        assert_eq!(f(1000.0, "0.00E+00"), "1.00E+03");
+    }
+
+    /// Every part of a time comes from the same rounded instant.
+    #[test]
+    fn elapsed_times() {
+        assert_eq!(f(0.333333333333333, "[h]:mm"), "8:00");
+        assert_eq!(f(0.333333333333333, "[h]:mm:ss"), "8:00:00");
+        assert_eq!(f(0.25, "[hh]:mm"), "06:00");
+        assert_eq!(f(1.0 / 24.0 / 60.0 * 5.0, "[mm]:ss"), "05:00");
+        assert_eq!(f(0.333333333333333, "[mm]"), "480");
+        assert_eq!(f(2.0, "[h]"), "48");
+        assert_eq!(f(0.5 + 59.6 / 86400.0, "h:mm:ss"), "12:01:00");
+        assert_eq!(f(0.5 + 59.6 / 86400.0, "mm:ss.0"), "00:59.6");
+        assert_eq!(f(45000.9999999, "d/mm/yyyy h:mm:ss"), "16/03/2023 0:00:00");
     }
 
     #[test]

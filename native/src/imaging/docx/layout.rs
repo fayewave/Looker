@@ -1,7 +1,7 @@
 //! A read document laid out into pages: each paragraph is one DirectWrite text layout at its column's width
 //! (indents, alignment, line spacing, runs' fonts), split between pages at line boundaries with Word's widow
-//! and keep-with-next rules; tables row by row (a row never splits; header rows repeat); headers and footers
-//! per page with their page numbers. The result is a list of things to draw per page (`Item`), drawn by
+//! and keep-with-next rules; tables row by row (a row that doesn't fit is split between its lines, unless it says
+//! not to; header rows repeat); headers and footers per page with their page numbers. The result is a list of things to draw per page (`Item`), drawn by
 //! `super::render`.
 //!
 //! What DirectWrite has no word for is done with inline objects (`Spacer`): a first-line indent, the space a
@@ -38,7 +38,7 @@ pub enum Item {
     Text { at: usize, x: f32, y: f32, clip: Option<(f32, f32)> },
     Fill { x: f32, y: f32, w: f32, h: f32, color: u32 },
     Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32 },
-    Image { part: String, x: f32, y: f32, w: f32, h: f32, behind: bool },
+    Image { pic: Pic, behind: bool },
     /// A tab's dot leader along a baseline.
     Dots { x0: f32, x1: f32, y: f32, size: f32, color: u32 },
 }
@@ -49,14 +49,15 @@ impl Item {
             Item::Text { at, x, y, clip } => Item::Text { at, x: x + dx, y: y + dy, clip: clip.map(|(a, b)| (a + dy, b + dy)) },
             Item::Fill { x, y, w, h, color } => Item::Fill { x: x + dx, y: y + dy, w, h, color },
             Item::Line { x0, y0, x1, y1, width, color } => Item::Line { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, width, color },
-            Item::Image { part, x, y, w, h, behind } => Item::Image { part, x: x + dx, y: y + dy, w, h, behind },
+            Item::Image { pic, behind } => Item::Image { pic: pic.moved(dx, dy, 1.0), behind },
             Item::Dots { x0, x1, y, size, color } => Item::Dots { x0: x0 + dx, x1: x1 + dx, y: y + dy, size, color },
         }
     }
     /// The y an item is sorted into a line by (relative items of a paragraph).
     fn y(&self) -> f32 {
         match self {
-            Item::Text { y, .. } | Item::Fill { y, .. } | Item::Image { y, .. } | Item::Dots { y, .. } => *y,
+            Item::Text { y, .. } | Item::Fill { y, .. } | Item::Dots { y, .. } => *y,
+            Item::Image { pic, .. } => pic.y,
             Item::Line { y0, .. } => *y0,
         }
     }
@@ -176,8 +177,9 @@ pub(super) struct Built {
     /// The list label's text and its position relative to the layout.
     label: Option<(usize, f32, f32)>,
     floats: Vec<Image>,
-    /// The layout's left edge in the column.
+    /// The layout's left edge in the column, and how far its right one is from the column's.
     left: f32,
+    right: f32,
 }
 
 pub(super) struct Engine<'d> {
@@ -186,8 +188,10 @@ pub(super) struct Engine<'d> {
     families: HashMap<String, HSTRING>,
     doc: &'d Document,
     texts: Vec<Text>,
-    /// (page, pages) while a header or footer is laid out.
-    page_no: Option<(usize, usize)>,
+    /// The page a header or footer is laid out for: its number, the section's way of writing it, and how many there are.
+    page_no: Option<(i64, String, usize)>,
+    /// The shading of the table cell being laid out.
+    paper: Option<u32>,
     /// The text column's height on the current page: pictures taller than it are shrunk.
     column_h: f32,
     /// The section's document grid pitch.
@@ -201,7 +205,7 @@ impl<'d> Engine<'d> {
         unsafe {
             let _ = dw.GetSystemFontCollection(&mut fonts, false);
         }
-        Ok(Engine { dw, fonts, families: HashMap::new(), doc, texts: Vec::new(), page_no: None, column_h: 900.0, grid: None })
+        Ok(Engine { dw, fonts, families: HashMap::new(), doc, texts: Vec::new(), page_no: None, paper: None, column_h: 900.0, grid: None })
     }
 
     /// The family to ask DirectWrite for: the document's, or a stand-in when it isn't installed (Aptos and
@@ -262,17 +266,30 @@ impl<'d> Engine<'d> {
             l.SetFontWeight(if r.bold == Some(true) { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, rg).map_err(err)?;
             l.SetFontStyle(if r.italic == Some(true) { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL }, rg).map_err(err)?;
             l.SetUnderline(r.underline == Some(true), rg).map_err(err)?;
-            l.SetStrikethrough(r.strike == Some(true), rg).map_err(err)?;
+            l.SetStrikethrough(r.struck(), rg).map_err(err)?;
         }
         Ok(())
     }
 
     fn field_text(&self, f: Field) -> String {
-        let (p, n) = self.page_no.unwrap_or((1, 1));
+        let Some((page, fmt, pages)) = &self.page_no else { return "1".into() };
         match f {
-            Field::Page => p.to_string(),
-            Field::Pages => n.to_string(),
+            Field::Page(own) => format_number(*page, own.unwrap_or(fmt)),
+            Field::Pages => pages.to_string(),
         }
+    }
+
+    /// The colour a run is drawn in: its own, else black, or white on something dark.
+    fn ink(&self, r: &RunProps, p: &ParaProps) -> u32 {
+        r.color.flatten().unwrap_or_else(|| {
+            let back = r.back().or(p.shading.flatten()).or(self.paper).unwrap_or(0xFFFFFF);
+            let light = ((back >> 16 & 255) * 76 + (back >> 8 & 255) * 151 + (back & 255) * 29) >> 8;
+            if light <= 62 { 0xFFFFFF } else { 0 }
+        })
+    }
+
+    fn colors_of(&self, b: &Building, p: &ParaProps) -> Vec<(u32, u32, u32)> {
+        b.runs.iter().map(|(s, n, r)| (*s as u32, *n as u32, self.ink(r, p))).filter(|c| c.2 != 0).collect()
     }
 
     fn assemble(&self, p: &Para, lead: f32) -> Building {
@@ -370,7 +387,7 @@ impl<'d> Engine<'d> {
                         Some(Vert::Super) => (m.height + main * 0.33, base + main * 0.33),
                         _ => (m.height, (base - main * 0.14).max(1.0)),
                     };
-                    nested.push((sl.clone(), r.color.flatten().unwrap_or(0)));
+                    nested.push((sl.clone(), self.ink(r, &p.props)));
                     Spacer { w: m.widthIncludingTrailingWhitespace, h, base: b2, nested: Some(sl), glue: true }.into()
                 }
             };
@@ -382,7 +399,13 @@ impl<'d> Engine<'d> {
             Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             Align::Justify => DWRITE_TEXT_ALIGNMENT_JUSTIFIED,
         };
-        unsafe { l.SetTextAlignment(align).map_err(err)? };
+        unsafe {
+            l.SetTextAlignment(align).map_err(err)?;
+            // (Leading is then the right.)
+            if p.props.rtl == Some(true) {
+                l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT).map_err(err)?;
+            }
+        }
         self.line_spacing(&l, p.props.line)?;
         if let Some(pitch) = self.grid.filter(|_| p.props.snap != Some(false) && !matches!(p.props.line, Some(LineRule::Exact(_)))) {
             snap_to_grid(&l, pitch)?;
@@ -418,7 +441,7 @@ impl<'d> Engine<'d> {
     /// on a one-line layout; None when the paragraph wraps or breaks lines (tabs are then plain tabs).
     fn tab_widths(&mut self, p: &Para, b: &Building, left: f32, column: f32) -> Result<Option<Vec<f32>>, String> {
         let tabs: Vec<usize> = b.objects.iter().filter(|(_, o)| matches!(o, Obj::Tab { .. })).map(|(at, _)| *at).collect();
-        if tabs.is_empty() || b.has_break {
+        if tabs.is_empty() || b.has_break || p.props.rtl == Some(true) {
             return Ok(None);
         }
         let zero = vec![0.0; tabs.len()];
@@ -473,10 +496,11 @@ impl<'d> Engine<'d> {
         let width = (column - left - right).max(12.0);
         // The label sits at the first line's start; the text after it starts at the next tab stop (the
         // hanging indent's edge when it's past the label), or right after it with a space suffix.
+        let rtl = pr.rtl == Some(true);
         let mut label = None;
         let mut lead = first.max(0.0);
         if let Some((t, r)) = &p.label {
-            let lp = Para { mark: r.clone(), inlines: vec![Inline::Text(t.clone(), r.clone())], props: ParaProps::default(), ..Default::default() };
+            let lp = Para { mark: r.clone(), inlines: vec![Inline::Text(t.clone(), r.clone())], props: ParaProps { shading: pr.shading, ..Default::default() }, ..Default::default() };
             let b = self.assemble(&lp, 0.0);
             let (ll, nested) = self.layout_of(&lp, &b, INF, None)?;
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -495,7 +519,8 @@ impl<'d> Engine<'d> {
             };
             lead = start.max(0.0);
             let base = first_baseline(&ll).unwrap_or(0.0);
-            self.texts.push(Text { layout: ll, colors: colors_of(&b), nested, chars: b.text.clone(), objects: object_texts(&b), label: true });
+            let lx = if rtl { width - label_end } else { lx };
+            self.texts.push(Text { layout: ll, colors: self.colors_of(&b, &lp.props), nested, chars: b.text.clone(), objects: object_texts(&b), label: true });
             label = Some((self.texts.len() - 1, lx, base));
         }
         let b = self.assemble(p, lead);
@@ -532,12 +557,16 @@ impl<'d> Engine<'d> {
         let mut extras = Vec::new();
         // Highlights first, so they draw under the pictures (and the text, drawn after all extras).
         for (s, n, r) in &b.runs {
-            let Some(Some(color)) = r.highlight else { continue };
+            let Some(color) = r.back() else { continue };
             let mut hits = vec![DWRITE_HIT_TEST_METRICS::default(); 64];
             let mut count = 0u32;
             unsafe {
                 if l.HitTestTextRange(*s as u32, *n as u32, 0.0, 0.0, Some(&mut hits), &mut count).is_err() {
-                    continue;
+                    // (More lines than there was room for: it says how many.)
+                    hits.resize((count as usize).clamp(64, 100_000), DWRITE_HIT_TEST_METRICS::default());
+                    if l.HitTestTextRange(*s as u32, *n as u32, 0.0, 0.0, Some(&mut hits), &mut count).is_err() {
+                        continue;
+                    }
                 }
             }
             for h in hits.iter().take(count as usize) {
@@ -551,7 +580,8 @@ impl<'d> Engine<'d> {
                     let k = (width / img.w).min(self.column_h.max(50.0) / img.h).min(1.0);
                     let li = line_of(*at);
                     let (lt, _, lb) = lines[li];
-                    extras.push(Item::Image { part: img.part.clone(), x: hit(*at), y: lt + lb - img.h * k, w: img.w * k, h: img.h * k, behind: false });
+                    let (x, y) = (hit(*at), lt + lb - img.h * k);
+                    extras.extend(img.pics.iter().map(|p| Item::Image { pic: p.moved(x, y, k), behind: false }));
                 }
                 Obj::Tab { props } => {
                     let w = tabs.as_ref().and_then(|t| t.get(tab_i)).copied().unwrap_or(0.0);
@@ -562,16 +592,16 @@ impl<'d> Engine<'d> {
                         let (lt, _, lb) = lines[li];
                         let x = hit(*at);
                         let size = (props.size_px() * 0.09).max(0.8);
-                        extras.push(Item::Dots { x0: x + 3.0, x1: x + w - 3.0, y: lt + lb - size, size, color: props.color.flatten().unwrap_or(0) });
+                        extras.push(Item::Dots { x0: x + 3.0, x1: x + w - 3.0, y: lt + lb - size, size, color: self.ink(props, pr) });
                     }
                 }
                 _ => {}
             }
         }
         let floats = p.inlines.iter().filter_map(|i| if let Inline::Image(img) = i { matches!(img.place, Place::Absolute { .. }).then(|| img.clone()) } else { None }).collect();
-        self.texts.push(Text { layout: l, colors: colors_of(&b), nested, chars: b.text.clone(), objects: object_texts(&b), label: false });
+        self.texts.push(Text { layout: l, colors: self.colors_of(&b, pr), nested, chars: b.text.clone(), objects: object_texts(&b), label: false });
         let label = label.map(|(t, x, base)| (t, x, lines[0].2 - base));
-        Ok(Built { text: self.texts.len() - 1, lines, height: top, extras, label, floats, left })
+        Ok(Built { text: self.texts.len() - 1, lines, height: top, extras, label, floats, left: if rtl { right } else { left }, right: if rtl { left } else { right } })
     }
 }
 
@@ -612,11 +642,6 @@ fn first_baseline(l: &IDWriteTextLayout) -> Option<f32> {
     line_metrics(l).first().map(|m| m.baseline)
 }
 
-fn colors_of(b: &Building) -> Vec<(u32, u32, u32)> {
-    b.runs.iter().filter_map(|(s, n, r)| r.color.flatten().filter(|&c| c != 0).map(|c| (*s as u32, *n as u32, c))).collect()
-}
-
-
 // --- Flowing blocks down a column -------------------------------------------------------------------
 
 struct Flow {
@@ -643,6 +668,9 @@ struct Flow {
     /// The last paragraph's space after, added when something follows it.
     after: f32,
     last_style: Option<String>,
+    /// Off a page: the top and bottom of everything that mustn't be cut through (lines, the last two of a paragraph as
+    /// one), for a table row that has to be split.
+    bands: Vec<(f32, f32)>,
 }
 
 impl Flow {
@@ -666,6 +694,7 @@ impl Flow {
             soft: false,
             after: 0.0,
             last_style: None,
+            bands: Vec::new(),
         }
     }
 
@@ -687,11 +716,108 @@ impl Flow {
     }
 }
 
-/// A table's laid-out rows: each row's items relative to its top, and its height.
-struct RowBox {
+/// What's in a table cell, or a header: its items from (0, 0), the height they take, and what can't be cut through.
+#[derive(Default)]
+struct Content {
     items: Vec<Item>,
     h: f32,
+    bands: Vec<(f32, f32)>,
+}
+
+impl Content {
+    /// How far down it can be shown from `from` within `room`: the last place no line crosses. None: nowhere.
+    fn cut(&self, from: f32, room: f32) -> Option<f32> {
+        let limit = from + room + 0.01;
+        if self.h <= limit {
+            return Some(self.h);
+        }
+        let crossed = |y: f32| self.bands.iter().any(|b| b.0 < y - 0.05 && b.1 > y + 0.05);
+        self.bands.iter().map(|b| b.1).filter(|&y| y > from + 0.05 && y <= limit && !crossed(y)).max_by(f32::total_cmp)
+    }
+    /// The first place it can be cut after `from`, however far down.
+    fn first_cut(&self, from: f32) -> f32 {
+        self.bands
+            .iter()
+            .map(|b| b.1)
+            .filter(|&y| y > from + 0.05 && !self.bands.iter().any(|b| b.0 < y - 0.05 && b.1 > y + 0.05))
+            .min_by(f32::total_cmp)
+            .unwrap_or(self.h)
+    }
+    /// Where the rest starts after a cut (the space between two paragraphs is dropped).
+    fn after(&self, cut: f32) -> f32 {
+        if cut >= self.h {
+            return self.h;
+        }
+        self.bands.iter().map(|b| b.0).filter(|&y| y >= cut - 0.05).min_by(f32::total_cmp).unwrap_or(self.h)
+    }
+}
+
+/// A table cell laid out: its box across, the rows it covers, what's in it.
+struct CellBox {
+    x: f32,
+    w: f32,
+    m: Sides<f32>,
+    content: Content,
+    shade: Option<u32>,
+    valign: VAlign,
+    rows: (usize, usize),
+    /// Which of its row's cells it is.
+    order: usize,
+    /// The line drawn where a page ends inside it.
+    edge: Option<Border>,
+}
+
+impl CellBox {
+    fn pad(&self) -> f32 {
+        self.m.top + self.m.bottom
+    }
+}
+
+struct RowBox {
+    /// Each of its cells' left, width and borders.
+    edges: Vec<(f32, f32, Sides<Option<Border>>)>,
+    height: Option<(f32, bool)>,
+    whole: bool,
     header: bool,
+}
+
+/// A cell being placed: how much of it earlier pages showed, and where it starts on this one.
+struct OpenCell {
+    cell: usize,
+    from: f32,
+    y: f32,
+}
+
+/// What a table draws on one page: the shading goes under everything, the lines over it.
+#[derive(Default)]
+struct TablePage {
+    fills: Vec<Item>,
+    /// By row, then cell: a merged cell is finished after the rows beside it, and is read before them.
+    texts: Vec<((usize, usize), Vec<Item>)>,
+    lines: Vec<Item>,
+}
+
+impl TablePage {
+    fn flush(&mut self, out: &mut Vec<Item>) {
+        out.append(&mut self.fills);
+        self.texts.sort_by_key(|t| t.0);
+        out.extend(self.texts.drain(..).flat_map(|t| t.1));
+        out.append(&mut self.lines);
+    }
+    fn row(&mut self, r: &RowBox, x: f32, y0: f32, y1: f32) {
+        for (cx, cw, b) in &r.edges {
+            let (x0, x1) = (x + cx, x + cx + cw);
+            let mut line = |b: Option<Border>, x0: f32, y0: f32, x1: f32, y1: f32| {
+                if let Some(b) = b {
+                    self.lines.push(Item::Line { x0, y0, x1, y1, width: b.width, color: b.color });
+                }
+            };
+            line(b.top, x0, y0, x1, y0);
+            line(b.bottom, x0, y1, x1, y1);
+            line(b.left, x0, y0, x0, y1);
+            line(b.right, x1, y0, x1, y1);
+        }
+    }
 }
 
 impl Engine<'_> {
@@ -769,9 +895,13 @@ impl Engine<'_> {
             g = gap(f);
         }
         f.y += g;
+        let whole_top = f.y;
         let (col_x, col_w) = (f.x, f.width);
-        let shade_x = col_x + b.left.min(b.left + pr.first.unwrap_or(0.0)).max(0.0);
-        let shade_w = (col_w - (shade_x - col_x) - pr.right.unwrap_or(0.0)).max(0.0);
+        // (A hanging label sticks out at the side the paragraph starts from.)
+        let hang = pr.first.unwrap_or(0.0).min(0.0);
+        let (hang_l, hang_r) = if pr.rtl == Some(true) { (0.0, hang) } else { (hang, 0.0) };
+        let shade_x = col_x + (b.left + hang_l).max(0.0);
+        let shade_w = (col_w - (shade_x - col_x) - (b.right + hang_r).max(b.right.min(0.0))).max(0.0);
         if let Some(Some(bt)) = pr.border_top {
             f.items.push(Item::Line { x0: shade_x, y0: f.y + bt.width / 2.0, x1: shade_x + shade_w, y1: f.y + bt.width / 2.0, width: bt.width, color: bt.color });
             f.y += bt.width + bt.space;
@@ -802,8 +932,10 @@ impl Engine<'_> {
                 YFrom::Margin if page => f.margin.top + y - oy,
                 _ => para_top + y,
             };
-            let item = Item::Image { part: img.part.clone(), x: ix, y: iy, w: img.w, h: img.h, behind: img.behind };
-            if img.behind { f.items.insert(0, item) } else { f.items.push(item) }
+            for (i, p) in img.pics.iter().enumerate() {
+                let item = Item::Image { pic: p.moved(ix, iy, 1.0), behind: img.behind };
+                if img.behind { f.items.insert(i, item) } else { f.items.push(item) }
+            }
         }
         let n = b.lines.len();
         let widow = pr.widow != Some(false);
@@ -876,20 +1008,34 @@ impl Engine<'_> {
             f.items.push(Item::Line { x0: shade_x, y0: f.y + bb.width / 2.0, x1: shade_x + shade_w, y1: f.y + bb.width / 2.0, width: bb.width, color: bb.color });
             f.y += bb.width;
         }
+        if !f.paged {
+            // The first two lines stay together, and the last two, as on a page.
+            let ends = |i: usize| para_top + b.lines[i].0 + b.lines[i].1;
+            let first = if widow { 1.min(n - 1) } else { 0 };
+            let mut top = whole_top;
+            for i in first..n {
+                if i + 1 == n {
+                    f.bands.push((top, f.y));
+                } else if !(widow && i + 2 == n) {
+                    f.bands.push((top, ends(i)));
+                    top = ends(i);
+                }
+            }
+        }
         f.after = pr.after.unwrap_or(0.0);
         f.last_style = Some(p.style.clone());
     }
 
     /// Lays blocks out in a column of their own (a table cell, a header): items relative to (0, 0), and
     /// the height they take.
-    fn free(&mut self, blocks: &[Block], width: f32) -> Result<(Vec<Item>, f32), String> {
+    fn free(&mut self, blocks: &[Block], width: f32) -> Result<Content, String> {
         let mut f = Flow::free(0.0, 0.0, width);
         self.flow_blocks(&mut f, blocks)?;
-        Ok((f.items, f.y + f.after))
+        Ok(Content { h: f.y + f.after, items: f.items, bands: f.bands })
     }
 
     /// A header or footer: laid out like `free`, to be moved to `origin` on a page of section `s`.
-    fn free_on_page(&mut self, blocks: &[Block], s: &Section, origin: (f32, f32)) -> Result<(Vec<Item>, f32), String> {
+    fn free_on_page(&mut self, blocks: &[Block], s: &Section, origin: (f32, f32)) -> Result<Vec<Item>, String> {
         let width = (s.page_w - s.margin.left - s.margin.right).max(48.0);
         let mut f = Flow::free(0.0, 0.0, width);
         f.origin = Some(origin);
@@ -897,7 +1043,7 @@ impl Engine<'_> {
         f.page_w = s.page_w;
         f.page_h = s.page_h;
         self.flow_blocks(&mut f, blocks)?;
-        Ok((f.items, f.y + f.after))
+        Ok(f.items)
     }
 
     fn table_columns(&self, t: &Table, avail: f32) -> Vec<f32> {
@@ -924,27 +1070,35 @@ impl Engine<'_> {
         cols
     }
 
-    fn table_rows(&mut self, t: &Table, cols: &[f32]) -> Result<Vec<RowBox>, String> {
+    fn table_boxes(&mut self, t: &Table, cols: &[f32]) -> Result<(Vec<RowBox>, Vec<CellBox>), String> {
         let total: f32 = cols.iter().sum();
-        let mut out = Vec::with_capacity(t.rows.len());
         let nrows = t.rows.len();
         // Each row's cells by their first grid column, for vertical merges.
-        let grid_of = |r: &Row| -> Vec<(usize, VMerge)> {
-            let mut g = r.before;
-            r.cells.iter().map(|c| {
-                let at = g;
-                g += c.span;
-                (at, c.vmerge)
-            }).collect()
-        };
-        let grids: Vec<Vec<(usize, VMerge)>> = t.rows.iter().map(grid_of).collect();
+        let grids: Vec<HashMap<usize, VMerge>> = t
+            .rows
+            .iter()
+            .map(|r| {
+                let mut g = r.before;
+                r.cells
+                    .iter()
+                    .map(|c| {
+                        let at = g;
+                        g += c.span;
+                        (at, c.vmerge)
+                    })
+                    .collect()
+            })
+            .collect();
+        let goes_on = |row: usize, g: usize| grids.get(row).and_then(|n| n.get(&g)) == Some(&VMerge::Continue);
+        let headers = t.rows.iter().take_while(|r| r.header).count();
+        let mut rows = Vec::with_capacity(nrows);
+        let mut boxes = Vec::new();
         for (ri, row) in t.rows.iter().enumerate() {
             let mut g = row.before;
-            let mut cells = Vec::new();
-            let mut row_h: f32 = 0.0;
+            let mut edges = Vec::new();
             let ncells = row.cells.len();
             for (ci, c) in row.cells.iter().enumerate() {
-                let cx: f32 = cols.iter().take(g).sum();
+                let x: f32 = cols.iter().take(g).sum();
                 let cw: f32 = cols.iter().skip(g).take(c.span).sum::<f32>().max(4.0);
                 let m = Sides {
                     top: c.margins.top.unwrap_or(t.margins.top),
@@ -952,66 +1106,116 @@ impl Engine<'_> {
                     bottom: c.margins.bottom.unwrap_or(t.margins.bottom),
                     right: c.margins.right.unwrap_or(t.margins.right),
                 };
-                let (items, h) = if c.vmerge == VMerge::Continue { (Vec::new(), 0.0) } else { self.free(&c.blocks, (cw - m.left - m.right).max(4.0))? };
-                row_h = row_h.max(h + m.top + m.bottom);
+                // (One that carries on a merge from above, unless there's nothing above.)
+                let carries = c.vmerge == VMerge::Continue && ri > 0 && grids[ri - 1].get(&g).is_some_and(|v| *v != VMerge::No);
                 let first_col = g == 0;
-                let last_col = (g + c.span >= cols.len()) || ci + 1 == ncells && cx + cw >= total - 0.5;
-                let merged_below = grids.get(ri + 1).is_some_and(|n| n.iter().any(|&(at, v)| at == g && v == VMerge::Continue));
+                let last_col = (g + c.span >= cols.len()) || ci + 1 == ncells && x + cw >= total - 0.5;
                 let edge = |own: Option<Option<Border>>, table: Option<Border>| own.unwrap_or(table);
                 let borders = Sides {
-                    top: if c.vmerge == VMerge::Continue { None } else { edge(c.borders.top, if ri == 0 { t.borders.top } else { t.borders.inside_h }) },
-                    bottom: if merged_below { None } else { edge(c.borders.bottom, if ri + 1 == nrows { t.borders.bottom } else { t.borders.inside_h }) },
+                    top: if carries { None } else { edge(c.borders.top, if ri == 0 { t.borders.top } else { t.borders.inside_h }) },
+                    bottom: if goes_on(ri + 1, g) && c.vmerge != VMerge::No { None } else { edge(c.borders.bottom, if ri + 1 == nrows { t.borders.bottom } else { t.borders.inside_h }) },
                     left: edge(c.borders.left, if first_col { t.borders.left } else { t.borders.inside_v }),
                     right: edge(c.borders.right, if last_col { t.borders.right } else { t.borders.inside_v }),
                 };
-                cells.push((cx, cw, m, items, h, borders, c.shading.or(t.shading), c.valign));
+                edges.push((x, cw, borders));
+                if !carries {
+                    let mut end = ri;
+                    while c.vmerge != VMerge::No && goes_on(end + 1, g) {
+                        end += 1;
+                    }
+                    // A header is repeated without the rows under it.
+                    if ri < headers {
+                        end = end.min(headers - 1);
+                    }
+                    let shade = c.shading.or(t.shading);
+                    let was = self.paper;
+                    self.paper = shade.or(was);
+                    let content = self.free(&c.blocks, (cw - m.left - m.right).max(4.0));
+                    self.paper = was;
+                    boxes.push(CellBox { x, w: cw, m, content: content?, shade, valign: c.valign, rows: (ri, end), order: ci, edge: borders.top });
+                }
                 g += c.span;
             }
-            match row.height {
-                Some((h, true)) => row_h = h,
-                Some((h, false)) => row_h = row_h.max(h),
-                None => {}
-            }
-            row_h = row_h.max(2.0);
-            let mut items = Vec::new();
-            for (cx, cw, _, _, _, _, shade, _) in &cells {
-                if let Some(c) = shade {
-                    items.push(Item::Fill { x: *cx, y: 0.0, w: *cw, h: row_h, color: *c });
-                }
-            }
-            for (cx, _, m, content, h, _, _, va) in &cells {
-                let dy = match va {
-                    VAlign::Top => 0.0,
-                    VAlign::Center => ((row_h - m.top - m.bottom - h) / 2.0).max(0.0),
-                    VAlign::Bottom => (row_h - m.top - m.bottom - h).max(0.0),
-                };
-                for it in content {
-                    let mut it = it.moved(cx + m.left, m.top + dy);
-                    // An exact row height cuts off what doesn't fit, as Word does.
-                    if let (Some((_, true)), Item::Text { clip, .. }) = (row.height, &mut it) {
-                        *clip = Some((0.0, row_h));
-                    }
-                    items.push(it);
-                }
-            }
-            for (cx, cw, _, _, _, b, _, _) in &cells {
-                let (x0, x1) = (*cx, cx + cw);
-                if let Some(b) = b.top {
-                    items.push(Item::Line { x0, y0: 0.0, x1, y1: 0.0, width: b.width, color: b.color });
-                }
-                if let Some(b) = b.bottom {
-                    items.push(Item::Line { x0, y0: row_h, x1, y1: row_h, width: b.width, color: b.color });
-                }
-                if let Some(b) = b.left {
-                    items.push(Item::Line { x0, y0: 0.0, x1: x0, y1: row_h, width: b.width, color: b.color });
-                }
-                if let Some(b) = b.right {
-                    items.push(Item::Line { x0: x1, y0: 0.0, x1, y1: row_h, width: b.width, color: b.color });
-                }
-            }
-            out.push(RowBox { items, h: row_h, header: row.header });
+            rows.push(RowBox { edges, height: row.height, whole: row.whole, header: row.header });
         }
-        Ok(out)
+        Ok((rows, boxes))
+    }
+
+    /// The part of a cell's content from `from` to `to`, `(dx, dy)` from where it was laid out.
+    fn slice(&self, items: &[Item], (from, to): (f32, f32), all: bool, dx: f32, dy: f32) -> Vec<Item> {
+        if all {
+            return items.iter().map(|i| i.moved(dx, dy)).collect();
+        }
+        let mut out = Vec::new();
+        for i in items {
+            let mut i = i.clone();
+            match &mut i {
+                Item::Text { at, y, clip, .. } => {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    let h = unsafe { self.texts[*at].layout.GetMetrics(&mut m) }.map_or(0.0, |_| m.height);
+                    let (a, b) = clip.unwrap_or((*y, *y + h));
+                    if b <= from + 0.6 || a >= to - 0.6 {
+                        continue;
+                    }
+                    if a < from - 0.6 || b > to + 0.6 {
+                        *clip = Some((a.max(from - 0.5), b.min(to + 0.5)));
+                    }
+                }
+                Item::Fill { y, h, .. } => {
+                    let (a, b) = (y.max(from), (*y + *h).min(to));
+                    if b - a < 0.05 {
+                        continue;
+                    }
+                    (*y, *h) = (a, b - a);
+                }
+                Item::Line { y0, y1, .. } if (*y1 - *y0).abs() > 0.01 => {
+                    let (a, b) = (y0.min(*y1).max(from), y0.max(*y1).min(to));
+                    if b - a < 0.05 {
+                        continue;
+                    }
+                    (*y0, *y1) = (a, b);
+                }
+                // Anything else is on the page its top is on.
+                i => {
+                    let y = i.y();
+                    if y < from - 0.5 && from > 0.0 || y > to + 0.5 {
+                        continue;
+                    }
+                }
+            }
+            out.push(i.moved(dx, dy));
+        }
+        out
+    }
+
+    /// Draws a cell on this page down to `end`, showing its content to `cut` (`None`: all that's left).
+    fn place_cell(&self, f: &mut Flow, page: &mut TablePage, c: &CellBox, o: &OpenCell, x: f32, end: f32, cut: Option<f32>, exact: bool) {
+        if let Some(color) = c.shade {
+            page.fills.push(Item::Fill { x: x + c.x, y: o.y, w: c.w, h: end - o.y, color });
+        }
+        let to = cut.unwrap_or(c.content.h);
+        let whole = o.from <= 0.0 && to >= c.content.h;
+        let room = end - o.y - c.pad() - (to - o.from);
+        let dy = match c.valign {
+            _ if !whole => 0.0,
+            VAlign::Top => 0.0,
+            VAlign::Center => (room / 2.0).max(0.0),
+            VAlign::Bottom => room.max(0.0),
+        };
+        let (dx, dy) = (x + c.x + c.m.left, o.y + c.m.top + dy - o.from);
+        let mut items = self.slice(&c.content.items, (o.from, to), whole, dx, dy);
+        if exact {
+            // An exact row height cuts off what doesn't fit, as Word does.
+            for i in &mut items {
+                if let Item::Text { clip, .. } = i {
+                    *clip = Some((o.y, end));
+                }
+            }
+        }
+        page.texts.push(((c.rows.0, c.order), items));
+        if !f.paged {
+            f.bands.extend(c.content.bands.iter().map(|b| (b.0 + dy, b.1 + dy)));
+        }
     }
 
     fn place_table(&mut self, f: &mut Flow, t: &Table) -> Result<(), String> {
@@ -1025,30 +1229,137 @@ impl Engine<'_> {
                 _ if self.doc.compat < 15 => t.indent - t.rows.first().and_then(|r| r.cells.first()).and_then(|c| c.margins.left).unwrap_or(t.margins.left),
                 _ => t.indent,
             };
-        let rows = self.table_rows(t, &cols)?;
-        let headers: Vec<usize> = rows.iter().take_while(|r| r.header).enumerate().map(|(i, _)| i).collect();
-        for (i, r) in rows.iter().enumerate() {
-            if f.paged && !f.fresh && f.y + r.h > f.bottom {
-                f.new_page(true);
-                if f.full() {
-                    return Ok(());
-                }
-                if i >= headers.len() {
-                    for &h in &headers {
-                        let hr = &rows[h];
-                        f.items.extend(hr.items.iter().map(|it| it.moved(x, f.y)));
-                        f.y += hr.h;
-                    }
-                }
-            }
-            f.items.extend(r.items.iter().map(|it| it.moved(x, f.y)));
-            f.y += r.h;
-            f.fresh = false;
+        let (rows, boxes) = self.table_boxes(t, &cols)?;
+        let headers = rows.iter().take_while(|r| r.header).count();
+        // The header rows on their own, to draw again on every page the table goes on to.
+        let mut again = Flow::free(0.0, 0.0, f.width);
+        if f.paged && headers > 0 && headers < rows.len() {
+            self.place_rows(&mut again, 0.0, &rows, &boxes, 0..headers, None);
         }
+        let repeat = (again.y > 0.0 && again.y < (f.bottom - f.top) / 2.0).then_some((again.items, again.y));
+        self.place_rows(f, x, &rows, &boxes, 0..rows.len(), repeat.as_ref().map(|(i, h)| (i.as_slice(), *h, headers)));
         Ok(())
     }
 
-    fn header_for<'a>(&self, hf: &'a HeaderFooter, first_of_section: bool, page_no: usize, title: bool) -> Option<&'a Vec<Block>> {
+    /// Places a table's rows down the flow, over as many pages as they take. `repeat`: the header rows' items, their
+    /// height and how many they are.
+    fn place_rows(&self, f: &mut Flow, x: f32, rows: &[RowBox], boxes: &[CellBox], which: std::ops::Range<usize>, repeat: Option<(&[Item], f32, usize)>) {
+        let mut open: Vec<OpenCell> = Vec::new();
+        let mut page = TablePage::default();
+        let mut next_box = 0;
+        // Nothing but repeated headers on this page yet.
+        let mut empty = f.fresh;
+        for ri in which {
+            let r = &rows[ri];
+            while next_box < boxes.len() && boxes[next_box].rows.0 <= ri {
+                open.push(OpenCell { cell: next_box, from: 0.0, y: f.y });
+                next_box += 1;
+            }
+            let mut least = r.height.map_or(2.0, |h| h.0).max(2.0);
+            let exact = matches!(r.height, Some((_, true)));
+            loop {
+                let ends = |o: &OpenCell| boxes[o.cell].rows.1 <= ri;
+                // What the row needs: its own cells' content, and what's left of the merged ones that end in it.
+                let need = if exact {
+                    least
+                } else {
+                    open.iter().filter(|o| ends(o)).map(|o| {
+                        let c = &boxes[o.cell];
+                        c.content.h - o.from + c.pad() - (f.y - o.y)
+                    }).fold(least, f32::max)
+                };
+                let room = f.bottom - f.y;
+                if !f.paged || need <= room + 0.01 {
+                    let end = f.y + need;
+                    page.row(r, x, f.y, end);
+                    for o in open.iter().filter(|o| ends(o)) {
+                        let c = &boxes[o.cell];
+                        self.place_cell(f, &mut page, c, o, x, end, None, exact && c.rows.0 == ri);
+                    }
+                    open.retain(|o| !ends(o));
+                    f.y = end;
+                    f.fresh = false;
+                    empty = false;
+                    break;
+                }
+                // It doesn't fit. A row that may be split is, when every cell has room for a line of what it has left.
+                let cut_of = |o: &OpenCell, to: f32| {
+                    let c = &boxes[o.cell];
+                    c.content.cut(o.from, to - o.y - c.pad())
+                };
+                let mut cuts: Option<Vec<f32>> = if exact || (r.whole && !empty) {
+                    None
+                } else {
+                    open.iter().map(|o| if ends(o) { cut_of(o, f.bottom) } else { Some(cut_of(o, f.bottom).unwrap_or(o.from)) }).collect()
+                };
+                // (Nothing in its cells but the height it asks for: it moves on whole.)
+                if !empty && open.iter().filter(|o| ends(o)).all(|o| boxes[o.cell].content.h - o.from + boxes[o.cell].pad() <= f.bottom - o.y) {
+                    cuts = None;
+                }
+                let end = match (&cuts, empty) {
+                    (Some(cuts), _) => {
+                        let used = open.iter().zip(cuts).filter(|(o, _)| ends(o)).map(|(o, cut)| o.y + boxes[o.cell].pad() + cut - o.from).fold(f.y, f32::max);
+                        if used > f.y { used.min(f.bottom) } else { f.bottom }
+                    }
+                    (None, false) => f.y,
+                    // A page of its own isn't enough for a line of it (or the height is fixed): as much as there is goes on it.
+                    (None, true) => {
+                        cuts = Some(open.iter().map(|o| boxes[o.cell].content.cut(o.from, room).unwrap_or_else(|| boxes[o.cell].content.first_cut(o.from))).collect());
+                        f.bottom
+                    }
+                };
+                let split = cuts.is_some();
+                if split {
+                    page.row(r, x, f.y, end);
+                    least = (least - (end - f.y)).max(2.0);
+                }
+                for (i, o) in open.iter_mut().enumerate() {
+                    let c = &boxes[o.cell];
+                    // Moving the row on whole: its own cells go with it, a merged one from above stays as far as it fits.
+                    if !split && c.rows.0 == ri {
+                        continue;
+                    }
+                    let cut = match &cuts {
+                        Some(cuts) => cuts[i],
+                        None => c.content.cut(o.from, end - o.y - c.pad()).unwrap_or(o.from),
+                    };
+                    self.place_cell(f, &mut page, c, o, x, end, Some(cut), exact);
+                    if let Some(b) = c.edge.filter(|_| !split || c.rows.1 > ri) {
+                        page.lines.push(Item::Line { x0: x + c.x, y0: end, x1: x + c.x + c.w, y1: end, width: b.width, color: b.color });
+                    }
+                    o.from = c.content.after(cut);
+                }
+                page.flush(&mut f.items);
+                f.fresh = false;
+                f.new_page(true);
+                if f.full() {
+                    return;
+                }
+                if let Some((items, h, n)) = repeat {
+                    if ri >= n {
+                        f.items.extend(items.iter().map(|i| i.moved(x, f.y)));
+                        f.y += h;
+                    }
+                }
+                for o in &mut open {
+                    o.y = f.y;
+                    let c = &boxes[o.cell];
+                    if let Some(b) = c.edge.filter(|_| c.rows.0 < ri && !split) {
+                        page.lines.push(Item::Line { x0: x + c.x, y0: f.y, x1: x + c.x + c.w, y1: f.y, width: b.width, color: b.color });
+                    }
+                }
+                empty = true;
+                // An exact height, or one with nothing left to show, is done with.
+                if split && (exact || open.iter().filter(|o| ends(o)).all(|o| o.from >= boxes[o.cell].content.h)) && open.iter().any(|o| ends(o)) {
+                    open.retain(|o| !ends(o));
+                    break;
+                }
+            }
+        }
+        page.flush(&mut f.items);
+    }
+
+    fn header_for<'a>(&self, hf: &'a HeaderFooter, first_of_section: bool, page_no: i64, title: bool) -> Option<&'a Vec<Block>> {
         if first_of_section && title {
             return hf.first.as_ref();
         }
@@ -1073,13 +1384,13 @@ pub fn lay_out(doc: &Document) -> Result<Laid, String> {
         let width = (s.page_w - s.margin.left - s.margin.right).max(48.0);
         e.grid = s.grid;
         // A header taller than the top margin pushes the text down, as a tall footer pushes it up.
-        e.page_no = Some((1, 1));
+        e.page_no = Some((1, s.page_fmt.clone(), 1));
         let hh = match e.header_for(&s.headers, false, 1, false) {
-            Some(b) => e.free(b, width)?.1,
+            Some(b) => e.free(b, width)?.h,
             None => 0.0,
         };
         let fh = match e.header_for(&s.footers, false, 1, false) {
-            Some(b) => e.free(b, width)?.1,
+            Some(b) => e.free(b, width)?.h,
             None => 0.0,
         };
         e.page_no = None;
@@ -1103,7 +1414,8 @@ pub fn lay_out(doc: &Document) -> Result<Laid, String> {
             f.fresh = true;
             f.soft = false;
         }
-        section_start.push(f.pages.len());
+        // (Where it starts, and whether with a page of its own: one that goes on down a page counts on from it.)
+        section_start.push((f.pages.len(), !started || !(s.continuous && same_size)));
         started = true;
         e.flow_blocks(&mut f, &s.blocks)?;
         if f.full() {
@@ -1113,23 +1425,185 @@ pub fn lay_out(doc: &Document) -> Result<Laid, String> {
     f.pages.push(Page { w: f.page_w, h: f.page_h, items: std::mem::take(&mut f.items) });
     f.sections_of.push(f.section);
     let total = f.pages.len();
+    let mut number = 0;
     for i in 0..total {
         let si = f.sections_of[i];
         let s = &doc.sections[si];
         let width = (s.page_w - s.margin.left - s.margin.right).max(48.0);
-        let first_of = section_start.get(si) == Some(&i);
+        let first_of = section_start.get(si).is_some_and(|p| p.0 == i);
         e.grid = s.grid;
-        e.page_no = Some((i + 1, total));
-        if let Some(b) = e.header_for(&s.headers, first_of, i + 1, s.title_page) {
-            let (items, _) = e.free_on_page(b, s, (s.margin.left, s.header_dist))?;
+        let start = doc.sections.iter().zip(&section_start).filter(|(_, at)| **at == (i, true)).find_map(|(s, _)| s.page_start);
+        number = start.unwrap_or(number + 1);
+        e.page_no = Some((number, s.page_fmt.clone(), total));
+        if let Some(b) = e.header_for(&s.headers, first_of, number, s.title_page) {
+            let items = e.free_on_page(b, s, (s.margin.left, s.header_dist))?;
             f.pages[i].items.extend(items.iter().map(|it| it.moved(s.margin.left, s.header_dist)));
         }
-        if let Some(b) = e.header_for(&s.footers, first_of, i + 1, s.title_page) {
-            let h = e.free(b, width)?.1;
+        if let Some(b) = e.header_for(&s.footers, first_of, number, s.title_page) {
+            let h = e.free(b, width)?.h;
             let y = s.page_h - s.footer_dist - h;
-            let (items, _) = e.free_on_page(b, s, (s.margin.left, y))?;
+            let items = e.free_on_page(b, s, (s.margin.left, y))?;
             f.pages[i].items.extend(items.iter().map(|it| it.moved(s.margin.left, y)));
         }
     }
     Ok(Laid { pages: f.pages, texts: e.texts })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::tests::{doc, package};
+    use super::*;
+
+    fn laid(body: &str) -> Laid {
+        lay_out(&read(package(&doc(body), None, None)).unwrap()).unwrap()
+    }
+
+    fn p(t: &str) -> String {
+        format!(r#"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"#)
+    }
+    fn cell(props: &str, body: &str) -> String {
+        format!(r#"<w:tc><w:tcPr>{props}</w:tcPr>{body}</w:tc>"#)
+    }
+    fn table(rows: &str) -> String {
+        format!(r#"<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl>"#)
+    }
+
+    /// Each text drawn on each page: what it says and where its lines are (clipped to what shows).
+    fn texts(l: &Laid) -> Vec<Vec<(String, f32, f32)>> {
+        l.pages
+            .iter()
+            .map(|pg| {
+                pg.items
+                    .iter()
+                    .filter_map(|i| {
+                        let Item::Text { at, y, clip, .. } = i else { return None };
+                        let t = &l.texts[*at];
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        unsafe { t.layout.GetMetrics(&mut m).unwrap() };
+                        let (a, b) = clip.unwrap_or((*y, y + m.height));
+                        Some((String::from_utf16_lossy(&t.chars), a, b))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_row_taller_than_a_page_goes_on_to_the_next() {
+        let lines: String = (0..120).map(|i| p(&format!("line{i}."))).collect();
+        let l = laid(&table(&format!("<w:tr>{}{}</w:tr>", cell("", &lines), cell("", &p("side")))));
+        let pages = texts(&l);
+        assert!(pages.len() >= 2);
+        for i in 0..120 {
+            let n: usize = pages.iter().flatten().filter(|t| t.0 == format!("line{i}.")).count();
+            assert_eq!(n, 1, "line {i}");
+        }
+        for (pg, t) in l.pages.iter().zip(&pages) {
+            assert!(t.iter().all(|t| t.1 >= 95.0 && t.2 <= pg.h - 95.0), "inside the margins");
+        }
+    }
+
+    #[test]
+    fn one_long_paragraph_in_a_cell_is_split_between_its_lines() {
+        let l = laid(&table(&format!("<w:tr>{}{}</w:tr>", cell("", &p(&"many words in it ".repeat(500))), cell("", &p("side")))));
+        let pages = texts(&l);
+        assert!(pages.len() >= 2);
+        // Each page shows a band of the same layout, and together they're all of it.
+        let long: Vec<(f32, f32)> = pages.iter().flatten().filter(|t| t.0.starts_with("many")).map(|t| (t.1, t.2)).collect();
+        assert_eq!(long.len(), pages.len());
+        let Item::Text { at, .. } = l.pages[0].items.iter().find(|i| matches!(i, Item::Text { at, .. } if l.texts[*at].chars.len() > 100)).unwrap() else { panic!() };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { l.texts[*at].layout.GetMetrics(&mut m).unwrap() };
+        let shown: f32 = long.iter().map(|b| b.1 - b.0).sum();
+        assert!((shown - m.height).abs() < 1.5 * long.len() as f32, "{shown} of {}", m.height);
+    }
+
+    #[test]
+    fn a_row_that_says_so_moves_on_whole() {
+        let three = p("a") + &p("b") + &p("c");
+        let fill: String = (0..46).map(|_| p("x")).collect();
+        let split = laid(&(fill.clone() + &table(&format!("<w:tr>{}</w:tr>", cell("", &three.repeat(4))))));
+        let whole = laid(&(fill + &table(&format!("<w:tr><w:trPr><w:cantSplit/></w:trPr>{}</w:tr>", cell("", &three.repeat(4))))));
+        let on_first = |l: &Laid| texts(l)[0].iter().filter(|t| t.0 != "x").count();
+        assert!(on_first(&split) > 0, "split where the page ends");
+        assert_eq!(on_first(&whole), 0);
+        assert_eq!(texts(&whole)[1].iter().filter(|t| t.0 != "x").count(), 12);
+    }
+
+    #[test]
+    fn a_merged_cell_takes_the_room_of_all_its_rows() {
+        let restart = r#"<w:vMerge w:val="restart"/><w:vAlign w:val="center"/>"#;
+        let l = laid(&table(&format!(
+            "<w:tr>{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr>",
+            cell(restart, &p("merged")),
+            cell("", &p("one")),
+            cell("<w:vMerge/>", &p("")),
+            cell("", &p("two")),
+            cell("<w:vMerge/>", &p("")),
+            cell("", &p("three")),
+        )));
+        let t = &texts(&l)[0];
+        let mid = |s: &str| t.iter().find(|t| t.0 == s).map(|t| (t.1 + t.2) / 2.0).unwrap();
+        assert!((mid("merged") - mid("two")).abs() < 1.0, "in the middle of the three rows");
+        assert_eq!(t.iter().map(|t| t.0.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>(), ["merged", "one", "two", "three"], "read in this order");
+        // One that needs more than its rows have: the last row grows, not the first.
+        let l = laid(&table(&format!(
+            "<w:tr>{}{}</w:tr><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr>",
+            cell(r#"<w:vMerge w:val="restart"/>"#, &p("tall").repeat(6)),
+            cell("", &p("one")),
+            cell("<w:vMerge/>", &p("")),
+            cell("", &p("two")),
+            cell("", &p("after")),
+            cell("", &p("three")),
+        )));
+        let t = &texts(&l)[0];
+        let top = |s: &str| t.iter().find(|t| t.0 == s).unwrap().1;
+        let line = top("two") - top("one");
+        assert!(line < 30.0, "the first row is a line high: {line}");
+        assert!((top("three") - top("one")) > line * 5.0, "{} {line}", top("three") - top("one"));
+    }
+
+    #[test]
+    fn right_to_left_paragraphs_start_at_the_right() {
+        let l = laid(r#"<w:p><w:pPr><w:bidi/><w:ind w:left="720"/></w:pPr><w:r><w:t>&#x5E9;&#x5DC;&#x5D5;&#x5DD;</w:t></w:r></w:p>"#);
+        let Item::Text { at, x, .. } = &l.pages[0].items[0] else { panic!() };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { l.texts[*at].layout.GetMetrics(&mut m).unwrap() };
+        // The right margin (816 - 96), less the indent.
+        assert!((x + m.left + m.width - (720.0 - 48.0)).abs() < 1.0, "{} {} {}", x, m.left, m.width);
+    }
+
+    #[test]
+    fn automatic_text_is_white_on_dark_shading() {
+        let dark = r#"<w:shd w:val="clear" w:fill="1F3864"/>"#;
+        let run = |pr: &str, t: &str| format!(r#"<w:r><w:rPr>{pr}</w:rPr><w:t>{t}</w:t></w:r>"#);
+        let l = laid(&format!(
+            "<w:p>{}{}{}</w:p><w:p><w:pPr>{dark}</w:pPr>{}</w:p>{}",
+            run("", "plain"),
+            run(dark, "shaded"),
+            run(&format!(r#"{dark}<w:color w:val="FF0000"/>"#), "red"),
+            run(r#"<w:color w:val="auto"/>"#, "paragraph"),
+            table(&format!("<w:tr>{}{}</w:tr>", cell(dark, &p("cell")), cell("", &p("light")))),
+        ));
+        let colors = |s: &str| l.texts.iter().find(|t| String::from_utf16_lossy(&t.chars) == s).unwrap().colors.clone();
+        assert_eq!(colors("plainshadedred"), [(5, 6, 0xFFFFFF), (11, 3, 0xFF0000)]);
+        assert_eq!(colors("paragraph"), [(0, 9, 0xFFFFFF)]);
+        assert_eq!(colors("cell"), [(0, 4, 0xFFFFFF)]);
+        assert_eq!(colors("light"), []);
+    }
+
+    #[test]
+    fn page_numbers_start_and_look_as_the_section_says() {
+        let footer = |name: &str| Some(vec![Block::Para(Para { inlines: vec![Inline::Text(name.into(), RunProps::default()), Inline::Field(Field::Page(None), RunProps::default())], ..Default::default() })]);
+        let mut d = read(package(&doc("<w:p/>"), None, None)).unwrap();
+        let page = |start, fmt: &str| {
+            let mut s = Section { page_start: start, page_fmt: fmt.into(), blocks: vec![Block::Para(Para::default()), Block::PageBreak, Block::Para(Para::default())], ..Default::default() };
+            s.footers.default = footer("p");
+            s
+        };
+        d.sections = vec![page(None, "lowerRoman"), page(Some(5), "decimal"), page(None, "upperLetter")];
+        let l = lay_out(&d).unwrap();
+        let said: Vec<String> = texts(&l).iter().map(|t| t.last().unwrap().0.clone()).collect();
+        assert_eq!(said, ["pi", "pii", "p5", "p6", "pG", "pH"]);
+    }
 }

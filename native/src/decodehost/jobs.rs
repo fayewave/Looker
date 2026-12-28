@@ -14,6 +14,7 @@ use windows::Win32::Foundation::HANDLE;
 use super::*;
 use crate::fileops::Image;
 use crate::model::{Material, Mesh, Part, Vertex};
+use crate::xlsx::{Borders, Cell, ColWidth, Font, HAlign, Line, Range, Row, Sheet, Style, VAlign, Workbook};
 
 pub const FULL: u8 = 17;
 pub const FULL_OWN: u8 = 18;
@@ -21,6 +22,8 @@ pub const MESH: u8 = 19;
 /// A document page's text and where each character is (`crate::doctext`): PDFium parses the PDF here, not in
 /// Looker.
 pub const PAGE_TEXT: u8 = 21;
+/// An Excel workbook for the spreadsheet view.
+pub const WORKBOOK: u8 = 23;
 
 /// `imaging::page_text` in a host: None when no host can be had (read it in Looker), Some(None) when it couldn't.
 pub fn page_text(path: &Path, page: usize) -> Option<Option<crate::doctext::PageText>> {
@@ -69,6 +72,31 @@ pub fn load_mesh(path: &Path) -> Option<Result<Arc<Mesh>, String>> {
     }
     match ask(Kind::Mta, MESH, &|w| w.path(path), read_mesh) {
         Ok(r) => Some(r.map(Arc::new)),
+        Err(Fail::NoHost) => None,
+        Err(f) => Some(Err(failed(path, stamp, &f))),
+    }
+}
+
+/// `imaging::sheet::open` in a host, as `load_mesh`.
+pub fn workbook(path: &Path) -> Option<Result<Workbook, String>> {
+    if !active() {
+        return None;
+    }
+    let stamp = crate::engine::stamp(path);
+    if let Some(why) = crashed(path, stamp) {
+        return Some(Err(why.to_string()));
+    }
+    let read = |b: &[u8], child: &Child| {
+        let mut r = wire::R(b);
+        if let Err(e) = r.status()? {
+            return Some(Err(e));
+        }
+        let (len, handle) = (r.u64()? as usize, r.u64()?);
+        let bytes = unshare(child, handle, &[len])?.pop()?;
+        Some(Ok(read_workbook(&mut wire::R(&bytes))?))
+    };
+    match ask(Kind::Mta, WORKBOOK, &|w| w.path(path), read) {
+        Ok(r) => Some(r),
         Err(Fail::NoHost) => None,
         Err(f) => Some(Err(failed(path, stamp, &f))),
     }
@@ -170,6 +198,21 @@ pub fn serve(kind: u8, path: &Path, r: &mut wire::R, w: &mut wire::W, shared: &m
             .map_err(|e| e.message().to_string())
             .and_then(|f| crate::model::load(&f, path));
             *shared = write_mesh(w, &mesh);
+        }
+        WORKBOOK => {
+            let book = crate::imaging::sheet::open(path);
+            w.trace_pub();
+            match &book {
+                Ok(b) => {
+                    let mut all = wire::W::default();
+                    write_workbook(&mut all, b);
+                    w.u8(0);
+                    w.u64(all.0.len() as u64);
+                    *shared = share(&[&all.0]);
+                    w.u64(shared.map_or(0, |h| h.0 as u64));
+                }
+                Err(e) => w.err_pub(e),
+            }
         }
         _ => return false,
     }
@@ -314,9 +357,196 @@ fn read_mesh(b: &[u8], child: &Child) -> Option<Result<Mesh, String>> {
     Some(Ok(Mesh { vertices, indices, parts, materials, min, max }))
 }
 
+// --- Workbooks on the wire ----------------------------------------------------------------------------------------
+
+fn opt<T>(w: &mut wire::W, v: &Option<T>, put: impl FnOnce(&mut wire::W, &T)) {
+    w.u8(v.is_some() as u8);
+    if let Some(v) = v {
+        put(w, v);
+    }
+}
+
+fn read_opt<T>(r: &mut wire::R, get: impl FnOnce(&mut wire::R) -> Option<T>) -> Option<Option<T>> {
+    if r.u8()? == 0 { Some(None) } else { get(r).map(Some) }
+}
+
+fn list<T>(r: &mut wire::R, mut get: impl FnMut(&mut wire::R) -> Option<T>) -> Option<Vec<T>> {
+    let n = r.u32()? as usize;
+    let mut v = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n {
+        v.push(get(r)?);
+    }
+    v.shrink_to_fit();
+    Some(v)
+}
+
+const H_ALIGNS: [HAlign; 6] = [HAlign::General, HAlign::Left, HAlign::Center, HAlign::Right, HAlign::Fill, HAlign::Justify];
+const V_ALIGNS: [VAlign; 3] = [VAlign::Top, VAlign::Center, VAlign::Bottom];
+const KINDS: [crate::xlsx::Kind; 4] = [crate::xlsx::Kind::Number, crate::xlsx::Kind::Text, crate::xlsx::Kind::Bool, crate::xlsx::Kind::Error];
+
+fn write_workbook(w: &mut wire::W, b: &Workbook) {
+    w.u8(b.truncated as u8);
+    w.u32(b.styles.len() as u32);
+    for s in &b.styles {
+        w.str(&s.font.name);
+        w.f32(s.font.size);
+        w.u8(s.font.bold as u8 | (s.font.italic as u8) << 1 | (s.font.underline as u8) << 2 | (s.font.strike as u8) << 3 | (s.wrap as u8) << 4);
+        opt(w, &s.font.color, |w, c| w.u32(*c));
+        opt(w, &s.fill, |w, c| w.u32(*c));
+        for l in [&s.borders.left, &s.borders.right, &s.borders.top, &s.borders.bottom] {
+            opt(w, l, |w, l| {
+                w.f32(l.width);
+                w.u32(l.color);
+                w.u8(l.double as u8);
+            });
+        }
+        w.u8(H_ALIGNS.iter().position(|a| *a == s.h).unwrap_or(0) as u8);
+        w.u8(V_ALIGNS.iter().position(|a| *a == s.v).unwrap_or(2) as u8);
+        w.u8(s.indent);
+        w.str(&s.numfmt);
+    }
+    w.u32(b.sheets.len() as u32);
+    for s in &b.sheets {
+        w.str(&s.name);
+        w.u8(s.hidden as u8 | (s.gridlines as u8) << 1 | (s.chart as u8) << 2 | (s.fit as u8) << 3 | (s.styled_blanks as u8) << 4);
+        w.f32(s.default_w);
+        w.f32(s.default_h);
+        for v in [s.freeze_rows, s.freeze_cols, s.last_row, s.last_col] {
+            w.u32(v);
+        }
+        w.u32(s.cols.len() as u32);
+        for c in &s.cols {
+            w.u32(c.min);
+            w.u32(c.max);
+            w.f32(c.width);
+            w.u8(c.hidden as u8);
+            opt(w, &c.style, |w, v| w.u32(*v));
+        }
+        w.u32(s.merges.len() as u32);
+        for m in &s.merges {
+            for v in [m.r0, m.c0, m.r1, m.c1] {
+                w.u32(v);
+            }
+        }
+        w.u32(s.rows.len() as u32);
+        for r in &s.rows {
+            w.u32(r.row);
+            opt(w, &r.height, |w, h| w.f32(*h));
+            w.u8(r.hidden as u8);
+            opt(w, &r.style, |w, v| w.u32(*v));
+            w.u32(r.cells.len() as u32);
+            for c in &r.cells {
+                w.u32(c.col);
+                // Text is mostly what's stored: sent once.
+                let same = c.raw == c.text;
+                w.u8(KINDS.iter().position(|k| *k == c.kind).unwrap_or(1) as u8 | (same as u8) << 4);
+                w.str(&c.text);
+                if !same {
+                    w.str(&c.raw);
+                }
+                w.u32(c.style);
+                opt(w, &c.formula, |w, f| w.str(f));
+                opt(w, &c.color, |w, v| w.u32(*v));
+            }
+        }
+    }
+}
+
+fn read_workbook(r: &mut wire::R) -> Option<Workbook> {
+    let truncated = r.u8()? != 0;
+    let styles = list(r, |r| {
+        let (name, size, flags) = (r.str()?, r.f32()?, r.u8()?);
+        let color = read_opt(r, |r| r.u32())?;
+        let fill = read_opt(r, |r| r.u32())?;
+        let mut line = || read_opt(r, |r| Some(Line { width: r.f32()?, color: r.u32()?, double: r.u8()? != 0 }));
+        let borders = Borders { left: line()?, right: line()?, top: line()?, bottom: line()? };
+        Some(Style {
+            font: Font { name, size, bold: flags & 1 != 0, italic: flags & 2 != 0, underline: flags & 4 != 0, strike: flags & 8 != 0, color },
+            fill,
+            borders,
+            h: *H_ALIGNS.get(r.u8()? as usize)?,
+            v: *V_ALIGNS.get(r.u8()? as usize)?,
+            wrap: flags & 16 != 0,
+            indent: r.u8()?,
+            numfmt: r.str()?,
+        })
+    })?;
+    let sheets = list(r, |r| {
+        let (name, flags) = (r.str()?, r.u8()?);
+        let (default_w, default_h) = (r.f32()?, r.f32()?);
+        let (freeze_rows, freeze_cols, last_row, last_col) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        let cols = list(r, |r| Some(ColWidth { min: r.u32()?, max: r.u32()?, width: r.f32()?, hidden: r.u8()? != 0, style: read_opt(r, |r| r.u32())? }))?;
+        let merges = list(r, |r| Some(Range { r0: r.u32()?, c0: r.u32()?, r1: r.u32()?, c1: r.u32()? }))?;
+        let rows = list(r, |r| {
+            Some(Row {
+                row: r.u32()?,
+                height: read_opt(r, |r| r.f32())?,
+                hidden: r.u8()? != 0,
+                style: read_opt(r, |r| r.u32())?,
+                cells: list(r, |r| {
+                    let (col, flags) = (r.u32()?, r.u8()?);
+                    let text = r.str()?;
+                    let raw = if flags & 16 != 0 { text.clone() } else { r.str()? };
+                    let kind = *KINDS.get((flags & 15) as usize)?;
+                    Some(Cell { col, text, raw, kind, style: r.u32()?, formula: read_opt(r, |r| r.str())?, color: read_opt(r, |r| r.u32())? })
+                })?,
+            })
+        })?;
+        let mut s = Sheet {
+            name,
+            hidden: flags & 1 != 0,
+            rows,
+            cols,
+            default_w,
+            default_h,
+            merges,
+            merge_reach: Vec::new(),
+            freeze_rows,
+            freeze_cols,
+            gridlines: flags & 2 != 0,
+            last_row,
+            last_col,
+            chart: flags & 4 != 0,
+            fit: flags & 8 != 0,
+            styled_blanks: flags & 16 != 0,
+        };
+        s.index_merges();
+        Some(s)
+    })?;
+    Some(Workbook { sheets, styles, truncated })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbooks_travel_whole() {
+        let mut book = crate::xlsx::read(crate::xlsx::tests::sample(), "d/mm/yyyy").unwrap();
+        crate::imaging::sheet::fit_rows(&mut book).unwrap();
+        let mut w = wire::W::default();
+        write_workbook(&mut w, &book);
+        let got = read_workbook(&mut wire::R(&w.0)).unwrap();
+        assert_eq!((&got.sheets, &got.styles, got.truncated), (&book.sheets, &book.styles, book.truncated));
+        // Cut short, it isn't one.
+        assert!((0..w.0.len()).step_by(7).all(|n| read_workbook(&mut wire::R(&w.0[..n])).is_none()));
+    }
+
+    /// `LOOKER_DECODE_HOST_EXE`: a workbook through a real host, one that isn't readable, and one that crashes it.
+    #[test]
+    #[ignore]
+    fn reads_workbooks_in_a_host() {
+        let dir = std::env::temp_dir().join("looker-workbook-host");
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.xlsx");
+        std::fs::write(&good, crate::xlsx::tests::sample()).unwrap();
+        let here = crate::imaging::sheet::open(&good).unwrap();
+        let there = workbook(&good).expect("no host").unwrap();
+        assert_eq!((&there.sheets, &there.styles), (&here.sheets, &here.styles));
+        let bad = dir.join("bad.xlsx");
+        std::fs::write(&bad, b"nope").unwrap();
+        assert!(workbook(&bad).expect("no host").unwrap_err().contains("not an Excel workbook"));
+    }
 
     /// End to end through real hosts: `LOOKER_DECODE_HOST_EXE` (a built looker.exe), `LOOKER_DECODE` (a photo),
     /// `LOOKER_SCRATCH` (an empty folder), `LOOKER_CODECS` (for the subtitles). The full-size pictures and a mesh

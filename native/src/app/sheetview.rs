@@ -9,7 +9,8 @@
 //! and Enter as Excel's; Ctrl+A selects the data, Ctrl+C copies it as tab-separated text, Ctrl+Page Up/Down change
 //! sheets, Escape gives the keys back to the viewer (arrows step through the folder again).
 //!
-//! The workbook is read on a thread of its own (`crate::xlsx`, memory-safe Rust like the text editor's reading).
+//! The workbook is read in a decode host (`decodehost::workbook`), which a thread of its own waits for: a workbook
+//! that breaks the reader closes the host, not Looker.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -141,6 +142,9 @@ pub(super) struct SheetView {
     /// A scrollbar thumb held: (vertical?, where on the thumb it was taken).
     thumb: Option<(bool, f32)>,
     tabs_scroll: f32,
+    /// How far the tabs can slide, and the sheet whose tab the last frame had in view (another one slides in).
+    tabs_max: f32,
+    tab_shown: Option<usize>,
 }
 
 impl SheetView {
@@ -202,8 +206,13 @@ impl SheetView {
             (st.x, st.y) = to;
         }
     }
-    /// The cell under a window point (in the grid or past its edges: clamped to the nearest).
+    /// The cell under a window point (in the grid or past its edges: clamped to the nearest); anywhere on a merged one is
+    /// its top left.
     fn cell_at(&mut self, x: f32, y: f32) -> Option<(u32, u32)> {
+        let (r, c) = self.raw_cell_at(x, y)?;
+        Some(merged_top(self.sheet()?, r, c))
+    }
+    fn raw_cell_at(&mut self, x: f32, y: f32) -> Option<(u32, u32)> {
         let z = self.zoom;
         let r = self.rects?;
         let ((sx, sy), _) = self.scroll_now();
@@ -250,11 +259,24 @@ impl SheetView {
         self.fonts.insert(key, fmt.clone());
         Some(fmt)
     }
-    /// The range picked, top left to bottom right.
+    /// The range picked, top left to bottom right, taking in the whole of every merged area it touches.
     fn range(&mut self) -> (u32, u32, u32, u32) {
         let st = self.state();
         let ((a, b), (c, d)) = (st.anchor, st.cursor);
-        (a.min(c), b.min(d), a.max(c), b.max(d))
+        let r = (a.min(c), b.min(d), a.max(c), b.max(d));
+        self.sheet().map_or(r, |s| with_merges(s, r))
+    }
+    /// A zoom step: every sheet stays at the cells it shows.
+    fn zoom_by(&mut self, k: f32) {
+        let z = (self.zoom * k).clamp(0.3, 4.0);
+        let k = z / self.zoom;
+        self.zoom = z;
+        for st in &mut self.states {
+            let (x, y) = st.anim.take().map_or((st.x, st.y), |(_, to, _)| to);
+            (st.x, st.y) = (x * k, y * k);
+        }
+        let (x, y) = self.target();
+        self.scroll_to(x, y, false);
     }
 }
 
@@ -300,12 +322,14 @@ impl App {
             dragging: false,
             thumb: None,
             tabs_scroll: 0.0,
+            tabs_max: 0.0,
+            tab_shown: None,
         });
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
             .name("sheet-read".into())
             .spawn(move || {
-                let result = xlsx::open(&path);
+                let result = crate::decodehost::workbook(&path).unwrap_or_else(|| crate::imaging::sheet::open(&path));
                 let boxed = Box::new(Loaded { path, stamp, result });
                 unsafe {
                     let p = Box::into_raw(boxed);
@@ -386,9 +410,10 @@ impl App {
             sv.active = sheet;
             sv.geom = None;
         }
+        let at = sv.sheet().map_or((r, c), |s| merged_top(s, r, c));
         let st = sv.state();
-        st.anchor = (r, c);
-        st.cursor = (r, c);
+        st.anchor = at;
+        st.cursor = at;
         self.sheet_reveal();
         self.invalidate();
     }
@@ -485,6 +510,8 @@ impl App {
         let cursor = sv.state().anchor;
         let active = sv.active;
         let sheet = &book.sheets[active];
+        // The active cell, all of it when it's a merged one.
+        let one = merged(sheet, cursor.0, cursor.1);
         sv.geom();
         let geom = sv.geom.take().unwrap();
         let (fr, fc) = (sheet.freeze_rows, sheet.freeze_cols);
@@ -566,12 +593,15 @@ impl App {
         let (x0, x1) = (sxf(c0).max(r.grid.left - 4.0), sxe(c1).min(r.grid.right + 4.0));
         let (y0, y1) = (syf(r0).max(r.grid.top - 4.0), sye(r1).min(r.grid.bottom + 4.0));
         if x1 > x0 && y1 > y0 {
-            if (r0, c0) != (r1, c1) {
+            if (r0, c0, r1, c1) != one {
                 g.fill(D2D_RECT_F { left: x0, top: y0, right: x1, bottom: y1 }, rgba(SELECT, 0.12));
-                let (cr, cc) = cursor;
-                g.fill(D2D_RECT_F { left: sxf(cc), top: syf(cr), right: sxe(cc), bottom: sye(cr) }, rgb(0xFFFFFF));
+                let (ar, ac, br, bc) = one;
+                let clear = D2D_RECT_F { left: sxf(ac), top: syf(ar), right: sxe(bc), bottom: sye(br) };
+                g.fill(clear, rgb(0xFFFFFF));
                 // The cursor cell's own text shows through again.
-                self.draw_sheet_region(g, &dw, &book, sheet, (cr, cr + 1), (cc, cc + 1), &[&sxf, &sxe, &syf, &sye], z, r.grid);
+                g.push_clip(clear);
+                self.draw_sheet_region(g, &dw, &book, sheet, (ar, ar + 1), (ac, ac + 1), &[&sxf, &sxe, &syf, &sye], z, clear);
+                g.pop_clip();
             }
             let edge = rgba(SELECT, if focused { 1.0 } else { 0.55 });
             let o = D2D_RECT_F { left: x0 - 1.0, top: y0 - 1.0, right: x1 + 1.0, bottom: y1 + 1.0 };
@@ -627,7 +657,7 @@ impl App {
         self.hits.add(Hit::SheetGrid, r.grid);
 
         // The formula bar: the address, and the cell's formula or value.
-        let name = if (r0, c0) == (r1, c1) {
+        let name = if (r0, c0, r1, c1) == one {
             format!("{}{}", xlsx::col_name(c0), r0 + 1)
         } else {
             format!("{}{}:{}{}", xlsx::col_name(c0), r0 + 1, xlsx::col_name(c1), r1 + 1)
@@ -671,10 +701,15 @@ impl App {
         let tabs_scroll = sv.tabs_scroll;
         g.push_clip(D2D_RECT_F { left: r.tabs.left + 6.0, right: r.tabs.right - 6.0, ..r.tabs });
         self.hits.add(Hit::SheetTabs, r.tabs);
-        let mut x = r.tabs.left + 10.0 - tabs_scroll;
+        let first = r.tabs.left + 10.0;
+        let mut x = first - tabs_scroll;
+        let mut at = (0.0, 0.0);
         for (i, s) in book.sheets.iter().enumerate().filter(|(_, s)| !s.hidden) {
             let label = wide(&s.name);
             let w = g.measure(&label, &g.fonts.body).ceil() + 28.0;
+            if i == active {
+                at = (x + tabs_scroll - first, x + tabs_scroll - first + w);
+            }
             let tab = rect(x, r.tabs.top + 4.0, w, TABS_H - 8.0);
             let hit = Hit::SheetTab(i as u16);
             self.hits.add(hit, tab);
@@ -688,6 +723,20 @@ impl App {
             x += w + 4.0;
         }
         g.pop_clip();
+        // The tabs slide no further than their end, and a sheet reached by a key or a find has its tab in view.
+        let room = r.tabs.right - 10.0 - first;
+        let sv = self.sheet.as_mut().unwrap();
+        sv.tabs_max = (x + tabs_scroll - 4.0 - first - room).max(0.0);
+        let mut to = tabs_scroll;
+        if sv.tab_shown != Some(active) {
+            sv.tab_shown = Some(active);
+            to = to.max(at.1 - room).min(at.0);
+        }
+        to = to.clamp(0.0, sv.tabs_max);
+        if (to - tabs_scroll).abs() > 0.5 {
+            sv.tabs_scroll = to;
+            self.invalidate();
+        }
     }
 
     /// One region of cells: fills, gridlines, borders, then text (which may run on into empty neighbours).
@@ -697,7 +746,17 @@ impl App {
         let [sxf, sxe, syf, sye] = *edges;
         let first_row = sheet.rows.partition_point(|r| r.row < ra);
         let rows = sheet.rows[first_row..].iter().take_while(|r| r.row < rb);
+        // Whole rows' and columns' fills and borders, where no cell is stored.
+        let blanks = sheet.blanks((ra, rb), (ca, cb));
+        let blank_fills = |grow: f32| {
+            for &(row, c, s) in &blanks {
+                if let Some(fill) = book.style(s).fill {
+                    g.fill(D2D_RECT_F { left: sxf(c) - grow, top: syf(row) - grow, right: sxe(c) + grow, bottom: sye(row) + grow }, rgb(fill));
+                }
+            }
+        };
         // Fills.
+        blank_fills(0.0);
         for row in rows.clone() {
             let first = row.cells.partition_point(|c| c.col < ca);
             for cell in row.cells[first..].iter().take_while(|c| c.col < cb) {
@@ -730,6 +789,7 @@ impl App {
                 g.fill(D2D_RECT_F { left: sxf(m.c0) + 0.5, top: syf(m.r0) + 0.5, right: sxe(m.c1) - 0.5, bottom: sye(m.r1) - 0.5 }, rgb(fill));
             }
             // A filled cell hides its own gridlines, as in Excel.
+            blank_fills(0.5);
             for row in rows.clone() {
                 let first = row.cells.partition_point(|c| c.col < ca);
                 for cell in row.cells[first..].iter().take_while(|c| c.col < cb) {
@@ -742,23 +802,27 @@ impl App {
             }
         }
         // Borders.
+        let draw_borders = |b: &xlsx::Borders, (r0, c0, r1, c1): (u32, u32, u32, u32)| {
+            let (l, t, rr, bb) = (sxf(c0), syf(r0), sxe(c1), sye(r1));
+            for (line, side) in [(b.left, 0), (b.top, 1), (b.right, 2), (b.bottom, 3)] {
+                let Some(ln) = line else { continue };
+                let w = (ln.width * z).max(1.0);
+                let r = match side {
+                    0 => rect(l - w / 2.0, t, w, bb - t),
+                    1 => rect(l, t - w / 2.0, rr - l, w),
+                    2 => rect(rr - w / 2.0, t, w, bb - t),
+                    _ => rect(l, bb - w / 2.0, rr - l, w),
+                };
+                g.fill(r, rgb(ln.color));
+            }
+        };
+        for &(row, c, s) in &blanks {
+            draw_borders(&book.style(s).borders, (row, c, row, c));
+        }
         for row in rows.clone() {
             let first = row.cells.partition_point(|c| c.col < ca);
             for cell in row.cells[first..].iter().take_while(|c| c.col < cb) {
-                let b = book.style(cell.style).borders;
-                let (r0, c0, r1, c1) = merged(sheet, row.row, cell.col);
-                let (l, t, rr, bb) = (sxf(c0), syf(r0), sxe(c1), sye(r1));
-                for (line, side) in [(b.left, 0), (b.top, 1), (b.right, 2), (b.bottom, 3)] {
-                    let Some(ln) = line else { continue };
-                    let w = (ln.width * z).max(1.0);
-                    let r = match side {
-                        0 => rect(l - w / 2.0, t, w, bb - t),
-                        1 => rect(l, t - w / 2.0, rr - l, w),
-                        2 => rect(rr - w / 2.0, t, w, bb - t),
-                        _ => rect(l, bb - w / 2.0, rr - l, w),
-                    };
-                    g.fill(r, rgb(ln.color));
-                }
+                draw_borders(&book.style(cell.style).borders, merged(sheet, row.row, cell.col));
             }
         }
         // Text.
@@ -896,7 +960,7 @@ impl App {
                 }
             }
             Hit::SheetColHeader => {
-                if let Some((_, c)) = sv.cell_at(x, sv.rects.map_or(y, |r| r.grid.top + 1.0)) {
+                if let Some((_, c)) = sv.raw_cell_at(x, sv.rects.map_or(y, |r| r.grid.top + 1.0)) {
                     let st = sv.state();
                     if !shift {
                         st.anchor = (0, c);
@@ -905,7 +969,7 @@ impl App {
                 }
             }
             Hit::SheetRowHeader => {
-                if let Some((r, _)) = sv.cell_at(sv.rects.map_or(x, |r| r.grid.left + 1.0), y) {
+                if let Some((r, _)) = sv.raw_cell_at(sv.rects.map_or(x, |r| r.grid.left + 1.0), y) {
                     let st = sv.state();
                     if !shift {
                         st.anchor = (r, 0);
@@ -992,7 +1056,7 @@ impl App {
     pub(super) fn sheet_wheel(&mut self, delta: f32, ctrl: bool, shift: bool) {
         let Some(sv) = self.sheet.as_mut() else { return };
         if ctrl {
-            sv.zoom = (sv.zoom * 1.1f32.powf(delta / 120.0)).clamp(0.3, 4.0);
+            sv.zoom_by(1.1f32.powf(delta / 120.0));
             self.invalidate();
             return;
         }
@@ -1009,7 +1073,7 @@ impl App {
     /// The wheel over the tabs: they slide sideways when they don't all fit.
     pub(super) fn sheet_tabs_wheel(&mut self, delta: f32) {
         if let Some(sv) = self.sheet.as_mut() {
-            sv.tabs_scroll = (sv.tabs_scroll - delta / 120.0 * 60.0).max(0.0);
+            sv.tabs_scroll = (sv.tabs_scroll - delta / 120.0 * 60.0).clamp(0.0, sv.tabs_max);
             self.invalidate();
         }
     }
@@ -1056,6 +1120,8 @@ impl App {
         let visible: Vec<usize> = book.sheets.iter().enumerate().filter(|(_, s)| !s.hidden).map(|(i, _)| i).collect();
         let st = sv.state();
         let (mut r, mut c) = st.cursor;
+        // A step off a merged cell starts from its edge.
+        let (top, left, bottom, right) = merged(s, r, c);
         match vk {
             VK_ESCAPE => {
                 sv.focused = false;
@@ -1064,9 +1130,11 @@ impl App {
             }
             VK_PRIOR | VK_NEXT if ctrl => {
                 let at = visible.iter().position(|&i| i == sv.active).unwrap_or(0);
-                let to = if vk == VK_PRIOR { at.saturating_sub(1) } else { (at + 1).min(visible.len() - 1) };
-                sv.active = visible[to];
-                sv.geom = None;
+                let to = if vk == VK_PRIOR { at.saturating_sub(1) } else { at + 1 };
+                if let Some(&to) = visible.get(to) {
+                    sv.active = to;
+                    sv.geom = None;
+                }
                 self.invalidate();
                 return true;
             }
@@ -1101,19 +1169,20 @@ impl App {
                 }
                 return true;
             }
-            VK_UP => r = if ctrl { 0 } else { r.saturating_sub(1) },
-            VK_DOWN => r = if ctrl { lr } else { (r + 1).min(xlsx::MAX_ROWS - 1) },
-            VK_LEFT => c = if ctrl { 0 } else { c.saturating_sub(1) },
-            VK_RIGHT => c = if ctrl { lc } else { (c + 1).min(xlsx::MAX_COLS - 1) },
+            VK_UP => r = if ctrl { 0 } else { top.saturating_sub(1) },
+            VK_DOWN => r = if ctrl { lr } else { (bottom + 1).min(xlsx::MAX_ROWS - 1) },
+            VK_LEFT => c = if ctrl { 0 } else { left.saturating_sub(1) },
+            VK_RIGHT => c = if ctrl { lc } else { (right + 1).min(xlsx::MAX_COLS - 1) },
             VK_PRIOR => r = r.saturating_sub(page),
             VK_NEXT => r = (r + page).min(xlsx::MAX_ROWS - 1),
             VK_HOME if ctrl => (r, c) = (0, 0),
             VK_HOME => c = 0,
             VK_END if ctrl => (r, c) = (lr, lc),
-            VK_TAB => c = if shift { c.saturating_sub(1) } else { (c + 1).min(xlsx::MAX_COLS - 1) },
-            VK_RETURN => r = if shift { r.saturating_sub(1) } else { (r + 1).min(xlsx::MAX_ROWS - 1) },
+            VK_TAB => c = if shift { left.saturating_sub(1) } else { (right + 1).min(xlsx::MAX_COLS - 1) },
+            VK_RETURN => r = if shift { top.saturating_sub(1) } else { (bottom + 1).min(xlsx::MAX_ROWS - 1) },
             _ => return false,
         }
+        let (r, c) = merged_top(s, r, c);
         st.cursor = (r, c);
         if !(shift && !matches!(vk, VK_TAB | VK_RETURN)) {
             st.anchor = (r, c);
@@ -1121,6 +1190,30 @@ impl App {
         self.sheet_reveal();
         self.invalidate();
         true
+    }
+}
+
+/// The cell that holds what (r, c) shows: a merged area's top left.
+fn merged_top(s: &Sheet, r: u32, c: u32) -> (u32, u32) {
+    s.merge_at(r, c).map_or((r, c), |m| (m.r0, m.c0))
+}
+
+/// A range grown until no merged area crosses its edge.
+fn with_merges(s: &Sheet, mut r: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    // (Whole rows and columns stay as they are, as in Excel.)
+    if r.2 - r.0 >= xlsx::MAX_ROWS - 1 || r.3 - r.1 >= xlsx::MAX_COLS - 1 {
+        return r;
+    }
+    loop {
+        let was = r;
+        for m in &s.merges {
+            if m.r0 <= r.2 && m.r1 >= r.0 && m.c0 <= r.3 && m.c1 >= r.1 {
+                r = (r.0.min(m.r0), r.1.min(m.c0), r.2.max(m.r1), r.3.max(m.c1));
+            }
+        }
+        if r == was {
+            return r;
+        }
     }
 }
 
@@ -1136,4 +1229,72 @@ fn rgba(v: u32, a: f32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLO
     let mut c = rgb(v);
     c.a = a;
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(sheet: Sheet) -> SheetView {
+        SheetView {
+            path: PathBuf::new(),
+            stamp: 0,
+            checked: Instant::now(),
+            book: Some(Arc::new(Workbook { sheets: vec![sheet], ..Default::default() })),
+            error: None,
+            active: 0,
+            states: Vec::new(),
+            focused: true,
+            zoom: 1.0,
+            fonts: HashMap::new(),
+            geom: None,
+            rects: Some(Rects { grid: rect(40.0, 60.0, 600.0, 400.0), ..Default::default() }),
+            dragging: false,
+            thumb: None,
+            tabs_scroll: 0.0,
+            tabs_max: 0.0,
+            tab_shown: None,
+        }
+    }
+
+    fn merged_sheet() -> Sheet {
+        let mut s = Sheet { last_row: 500, last_col: 40, ..Default::default() };
+        s.merges = vec![xlsx::Range { r0: 1, c0: 1, r1: 3, c1: 3 }, xlsx::Range { r0: 3, c0: 4, r1: 6, c1: 4 }];
+        s.index_merges();
+        s
+    }
+
+    /// Anywhere on a merged cell picks all of it, and what it shows.
+    #[test]
+    fn a_click_on_a_merged_cell_picks_it() {
+        let mut v = view(merged_sheet());
+        // Row 3, column C: inside B2:D4, away from its top left.
+        assert_eq!(v.cell_at(40.0 + 64.0 * 2.5, 60.0 + 20.0 * 2.5), Some((1, 1)));
+        let st = v.state();
+        (st.anchor, st.cursor) = ((1, 1), (1, 1));
+        assert_eq!(v.range(), (1, 1, 3, 3));
+        // A range to the cell beside it takes in the other merged area it crosses, and what that reaches.
+        v.state().cursor = (3, 4);
+        assert_eq!(v.range(), (1, 1, 6, 4));
+        v.state().cursor = (xlsx::MAX_ROWS - 1, 1);
+        v.state().anchor = (0, 1);
+        assert_eq!(v.range(), (0, 1, xlsx::MAX_ROWS - 1, 1));
+    }
+
+    /// Zooming keeps the rows showing, and never leaves the view past the end.
+    #[test]
+    fn zooming_stays_at_the_same_cells() {
+        let mut v = view(merged_sheet());
+        v.scroll_to(320.0, 4000.0, false);
+        let at = v.raw_cell_at(41.0, 61.0);
+        assert_eq!(at, Some((200, 5)));
+        for k in [1.1, 1.1, 1.1, 0.8, 0.7, 1.4] {
+            v.zoom_by(k);
+            assert_eq!(v.raw_cell_at(41.0, 61.0), at, "at {}", v.zoom);
+        }
+        v.scroll_to(0.0, 1e9, false);
+        v.zoom_by(0.5);
+        let (_, my) = v.max_scroll();
+        assert!(v.state().y <= my);
+    }
 }

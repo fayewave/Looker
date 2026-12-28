@@ -15,6 +15,7 @@ mod nclx;
 pub mod vtf;
 pub mod pdf;
 pub mod docx;
+mod pictures;
 pub mod pptx;
 pub mod pdftext;
 pub mod sheet;

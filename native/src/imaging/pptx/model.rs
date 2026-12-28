@@ -17,6 +17,8 @@ use std::io::{Cursor, Read};
 
 use roxmltree::{Document as Xml, Node};
 
+use super::presets::{self, Guides, Pen};
+
 /// Past this a part isn't read (a zip bomb, or not a presentation Looker can draw in reasonable time).
 const MAX_PART: u64 = 64 << 20;
 /// Pictures past this many bytes in all are left as grey boxes.
@@ -110,6 +112,8 @@ pub struct Path {
     pub cmds: Vec<Cmd>,
     pub fill: bool,
     pub stroke: bool,
+    /// How much lighter than the shape's fill this part is (below 0: darker), as a cube's sides are.
+    pub shade: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -143,6 +147,8 @@ pub struct Run {
     pub highlight: Option<Color>,
     /// Extra room between characters, points.
     pub spacing: f32,
+    /// How far above the line it stands, points (below 0: under it).
+    pub raise: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -239,6 +245,16 @@ pub struct Series {
     pub markers: bool,
     /// The values' number format (Excel's).
     pub format: String,
+    pub labels: Labels,
+    /// Points labelled another way than the rest.
+    pub own_labels: Vec<(usize, Labels)>,
+}
+
+impl Series {
+    /// What's written at point `i`.
+    pub fn labels_at(&self, i: usize) -> Labels {
+        self.own_labels.iter().find(|l| l.0 == i).map_or(self.labels, |l| l.1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -257,7 +273,8 @@ pub struct ChartGroup {
     pub gap: f32,
     /// How far a cluster's bars overlap (-1..1).
     pub overlap: f32,
-    pub labels: Labels,
+    /// Which of the chart's pairs of axes it's measured on.
+    pub axes: usize,
     /// Every point its own colour (pies).
     pub vary: bool,
 }
@@ -279,15 +296,55 @@ pub enum LegendAt {
     Bottom,
 }
 
+/// Where an axis's labels go: beside the axis, or at the other one's low or high end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelsAt {
+    Next,
+    Low,
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisTitle {
+    pub text: String,
+    pub style: ChartText,
+    /// Degrees, when the file says.
+    pub turn: Option<f32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Axis {
     pub shown: bool,
+    /// Its values or categories are written on it.
+    pub labelled: bool,
+    pub labels: LabelsAt,
     pub grid: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// From one gridline to the next.
+    pub step: Option<f64>,
+    /// A logarithmic scale's base.
+    pub log: Option<f64>,
+    /// From high to low (or last to first).
+    pub reverse: bool,
+    /// It crosses the other axis at that one's end, not its start.
+    pub crosses_max: bool,
+    /// One category in so many is named.
+    pub skip: Option<usize>,
+    /// The labels' angle, degrees, when the file sets one.
+    pub turn: Option<f32>,
+    pub title: Option<AxisTitle>,
     /// Its own number format (else the first series').
     pub format: Option<String>,
     pub text: ChartText,
+}
+
+/// The two axes a group of series is measured on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Axes {
+    /// The categories', or a scatter chart's x.
+    pub cat: Axis,
+    pub val: Axis,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,10 +353,8 @@ pub struct Chart {
     pub groups: Vec<ChartGroup>,
     pub categories: Vec<String>,
     pub legend: Option<(LegendAt, ChartText)>,
-    pub cat_axis: Axis,
-    pub val_axis: Axis,
-    /// A scatter chart's x axis.
-    pub x_axis: Axis,
+    /// The first pair, and the second when some series have their own scale.
+    pub axes: Vec<Axes>,
     pub labels_text: ChartText,
     pub fill: Fill,
     pub border: Option<Line>,
@@ -445,9 +500,10 @@ fn hex(s: &str) -> Option<u32> {
     if s.len() == 6 { u32::from_str_radix(s, 16).ok() } else { None }
 }
 
-/// The content an `mc:AlternateContent` stands for: its fallback (what any reader draws), else its first choice.
+/// The content an `mc:AlternateContent` stands for: its fallback (what any reader draws), else, with none or nothing in
+/// it, its first choice.
 fn alternate<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    ch(n, "Fallback").or_else(|| ch(n, "Choice"))
+    ch(n, "Fallback").filter(|f| kids(*f).next().is_some()).or_else(|| ch(n, "Choice"))
 }
 
 // --- Colours ----------------------------------------------------------------------------------------
@@ -1092,7 +1148,7 @@ fn poly(pts: &[(f32, f32)]) -> Vec<Cmd> {
 }
 
 fn shape(cmds: Vec<Cmd>) -> Vec<Path> {
-    vec![Path { cmds, fill: true, stroke: true }]
+    vec![Path { cmds, fill: true, stroke: true, shade: 0.0 }]
 }
 
 fn rounded_rect(w: f32, h: f32, r: [f32; 4]) -> Vec<Cmd> {
@@ -1136,11 +1192,12 @@ fn star(w: f32, h: f32, points: usize, inner: f32) -> Vec<Cmd> {
     poly(&pts)
 }
 
-/// A preset shape's outline in a w × h box, with its adjust values (`adj`, `adj1`... as 100,000ths).
+/// A preset shape's outline in a w × h box, with its adjust values (`adj`, `adj1`... as 100,000ths): the ones simple
+/// enough to work out here (`presets` has the rest). One nobody knows is its box.
 pub fn preset(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> Vec<Path> {
     let ss = w.min(h);
     let a = |k: &str, d: f32| adj.get(k).copied().unwrap_or(d) / 100_000.0;
-    let line = |cmds| vec![Path { cmds, fill: false, stroke: true }];
+    let line = |cmds| vec![Path { cmds, fill: false, stroke: true, shade: 0.0 }];
     match name {
         "line" | "straightConnector1" => line(vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, h)]),
         "bentConnector2" => line(vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, 0.0), Cmd::Line(w, h)]),
@@ -1148,17 +1205,9 @@ pub fn preset(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> Vec<Pat
             let x = w * a("adj1", 50_000.0);
             line(vec![Cmd::Move(0.0, 0.0), Cmd::Line(x, 0.0), Cmd::Line(x, h), Cmd::Line(w, h)])
         }
-        "bentConnector4" | "bentConnector5" => {
-            let x = w * a("adj1", 50_000.0);
-            line(vec![Cmd::Move(0.0, 0.0), Cmd::Line(x, 0.0), Cmd::Line(x, h), Cmd::Line(w, h)])
-        }
         "curvedConnector2" => line(vec![Cmd::Move(0.0, 0.0), Cmd::Cubic(w / 2.0, 0.0, w, h / 2.0, w, h)]),
-        "curvedConnector3" | "curvedConnector4" | "curvedConnector5" => {
-            let x = w * a("adj1", 50_000.0);
-            line(vec![Cmd::Move(0.0, 0.0), Cmd::Cubic(x, 0.0, x, h, w, h)])
-        }
-        "ellipse" | "flowChartConnector" | "cloud" | "cloudCallout" | "wedgeEllipseCallout" => shape(ellipse(w / 2.0, h / 2.0, w / 2.0, h / 2.0)),
-        "roundRect" | "flowChartAlternateProcess" | "wedgeRoundRectCallout" => {
+        "ellipse" | "flowChartConnector" => shape(ellipse(w / 2.0, h / 2.0, w / 2.0, h / 2.0)),
+        "roundRect" | "flowChartAlternateProcess" => {
             let r = (ss * a("adj", 16_667.0)).min(ss / 2.0);
             shape(rounded_rect(w, h, [r; 4]))
         }
@@ -1226,16 +1275,16 @@ pub fn preset(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> Vec<Pat
                 (w / 2.0 + w / 2.0 * t.cos(), h / 2.0 + h / 2.0 * t.sin())
             }).collect::<Vec<_>>()))
         }
-        "plus" | "mathPlus" => {
+        "plus" => {
             let s = ss * a("adj", 25_000.0);
             shape(poly(&[(s, 0.0), (w - s, 0.0), (w - s, s), (w, s), (w, h - s), (w - s, h - s), (w - s, h), (s, h), (s, h - s), (0.0, h - s), (0.0, s), (s, s)]))
         }
         "star4" => shape(star(w, h, 4, a("adj", 12_500.0) * 2.0)),
-        "star5" => shape(star(w, h, 5, 0.382)),
-        "star6" => shape(star(w, h, 6, 0.577)),
+        "star5" => shape(star(w, h, 5, a("adj", 19_098.0) * 2.0)),
+        "star6" => shape(star(w, h, 6, a("adj", 28_868.0) * 2.0)),
         "star7" | "star8" | "star10" | "star12" | "star16" | "star24" | "star32" => {
             let n: usize = name[4..].parse().unwrap_or(8);
-            shape(star(w, h, n, 0.75))
+            shape(star(w, h, n, a("adj", match n { 7 => 34_601.0, 10 => 42_533.0, _ => 37_500.0 }) * 2.0))
         }
         "rightArrow" | "leftArrow" | "upArrow" | "downArrow" => {
             let horizontal = name == "rightArrow" || name == "leftArrow";
@@ -1268,34 +1317,6 @@ pub fn preset(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> Vec<Pat
             v.extend(ellipse(w / 2.0, h / 2.0, (w / 2.0 - t).max(0.0), (h / 2.0 - t).max(0.0)));
             shape(v)
         }
-        "can" | "flowChartMagneticDisk" => {
-            let ry = (ss * a("adj", 25_000.0) / 2.0).min(h / 2.0);
-            let mut body = vec![Cmd::Move(0.0, ry)];
-            arc(&mut body, w / 2.0, ry, w / 2.0, ry, 180.0, -180.0);
-            body.push(Cmd::Line(w, h - ry));
-            arc(&mut body, w / 2.0, h - ry, w / 2.0, ry, 0.0, 180.0);
-            body.push(Cmd::Close);
-            let mut top = vec![Cmd::Move(0.0, ry)];
-            arc(&mut top, w / 2.0, ry, w / 2.0, ry, 180.0, 180.0);
-            vec![Path { cmds: body, fill: true, stroke: true }, Path { cmds: top, fill: false, stroke: true }]
-        }
-        "arc" => {
-            let (s, e) = (a("adj1", 16_200_000.0) * 100_000.0 / 60_000.0, a("adj2", 0.0) * 100_000.0 / 60_000.0);
-            let sweep = (e - s).rem_euclid(360.0);
-            let sr = s.to_radians();
-            let mut v = vec![Cmd::Move(w / 2.0 + w / 2.0 * sr.cos(), h / 2.0 + h / 2.0 * sr.sin())];
-            arc(&mut v, w / 2.0, h / 2.0, w / 2.0, h / 2.0, s, sweep);
-            line(v)
-        }
-        "pie" | "chord" | "blockArc" => {
-            let (s, e) = (a("adj1", 0.0) * 100_000.0 / 60_000.0, a("adj2", 16_200_000.0) * 100_000.0 / 60_000.0);
-            let sweep = (e - s).rem_euclid(360.0);
-            let sr = s.to_radians();
-            let mut v = vec![Cmd::Move(w / 2.0, h / 2.0), Cmd::Line(w / 2.0 + w / 2.0 * sr.cos(), h / 2.0 + h / 2.0 * sr.sin())];
-            arc(&mut v, w / 2.0, h / 2.0, w / 2.0, h / 2.0, s, sweep);
-            v.push(Cmd::Close);
-            shape(v)
-        }
         "frame" => {
             let t = ss * a("adj1", 12_500.0);
             let mut v = poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
@@ -1313,24 +1334,10 @@ pub fn preset(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> Vec<Pat
             ];
             shape(v)
         }
-        "flowChartDocument" => {
-            let y = h * 0.83;
-            let v = vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, 0.0), Cmd::Line(w, y), Cmd::Cubic(w * 0.75, y - h * 0.12, w * 0.5, h + h * 0.05, 0.0, h * 0.95), Cmd::Close];
-            shape(v)
-        }
         "flowChartPredefinedProcess" => {
-            let mut v = vec![Path { cmds: poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]), fill: true, stroke: true }];
-            v.push(Path { cmds: vec![Cmd::Move(w / 8.0, 0.0), Cmd::Line(w / 8.0, h), Cmd::Move(w * 7.0 / 8.0, 0.0), Cmd::Line(w * 7.0 / 8.0, h)], fill: false, stroke: true });
+            let mut v = shape(poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]));
+            v.push(Path { cmds: vec![Cmd::Move(w / 8.0, 0.0), Cmd::Line(w / 8.0, h), Cmd::Move(w * 7.0 / 8.0, 0.0), Cmd::Line(w * 7.0 / 8.0, h)], fill: false, stroke: true, shade: 0.0 });
             v
-        }
-        "wedgeRectCallout" => {
-            let (dx, dy) = (w * a("adj1", -20_833.0), h * a("adj2", 62_500.0));
-            let (tx, ty) = (w / 2.0 + dx, h / 2.0 + dy);
-            if ty > h {
-                shape(poly(&[(0.0, 0.0), (w, 0.0), (w, h), (w * 7.0 / 12.0, h), (tx, ty), (w * 5.0 / 12.0, h), (0.0, h)]))
-            } else {
-                shape(poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]))
-            }
         }
         _ => shape(poly(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])),
     }
@@ -1342,8 +1349,8 @@ pub fn text_box(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> [f32;
     let a = |k: &str, d: f32| adj.get(k).copied().unwrap_or(d) / 100_000.0;
     let inset = |x: f32, y: f32| [x, y, w - x, h - y];
     match name {
-        "ellipse" | "flowChartConnector" | "donut" | "cloud" | "wedgeEllipseCallout" | "cloudCallout" => inset(w * 0.1464, h * 0.1464),
-        "roundRect" | "flowChartAlternateProcess" | "wedgeRoundRectCallout" => {
+        "ellipse" | "flowChartConnector" | "donut" => inset(w * 0.1464, h * 0.1464),
+        "roundRect" | "flowChartAlternateProcess" => {
             let i = (ss * a("adj", 16_667.0)).min(ss / 2.0) * 0.2929;
             inset(i, i)
         }
@@ -1366,11 +1373,10 @@ pub fn text_box(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> [f32;
         "star5" => [w * 0.31, h * 0.38, w * 0.69, h * 0.73],
         "star6" | "star7" | "star8" | "star10" | "star12" | "star16" | "star24" | "star32" => inset(w * 0.2, h * 0.2),
         "heart" => [w * 0.2, h * 0.17, w * 0.8, h * 0.72],
-        "plus" | "mathPlus" => {
+        "plus" => {
             let s = ss * a("adj", 25_000.0);
             [0.0, s, w, h - s]
         }
-        "can" | "flowChartMagneticDisk" => [0.0, (ss * a("adj", 25_000.0)).min(h), w, h],
         "rightArrow" | "leftArrow" => {
             let shaft = h * a("adj1", 50_000.0);
             let head = (ss * a("adj2", 50_000.0)).min(w);
@@ -1382,7 +1388,6 @@ pub fn text_box(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> [f32;
             let shaft = w * a("adj1", 50_000.0);
             [(w - shaft) / 2.0, 0.0, (w + shaft) / 2.0, h]
         }
-        "flowChartDocument" => [0.0, 0.0, w, h * 17_322.0 / 21_600.0],
         "frame" => {
             let t = ss * a("adj1", 12_500.0);
             inset(t, t)
@@ -1391,57 +1396,49 @@ pub fn text_box(name: &str, w: f32, h: f32, adj: &HashMap<String, f32>) -> [f32;
     }
 }
 
-/// A custom shape's paths (`custGeom`), scaled from each path's own w × h to the shape's box.
-fn custom(geom: Node, w: f32, h: f32) -> Vec<Path> {
-    let Some(list) = ch(geom, "pathLst") else { return Vec::new() };
+/// A custom shape's paths (`custGeom`), scaled from each path's own w × h to the shape's box, and its text's box. Its points
+/// are numbers or its guides' names.
+fn custom(geom: Node, w: f32, h: f32) -> (Vec<Path>, [f32; 4]) {
+    const EMU: f64 = 9525.0;
+    let mut g = Guides::new(w as f64 * EMU, h as f64 * EMU);
+    for list in ["avLst", "gdLst"] {
+        for gd in ch(geom, list).into_iter().flat_map(kids) {
+            if let (Some(name), Some(f)) = (attr(gd, "name"), attr(gd, "fmla")) {
+                let v = g.formula(f);
+                g.set(name, v);
+            }
+        }
+    }
+    let of = |n: Node, name: &str| attr(n, name).map_or(0.0, |v| g.get(v));
     let mut out = Vec::new();
-    for p in kids(list).filter(|p| p.tag_name().name() == "path") {
-        let (pw, ph) = (fnum(p, "w").unwrap_or(0.0), fnum(p, "h").unwrap_or(0.0));
-        let (sx, sy) = (if pw > 0.0 { w / pw } else { 1.0 / 9525.0 }, if ph > 0.0 { h / ph } else { 1.0 / 9525.0 });
-        let pt = |n: Node| (fnum(n, "x").unwrap_or(0.0) * sx, fnum(n, "y").unwrap_or(0.0) * sy);
-        let mut cmds = Vec::new();
-        let mut cur = (0.0f32, 0.0f32);
+    for p in ch(geom, "pathLst").into_iter().flat_map(kids).filter(|p| p.tag_name().name() == "path") {
+        let (pw, ph) = (of(p, "w"), of(p, "h"));
+        let mut pen = Pen::new(if pw > 0.0 { w as f64 / pw } else { 1.0 / EMU }, if ph > 0.0 { h as f64 / ph } else { 1.0 / EMU });
         for c in kids(p) {
-            let pts: Vec<(f32, f32)> = kids(c).filter(|k| k.tag_name().name() == "pt").map(pt).collect();
-            match c.tag_name().name() {
-                "moveTo" if !pts.is_empty() => {
-                    cur = pts[0];
-                    cmds.push(Cmd::Move(cur.0, cur.1));
-                }
-                "lnTo" if !pts.is_empty() => {
-                    cur = pts[0];
-                    cmds.push(Cmd::Line(cur.0, cur.1));
-                }
-                "cubicBezTo" if pts.len() >= 3 => {
-                    cur = pts[2];
-                    cmds.push(Cmd::Cubic(pts[0].0, pts[0].1, pts[1].0, pts[1].1, cur.0, cur.1));
-                }
-                "quadBezTo" if pts.len() >= 2 => {
-                    let (c0, e) = (pts[0], pts[1]);
-                    cmds.push(Cmd::Cubic(cur.0 + 2.0 / 3.0 * (c0.0 - cur.0), cur.1 + 2.0 / 3.0 * (c0.1 - cur.1), e.0 + 2.0 / 3.0 * (c0.0 - e.0), e.1 + 2.0 / 3.0 * (c0.1 - e.1), e.0, e.1));
-                    cur = e;
-                }
-                "arcTo" => {
-                    let (wr, hr) = (fnum(c, "wR").unwrap_or(0.0) * sx, fnum(c, "hR").unwrap_or(0.0) * sy);
-                    let (st, sw) = (fnum(c, "stAng").unwrap_or(0.0) / 60_000.0, fnum(c, "swAng").unwrap_or(0.0) / 60_000.0);
-                    // The pen is on the ellipse at angle `st`: its centre is back from there.
-                    let r = st.to_radians();
-                    let (cx, cy) = (cur.0 - wr * r.cos(), cur.1 - hr * r.sin());
-                    let before = cmds.len();
-                    arc(&mut cmds, cx, cy, wr, hr, st, sw);
-                    if let Some(Cmd::Cubic(.., x, y)) = cmds[before..].last() {
-                        cur = (*x, *y);
-                    }
-                }
-                "close" => cmds.push(Cmd::Close),
+            let pts: Vec<(f64, f64)> = kids(c).filter(|k| k.tag_name().name() == "pt").map(|n| (of(n, "x"), of(n, "y"))).collect();
+            match (c.tag_name().name(), pts.as_slice()) {
+                ("moveTo", [a, ..]) => pen.go(*a),
+                ("lnTo", [a, ..]) => pen.line(*a),
+                ("cubicBezTo", [a, b, c, ..]) => pen.cubic(*a, *b, *c),
+                ("quadBezTo", [a, b, ..]) => pen.quad(*a, *b),
+                ("arcTo", _) => pen.arc(of(c, "wR"), of(c, "hR"), of(c, "stAng"), of(c, "swAng")),
+                ("close", _) => pen.close(),
                 _ => {}
             }
         }
-        if !cmds.is_empty() {
-            out.push(Path { cmds, fill: attr(p, "fill") != Some("none"), stroke: attr(p, "stroke") != Some("0") && attr(p, "stroke") != Some("false") });
+        if !pen.cmds.is_empty() {
+            let shade = match attr(p, "fill") {
+                Some("lighten") => 0.4,
+                Some("lightenLess") => 0.2,
+                Some("darken") => -0.4,
+                Some("darkenLess") => -0.2,
+                _ => 0.0,
+            };
+            out.push(Path { cmds: pen.cmds, fill: attr(p, "fill") != Some("none"), stroke: flag(p, "stroke").unwrap_or(true), shade });
         }
     }
-    out
+    let text = ch(geom, "rect").map(|r| ["l", "t", "r", "b"].map(|k| (of(r, k) / EMU) as f32)).filter(|t| t[2] > t[0] && t[3] > t[1]);
+    (out, text.unwrap_or([0.0, 0.0, w, h]))
 }
 
 fn geometry(sppr: Option<Node>, w: f32, h: f32) -> Option<Vec<Path>> {
@@ -1462,9 +1459,9 @@ fn geometry_and_box(sppr: Option<Node>, w: f32, h: f32) -> Option<(Vec<Path>, [f
             })
             .unwrap_or_default();
         let name = attr(g, "prst").unwrap_or("rect");
-        return Some((preset(name, w, h, &adj), text_box(name, w, h, &adj)));
+        return Some(presets::outline(name, w, h, &adj).unwrap_or_else(|| (preset(name, w, h, &adj), text_box(name, w, h, &adj))));
     }
-    ch(sppr, "custGeom").map(|g| (custom(g, w, h), [0.0, 0.0, w, h]))
+    ch(sppr, "custGeom").map(|g| custom(g, w, h))
 }
 
 fn read_xf(n: Option<Node>) -> Option<Xf> {
@@ -1653,6 +1650,9 @@ struct Styles {
 /// One part's shapes (master, layout or slide) being read.
 struct Part<'p, 'a, 'i> {
     rels: &'p HashMap<String, (String, String)>,
+    /// The layout's and the master's own: a placeholder's picture there is an id in these.
+    layout_rels: &'p HashMap<String, (String, String)>,
+    master_rels: &'p HashMap<String, (String, String)>,
     layout_ph: &'p [Ph<'a, 'i>],
     master_ph: &'p [Ph<'a, 'i>],
     /// Placeholders on this part are drawn (only a slide's are).
@@ -1692,6 +1692,9 @@ impl Reader<'_, '_> {
             } else {
                 c
             };
+            if kids(c).find(|n| n.tag_name().name().starts_with("nv")).and_then(|n| ch(n, "cNvPr")).and_then(|n| flag(n, "hidden")) == Some(true) {
+                continue;
+            }
             match c.tag_name().name() {
                 "sp" | "cxnSp" => self.shape(c, part, groups, group_fill),
                 "pic" => self.picture(c, part, groups),
@@ -1740,19 +1743,20 @@ impl Reader<'_, '_> {
             return;
         }
         let sppr = ch(sp, "spPr");
-        let inherited = [lph, mph];
-        let xf = read_xf(sppr.and_then(|s| ch(s, "xfrm"))).or_else(|| inherited.iter().flatten().find_map(|n| read_xf(ch(*n, "spPr").and_then(|s| ch(s, "xfrm")))));
+        // The placeholders' own properties, the layout's first, each with its part's relationships.
+        let inherited: Vec<_> = [(lph, part.layout_rels), (mph, part.master_rels)].into_iter().filter_map(|(n, rels)| Some((ch(n?, "spPr")?, rels))).collect();
+        let xf = read_xf(sppr.and_then(|s| ch(s, "xfrm"))).or_else(|| inherited.iter().find_map(|(s, _)| read_xf(ch(*s, "xfrm"))));
         let Some(xf) = xf else { return };
         let xf = self.placed(xf, groups);
         let (paths, text_box) = geometry_and_box(sppr, xf.w, xf.h)
-            .or_else(|| inherited.iter().flatten().find_map(|n| geometry_and_box(ch(*n, "spPr"), xf.w, xf.h)))
+            .or_else(|| inherited.iter().find_map(|(s, _)| geometry_and_box(Some(*s), xf.w, xf.h)))
             .unwrap_or_else(|| (preset("rect", xf.w, xf.h, &HashMap::new()), [0.0, 0.0, xf.w, xf.h]));
         // Fill: the shape's, a placeholder's, then its style's.
         let fill_ref = style_ref(sp, "fillRef");
         let ref_color = |r: Option<(Node, u32)>| r.and_then(|(n, _)| color_spec(n)).map(|c| self.ctx.color(&c, None));
         let fill = sppr
             .and_then(|s| fill_spec(s, part.rels))
-            .or_else(|| inherited.iter().flatten().find_map(|n| ch(*n, "spPr").and_then(|s| fill_spec(s, part.rels))))
+            .or_else(|| inherited.iter().find_map(|(s, rels)| fill_spec(*s, rels)))
             .map(|f| self.ctx.fill(&f, ref_color(fill_ref), group_fill))
             .or_else(|| {
                 let (_, idx) = fill_ref?;
@@ -1773,9 +1777,9 @@ impl Reader<'_, '_> {
                 spec.over(l);
             }
         }
-        for n in inherited.iter().rev().flatten() {
-            if let Some(ln) = ch(*n, "spPr").and_then(|s| ch(s, "ln")) {
-                spec.over(&line_spec(ln, part.rels));
+        for (s, rels) in inherited.iter().rev() {
+            if let Some(ln) = ch(*s, "ln") {
+                spec.over(&line_spec(ln, rels));
             }
         }
         if let Some(ln) = sppr.and_then(|s| ch(s, "ln")) {
@@ -1877,10 +1881,10 @@ impl Reader<'_, '_> {
             }
         }
         let mut bp = BodyProps::default();
-        for n in [mph, lph].into_iter().flatten() {
-            if let Some(t) = ch(n, "txBody") {
+        for (n, rels) in [(mph, part.master_rels), (lph, part.layout_rels)] {
+            if let Some(t) = n.and_then(|n| ch(n, "txBody")) {
                 bp.over(&read_body_props(ch(t, "bodyPr")));
-                levels_over(&mut levels, &read_levels(ch(t, "lstStyle"), part.rels));
+                levels_over(&mut levels, &read_levels(ch(t, "lstStyle"), rels));
             }
         }
         let tx = tx?;
@@ -2010,7 +2014,8 @@ impl Reader<'_, '_> {
             underline = true;
         }
         let mut size = rp.size.unwrap_or(18.0) * scale;
-        if rp.baseline.is_some_and(|b| b.abs() > 0.01) {
+        let raise = rp.baseline.unwrap_or(0.0) * size;
+        if raise != 0.0 {
             size *= 2.0 / 3.0;
         }
         let text = if rp.caps.unwrap_or(false) { text.to_uppercase() } else { text };
@@ -2025,6 +2030,7 @@ impl Reader<'_, '_> {
             color,
             highlight: rp.highlight.as_ref().map(|h| self.ctx.color(h, None)),
             spacing: rp.spacing.unwrap_or(0.0),
+            raise,
         }
     }
 }
@@ -2332,6 +2338,41 @@ fn auto_color(ctx: &Ctx, i: usize) -> Color {
     }
 }
 
+/// An axis as the file has it (none: one that isn't shown).
+fn read_axis(ctx: &Ctx, a: Option<Node>, base: &ChartText) -> Axis {
+    let scaling = a.and_then(|a| ch(a, "scaling"));
+    let number = |n: Option<Node>, name: &str| n.and_then(|n| val(n, name)).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    // A turn of -1000 degrees is Office's "work it out".
+    let turn = |n: Option<Node>| n.and_then(|n| ch(n, "bodyPr")).and_then(|b| fnum(b, "rot")).map(|r| r / 60_000.0).filter(|r| r.abs() <= 90.0);
+    let labels = a.and_then(|a| val(a, "tickLblPos"));
+    let title = a.and_then(|a| ch(a, "title")).map(|t| {
+        let rich = ch(t, "tx").and_then(|x| ch(x, "rich"));
+        let props = ch(t, "txPr").or(rich);
+        AxisTitle { text: ch(t, "tx").and_then(rich_text).unwrap_or_else(|| "Axis Title".into()), style: ctx.chart_text(props, base), turn: turn(props) }
+    });
+    Axis {
+        shown: a.is_some_and(|a| !on_val(a, "delete").unwrap_or(false)),
+        labelled: labels.as_deref() != Some("none"),
+        labels: match labels.as_deref() {
+            Some("low") => LabelsAt::Low,
+            Some("high") => LabelsAt::High,
+            _ => LabelsAt::Next,
+        },
+        grid: a.is_some_and(|a| ch(a, "majorGridlines").is_some()),
+        min: number(scaling, "min"),
+        max: number(scaling, "max"),
+        step: number(a, "majorUnit"),
+        log: number(scaling, "logBase").filter(|b| (2.0..=1000.0).contains(b)),
+        reverse: scaling.and_then(|s| val(s, "orientation")).as_deref() == Some("maxMin"),
+        crosses_max: a.and_then(|a| val(a, "crosses")).as_deref() == Some("max"),
+        skip: number(a, "tickLblSkip").filter(|s| *s >= 1.0).map(|s| s as usize),
+        turn: turn(a.and_then(|a| ch(a, "txPr"))),
+        title,
+        format: a.and_then(|a| ch(a, "numFmt")).filter(|f| !matches!(attr(*f, "sourceLinked"), Some("1" | "true"))).and_then(|f| attr(f, "formatCode")).map(str::to_string),
+        text: ctx.chart_text(a.and_then(|a| ch(a, "txPr")), base),
+    }
+}
+
 fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
     let x = parse(xml)?;
     let space = x.root_element();
@@ -2342,6 +2383,31 @@ fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
     let base = ctx.chart_text(ch(space, "txPr"), &ChartText { font: ctx.theme.minor.clone(), size: 12.0, color: ctx.scheme("tx1", &[("lumMod", 0.65), ("lumOff", 0.35)]), bold: false });
     let grid_color = ctx.scheme("tx1", &[("lumMod", 0.15), ("lumOff", 0.85)]);
     let thin = |c: Color| Line { color: c, width: 1.0, dash: Dash::Solid, head: Arrow::None, tail: Arrow::None };
+
+    let axis = |a: Option<Node>| read_axis(ctx, a, &base);
+    // The pairs of axes, each named by its value axis, in the order the groups use them.
+    let is_axis = |n: &Node| matches!(n.tag_name().name(), "catAx" | "dateAx" | "valAx");
+    let mut axes: Vec<(Option<String>, Axes)> = Vec::new();
+    let mut axes_of = |g: Node, kind: ChartKind| -> usize {
+        let ids: Vec<&str> = kids(g).filter(|k| k.tag_name().name() == "axId").filter_map(|k| attr(k, "val")).collect();
+        let mut own: Vec<Node> = kids(plot).filter(is_axis).filter(|a| val(*a, "axId").is_some_and(|i| ids.contains(&i.as_str()))).collect();
+        if own.is_empty() {
+            own = kids(plot).filter(is_axis).collect();
+        }
+        let values: Vec<Node> = own.iter().copied().filter(|a| a.tag_name().name() == "valAx").collect();
+        let (cat, value) = if kind == ChartKind::Scatter {
+            // Both are value axes: the one at the side is y's.
+            let y = values.iter().position(|a| matches!(val(*a, "axPos").as_deref(), Some("l" | "r"))).unwrap_or(1.min(values.len().saturating_sub(1)));
+            (values.get(if y == 0 { 1 } else { 0 }).copied(), values.get(y).copied())
+        } else {
+            (own.iter().copied().find(|a| a.tag_name().name() != "valAx"), values.first().copied())
+        };
+        let id = value.and_then(|v| val(v, "axId"));
+        axes.iter().position(|a| a.0 == id).unwrap_or_else(|| {
+            axes.push((id, Axes { cat: axis(cat), val: axis(value) }));
+            axes.len() - 1
+        })
+    };
 
     let mut groups = Vec::new();
     let mut categories: Vec<String> = Vec::new();
@@ -2364,6 +2430,10 @@ fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
         };
         let labels_of = |n: Option<Node>, into: &mut Labels| {
             let Some(d) = n else { return };
+            if on_val(d, "delete") == Some(true) {
+                *into = Labels::default();
+                return;
+            }
             if let Some(v) = on_val(d, "showVal") {
                 into.value = v;
             }
@@ -2448,11 +2518,19 @@ fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
                     }
                 })
                 .collect();
+            let own = ch(ser, "dLbls");
             let mut l = labels;
-            labels_of(ch(ser, "dLbls"), &mut l);
-            labels.value |= l.value;
-            labels.percent |= l.percent;
-            labels.category |= l.category;
+            labels_of(own, &mut l);
+            let own_labels = own
+                .into_iter()
+                .flat_map(kids)
+                .filter(|k| k.tag_name().name() == "dLbl")
+                .filter_map(|d| {
+                    let mut one = l;
+                    labels_of(Some(d), &mut one);
+                    Some((ch(d, "idx").and_then(|c| fnum(c, "val"))? as usize, one))
+                })
+                .collect();
             let mut points: Vec<(usize, Color)> = points;
             if vary {
                 for idx in 0..values.len() {
@@ -2461,59 +2539,19 @@ fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
                     }
                 }
             }
-            series.push(Series { name, values, xs, color, line, points, markers, format: cache_format(vals_node).unwrap_or_else(|| "General".into()) });
+            series.push(Series { name, values, xs, color, line, points, markers, format: cache_format(vals_node).unwrap_or_else(|| "General".into()), labels: l, own_labels });
         }
         if series.is_empty() {
             continue;
         }
         let (gap, overlap) = (ch(g, "gapWidth").and_then(|c| fnum(c, "val")).unwrap_or(150.0) / 100.0, ch(g, "overlap").and_then(|c| fnum(c, "val")).unwrap_or(if stack == Stack::None { 0.0 } else { 100.0 }) / 100.0);
-        groups.push(ChartGroup { kind, stack, series, gap, overlap: overlap.clamp(-1.0, 1.0), labels, vary });
+        groups.push(ChartGroup { kind, stack, series, gap, overlap: overlap.clamp(-1.0, 1.0), axes: axes_of(g, kind), vary });
     }
     if groups.is_empty() {
         return None;
     }
 
-    let axis = |name: &str, base_text: &ChartText| -> Axis {
-        let a = kids(plot).find(|k| k.tag_name().name() == name);
-        let deleted = a.and_then(|a| on_val(a, "delete")).unwrap_or(a.is_none());
-        let scaling = a.and_then(|a| ch(a, "scaling"));
-        Axis {
-            shown: !deleted,
-            grid: a.is_some_and(|a| ch(a, "majorGridlines").is_some()),
-            min: scaling.and_then(|s| ch(s, "min")).and_then(|m| fnum(m, "val")).map(f64::from),
-            max: scaling.and_then(|s| ch(s, "max")).and_then(|m| fnum(m, "val")).map(f64::from),
-            format: a.and_then(|a| ch(a, "numFmt")).filter(|f| !matches!(attr(*f, "sourceLinked"), Some("1" | "true"))).and_then(|f| attr(f, "formatCode")).map(str::to_string),
-            text: ctx.chart_text(a.and_then(|a| ch(a, "txPr")), base_text),
-        }
-    };
-    let scatter = groups.iter().all(|g| g.kind == ChartKind::Scatter);
-    let (cat_axis, val_axis, x_axis) = if scatter {
-        // Both scatter axes are value axes: the first is x.
-        let vals: Vec<Node> = kids(plot).filter(|k| k.tag_name().name() == "valAx").collect();
-        let one = |n: Option<&Node>| -> Axis {
-            let deleted = n.and_then(|a| on_val(*a, "delete")).unwrap_or(n.is_none());
-            let scaling = n.and_then(|a| ch(*a, "scaling"));
-            Axis {
-                shown: !deleted,
-                grid: n.is_some_and(|a| ch(*a, "majorGridlines").is_some()),
-                min: scaling.and_then(|s| ch(s, "min")).and_then(|m| fnum(m, "val")).map(f64::from),
-                max: scaling.and_then(|s| ch(s, "max")).and_then(|m| fnum(m, "val")).map(f64::from),
-                format: n.and_then(|a| ch(*a, "numFmt")).filter(|f| !matches!(attr(*f, "sourceLinked"), Some("1" | "true"))).and_then(|f| attr(f, "formatCode")).map(str::to_string),
-                text: ctx.chart_text(n.and_then(|a| ch(*a, "txPr")), &base),
-            }
-        };
-        // The vertical one is placed left or right.
-        let vertical = vals.iter().position(|a| matches!(val(*a, "axPos").as_deref(), Some("l" | "r"))).unwrap_or(1.min(vals.len().saturating_sub(1)));
-        let horizontal = if vertical == 0 { 1 } else { 0 };
-        (axis("catAx", &base), one(vals.get(vertical)), one(vals.get(horizontal)))
-    } else {
-        let mut v = axis("valAx", &base);
-        if !kids(plot).any(|k| k.tag_name().name() == "valAx") {
-            v.shown = false;
-        }
-        (axis("catAx", &base), v, axis("dateAx", &base))
-    };
-    let cat_axis = if kids(plot).any(|k| k.tag_name().name() == "catAx") || scatter { cat_axis } else { x_axis.clone() };
+    let axes = axes.into_iter().map(|a| a.1).collect();
 
     // The title: its own text, else (one series) the series' name.
     let deleted = on_val(chart, "autoTitleDeleted").unwrap_or(false);
@@ -2563,7 +2601,7 @@ fn read_chart(xml: &str, ctx: &Ctx) -> Option<Chart> {
         .unwrap_or(thin(grid_color));
     let labels_text = ctx.chart_text(kids(plot).find_map(|g| path(g, &["dLbls", "txPr"])), &ChartText { size: base.size * 0.9, ..base.clone() });
     let between = kids(plot).find(|k| k.tag_name().name() == "valAx").and_then(|v| val(v, "crossBetween")).is_none_or(|v| v != "midCat");
-    Some(Chart { title, groups, categories, legend, cat_axis, val_axis, x_axis, labels_text, fill, border, grid_line, axis_line, between })
+    Some(Chart { title, groups, categories, legend, axes, labels_text, fill, border, grid_line, axis_line, between })
 }
 
 // --- The presentation -------------------------------------------------------------------------------
@@ -2689,15 +2727,15 @@ pub fn read(bytes: Vec<u8>) -> Result<Deck, String> {
         if shows(Some(sroot)) {
             if shows(lroot) {
                 if let Some(t) = mtree {
-                    reader.tree(t, &Part { rels: &mrels, layout_ph: &[], master_ph: &[], draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
+                    reader.tree(t, &Part { rels: &mrels, layout_rels: &lrels, master_rels: &mrels, layout_ph: &[], master_ph: &[], draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
                 }
             }
             if let Some(t) = ltree {
-                reader.tree(t, &Part { rels: &lrels, layout_ph: &[], master_ph: &master_ph, draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
+                reader.tree(t, &Part { rels: &lrels, layout_rels: &lrels, master_rels: &mrels, layout_ph: &[], master_ph: &master_ph, draw_ph: false, charts: &no_charts }, &mut groups, &Fill::None, 0);
             }
         }
         if let Some(t) = stree {
-            reader.tree(t, &Part { rels: &srels, layout_ph: &layout_ph, master_ph: &master_ph, draw_ph: true, charts: &charts }, &mut groups, &Fill::None, 0);
+            reader.tree(t, &Part { rels: &srels, layout_rels: &lrels, master_rels: &mrels, layout_ph: &layout_ph, master_ph: &master_ph, draw_ph: true, charts: &charts }, &mut groups, &Fill::None, 0);
         }
         // SmartArt keeps a drawing of itself: its shapes go where the diagram's frame is.
         for (kind, target) in srels.values() {
@@ -2718,7 +2756,7 @@ pub fn read(bytes: Vec<u8>) -> Result<Deck, String> {
                 // The drawing's coordinates are the frame's, from its top left.
                 g.push(Group { ch: (0.0, 0.0, xf.w, xf.h), to: xf });
             }
-            reader.tree(dtree, &Part { rels: &drels, layout_ph: &[], master_ph: &[], draw_ph: true, charts: &no_charts }, &mut g, &Fill::None, 0);
+            reader.tree(dtree, &Part { rels: &drels, layout_rels: &lrels, master_rels: &mrels, layout_ph: &[], master_ph: &[], draw_ph: true, charts: &no_charts }, &mut g, &Fill::None, 0);
         }
         let shapes = std::mem::take(&mut reader.out);
         for s in &shapes {
@@ -2923,7 +2961,7 @@ pub(crate) mod tests {
         assert_eq!(g.series[0].color.rgb, 0x4472C4);
         assert_eq!(g.series[1].name, "Costs");
         assert_eq!(g.series[1].color.rgb, 0xFF0000);
-        assert!(c.val_axis.shown && c.val_axis.grid && c.cat_axis.shown);
+        assert!(c.axes.len() == 1 && c.axes[0].val.shown && c.axes[0].val.grid && c.axes[0].cat.shown);
         assert_eq!(c.legend.as_ref().unwrap().0, LegendAt::Bottom);
         assert!(c.title.is_none());
     }
@@ -2940,10 +2978,45 @@ pub(crate) mod tests {
         assert_eq!(auto_number("arabicParenBoth", 3), "(3)");
     }
 
+    fn chart(xml: &str) -> Chart {
+        let xml = format!(r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea>{xml}</c:plotArea></c:chart></c:chartSpace>"#);
+        let theme = read_theme(&theme(), &HashMap::new());
+        read_chart(&xml, &Ctx { theme: &theme, map: HashMap::new(), slide_no: 1 }).unwrap()
+    }
+
+    #[test]
+    fn chart_series_have_their_own_axes_and_labels() {
+        let ser = |i: usize, extra: &str| format!(r#"<c:ser><c:idx val="{i}"/>{extra}<c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>"#);
+        let c = chart(&format!(
+            r#"<c:barChart>{}{}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart>
+            <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:title><c:tx><c:rich><a:p><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title><c:tickLblSkip val="3"/></c:catAx>
+            <c:valAx><c:axId val="2"/><c:scaling><c:logBase val="10"/></c:scaling><c:majorUnit val="25"/></c:valAx>
+            <c:catAx><c:axId val="3"/><c:delete val="1"/></c:catAx><c:valAx><c:axId val="4"/><c:crosses val="max"/></c:valAx>"#,
+            ser(0, r#"<c:dLbls><c:dLbl><c:idx val="4"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>"#),
+            ser(1, ""),
+            ser(2, ""),
+        ));
+        assert_eq!(c.groups.iter().map(|g| g.axes).collect::<Vec<_>>(), [0, 1]);
+        let (a, b) = (&c.axes[0], &c.axes[1]);
+        assert!(a.cat.reverse && a.cat.skip == Some(3) && a.cat.title.as_ref().unwrap().text == "Quarter");
+        assert!(a.val.log == Some(10.0) && a.val.step == Some(25.0) && !a.val.crosses_max);
+        assert!(!b.cat.shown && b.val.shown && b.val.crosses_max);
+        let s = &c.groups[0].series;
+        assert!(s[0].labels_at(0).value && !s[0].labels_at(4).value && !s[1].labels_at(0).value);
+    }
+
+    #[test]
+    fn custom_paths_follow_their_guides() {
+        let x = Xml::parse(r#"<custGeom><avLst><gd name="adj" fmla="val 25000"/></avLst><gdLst><gd name="mid" fmla="*/ w adj 100000"/></gdLst><rect l="mid" t="t" r="r" b="vc"/><pathLst><path fill="darken" stroke="0"><moveTo><pt x="mid" y="t"/></moveTo><lnTo><pt x="r" y="b"/></lnTo><lnTo><pt x="l" y="b"/></lnTo><close/></path></pathLst></custGeom>"#).unwrap();
+        let (p, text) = custom(x.root_element(), 200.0, 100.0);
+        assert_eq!(p[0].cmds[..3], [Cmd::Move(50.0, 0.0), Cmd::Line(200.0, 100.0), Cmd::Line(0.0, 100.0)]);
+        assert_eq!((text, p[0].stroke, p[0].shade), ([50.0, 0.0, 200.0, 50.0], false, -0.4));
+    }
+
     #[test]
     fn custom_paths_scale_to_the_box() {
         let x = Xml::parse(r#"<custGeom><pathLst><path w="100" h="100"><moveTo><pt x="0" y="0"/></moveTo><lnTo><pt x="100" y="0"/></lnTo><arcTo wR="50" hR="50" stAng="0" swAng="5400000"/><close/></path></pathLst></custGeom>"#).unwrap();
-        let p = custom(x.root_element(), 200.0, 100.0);
+        let (p, _) = custom(x.root_element(), 200.0, 100.0);
         assert_eq!(p[0].cmds[1], Cmd::Line(200.0, 0.0));
         let Cmd::Cubic(.., ex, ey) = p[0].cmds[2] else { panic!() };
         assert!((ex - 100.0).abs() < 0.01 && (ey - 50.0).abs() < 0.01, "{ex},{ey}");

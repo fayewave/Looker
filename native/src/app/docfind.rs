@@ -1,7 +1,8 @@
 //! Find in a PDF or Word document: Ctrl+F opens a find bar at the top right of the pages; every
 //! match is lit, the current one brighter, and Enter / Shift+Enter (or F3 / Shift+F3, or the bar's arrows) step
 //! through them, gliding each into view. Escape closes it. Pages' text comes from the same reader as selection
-//! (`crate::doctext`); a long document is searched as its pages' text comes in.
+//! (`crate::doctext`); a long document is searched as its pages' text comes in, from the page showing on, and goes
+//! to its first match only once every page up to it is read.
 //!
 //! In an explorer window whose file list has the keys, Ctrl+F stays the list's (its filter box, as Explorer's).
 //!
@@ -53,6 +54,16 @@ pub(super) struct DocFind {
 impl DocFind {
     fn open(&self) -> bool {
         self.closing.is_none()
+    }
+}
+
+/// The match to go to first: the first from page `here` on, else (none to the end) the file's first. None while a page
+/// before it still has to be read (`read`: the pages that are).
+fn first_from(matches: &[(usize, usize, usize)], here: usize, read: &[bool]) -> Option<usize> {
+    let all_read = |from: usize, to: usize| read.get(from..to.min(read.len())).is_none_or(|r| r.iter().all(|r| *r));
+    match matches.iter().position(|m| m.0 >= here) {
+        Some(i) => all_read(here, matches[i].0 + 1).then_some(i),
+        None => (!matches.is_empty() && all_read(here, read.len()) && all_read(0, matches[0].0 + 1)).then_some(0),
     }
 }
 
@@ -125,8 +136,11 @@ impl App {
         self.invalidate();
     }
 
+    /// Asks for every page's text, the page showing and those after it first.
     fn want_all_page_text(&mut self, e: &Rc<Entry>) {
-        for p in 0..e.page_count() {
+        let n = e.page_count();
+        let here = self.pdf_page.min(n);
+        for p in (here..n).chain(0..here) {
             self.want_page_text(&e.key, p);
         }
     }
@@ -205,7 +219,7 @@ impl App {
         let doc = self.text_doc();
         let mut here = (self.pdf_page, 0, 0);
         let mut matches = Vec::new();
-        let mut loaded = 0;
+        let mut read = Vec::new();
         let q = self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default();
         let sheet = doc.is_none() && self.sheet_loaded();
         if sheet {
@@ -218,8 +232,9 @@ impl App {
             Some(e) => {
                 let q = self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default();
                 for p in 0..e.page_count() {
-                    if let Some(t) = self.page_text_of(&e.key, p) {
-                        loaded += 1;
+                    let text = self.page_text_of(&e.key, p);
+                    read.push(text.is_some());
+                    if let Some(t) = text {
                         matches.extend(t.find(&q).into_iter().map(|(a, b)| (p, a, b)));
                     }
                 }
@@ -233,15 +248,14 @@ impl App {
         f.sheet = sheet;
         f.matches = matches;
         f.file = file;
-        f.loaded = loaded;
+        f.loaded = read.iter().filter(|r| **r).count();
         f.pages = pages;
         let mut jump = None;
         f.current = if f.matches.is_empty() {
             None
         } else if typed || before.is_none() {
-            let i = f.matches.iter().position(|m| if sheet { *m >= here } else { m.0 >= here.0 }).unwrap_or(0);
-            jump = Some(i);
-            Some(i)
+            jump = if sheet { Some(f.matches.iter().position(|m| *m >= here).unwrap_or(0)) } else { first_from(&f.matches, here.0, &read) };
+            jump
         } else {
             f.matches.iter().position(|m| Some(*m) == before).or(Some(0))
         };
@@ -252,6 +266,7 @@ impl App {
     }
 
     fn doc_find_step(&mut self, by: isize) {
+        let here = self.pdf_page;
         let Some(f) = self.doc_find.as_mut() else { return };
         let n = f.matches.len();
         if n == 0 {
@@ -259,7 +274,11 @@ impl App {
         }
         let i = match f.current {
             Some(c) => (c as isize + by).rem_euclid(n as isize) as usize,
-            None => 0,
+            // Still reading: the nearest of the ones found so far.
+            None => {
+                let after = f.matches.partition_point(|m| m.0 < here);
+                (after as isize + by.min(0)).rem_euclid(n as isize) as usize
+            }
         };
         f.current = Some(i);
         self.show_find_match(i);
@@ -378,7 +397,7 @@ impl App {
         };
         let label = if !has_query {
             String::new()
-        } else if n == 0 {
+        } else if n == 0 || (searching && cur.is_none()) {
             if searching { "Searching\u{2026}".into() } else { "No results".into() }
         } else {
             format!("{} of {}", cur.map_or(0, |c| c + 1), n)
@@ -456,5 +475,29 @@ impl App {
                 g.fill(m, c);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_starts_at_the_page_showing() {
+        let m = [(1, 0, 3), (4, 0, 3), (7, 0, 3)];
+        let all = [true; 10];
+        assert_eq!(first_from(&m, 3, &all), Some(1));
+        assert_eq!(first_from(&m, 4, &all), Some(1));
+        // None after the page: round to the first.
+        assert_eq!(first_from(&m, 8, &all), Some(0));
+        assert_eq!(first_from(&[], 0, &all), None);
+        // Pages still being read: page 3 may have one before page 4's, and pages 8 and 9 before page 1's.
+        let mut some = all;
+        some[3] = false;
+        assert_eq!(first_from(&m, 3, &some), None);
+        assert_eq!(first_from(&m, 4, &some), Some(1));
+        some = all;
+        some[9] = false;
+        assert_eq!(first_from(&m, 8, &some), None);
     }
 }
