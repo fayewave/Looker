@@ -136,13 +136,21 @@ impl App {
         D2D_RECT_F { left: a.left + self.page_map_room(a.right - a.left), ..a }
     }
 
+    /// A video up (or on its way) in a Looker View window.
+    fn video_fills(&self) -> bool {
+        self.view_only && self.placeholder.is_none() && self.current_path().is_some_and(|p| format::of_path(p) == format::Format::Video)
+    }
+
     pub(super) fn image_area_full(&self) -> D2D_RECT_F {
         let v = self.viewport();
         let left = v.left + self.left_inset();
+        // A video in a Looker View window has the whole room between the title bar and the status row, the
+        // toolbar's buttons floating on it: its controls are on the picture.
+        let filled = self.chrome() && self.video_fills();
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
         // between the photo and a card (it touched the toolbar's buttons). Fullscreen has neither.
-        let pad = self.preview_pad();
-        let bar = if self.chrome() { TOOLBAR_H } else { 0.0 };
+        let pad = if filled { 0.0 } else { self.preview_pad() };
+        let bar = if self.chrome() && !filled { TOOLBAR_H } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
         // The strip sits under the photo's column only: the cards run down past it.
         let status = if self.chrome() { status_h() } else { 0.0 };
@@ -528,6 +536,9 @@ impl App {
             Hit::TextButton(1) => Cmd::FindNext,
             Hit::TextButton(7) => Cmd::Replace,
             Hit::VideoMute => Cmd::Mute,
+            Hit::VideoPrevChapter => Cmd::PrevChapter,
+            Hit::VideoNextChapter => Cmd::NextChapter,
+            Hit::VideoSubs => Cmd::NextSubtitles,
             _ => return None,
         })
     }
@@ -592,6 +603,11 @@ impl App {
             Hit::VideoMute => "Mute",
             Hit::VideoVolume => "Volume (scroll to change it)",
             Hit::VideoSettings => "Settings",
+            Hit::VideoPrevChapter => "Previous chapter",
+            Hit::VideoNextChapter => "Next chapter",
+            Hit::VideoLoop => "Loop",
+            Hit::VideoSpeed => "Speed",
+            Hit::VideoSubs => "Subtitles",
             Hit::VideoTime => "Timecode or frames",
             Hit::VideoFullscreen => "Fullscreen",
             Hit::MotionBadge => "Live Photo: play it as a video, or back to the photo",
@@ -1916,6 +1932,11 @@ impl App {
             g.pop_fade();
         }
         if self.placeholder.is_none() {
+            if ui_k > 0.0 {
+                g.push_fade(ui_k, 1.0, 0.0, 0.0);
+                self.draw_video_shade(g);
+                g.pop_fade();
+            }
             self.draw_subtitles(g, bg);
         }
     }
@@ -1938,7 +1959,9 @@ impl App {
             g.fill(D2D_RECT_F { top: self.content_bottom(), left: self.left_inset(), right: w - self.right_inset(), ..bg }, rgb(t.bar));
         }
         // (Not beside or above the list, where the background fades into the command row: the buttons have fills of their own.)
-        if self.chrome() && !self.under_commands() {
+        // Nor over a video that ends at the title bar: only the buttons are on it.
+        let clear = self.video_fills() && self.view.rect_now().y >= -0.5;
+        if self.chrome() && !self.under_commands() && !clear {
             let buttons_bottom = self.preview_top() + TOOLBAR_H;
             g.fill_vgradient(D2D_RECT_F { bottom: buttons_bottom, ..bg }, &edge_out);
         }

@@ -1,7 +1,6 @@
-//! Motion photos (`crate::motionphoto`): a photo with a short video. In photo mode a Motion pill sits at the left end of where a video's
-//! bar would be, bottom left, in the bar's own look; pressing it grows it smoothly to the right into the full video
-//! bar (video mode: the clip plays with every control a video has, its Motion toggle at the bar's left end), and
-//! that toggle shrinks it back into the pill and the still. Holding the left button still on the photo in photo
+//! Motion photos (`crate::motionphoto`): a photo with a short video. In photo mode a Motion pill sits bottom left, where a video's
+//! controls start; pressing it plays the clip with every control a video has (video mode, its Motion toggle at the
+//! row's left end), and that toggle brings the pill and the still back. Holding the left button still on the photo in photo
 //! mode plays the clip while it's held, as a phone does. The clip plays in the video view (`VideoView` with
 //! `motion` set: no resume point; while held, no bar or keys either), drawn in the photo's own box.
 
@@ -14,13 +13,11 @@ use super::*;
 /// Held this long without moving, a press on a motion photo plays it (shorter, and every click would flicker).
 const HOLD: Duration = Duration::from_millis(280);
 
-/// How long the pill takes to grow into the bar, or back: eased in and out, so the change of shape reads as one
-/// smooth movement (the app's 190 ms ease-out looked like a jump; 450 ms was then too slow).
+/// How long the pill takes to give way to the controls, or to come back.
 const MORPH: Duration = Duration::from_millis(300);
 
-/// The wash over the box while it changes shape: on at once with the click, fading out over the movement's last
-/// half, so the eye follows the box.
-const WASH: f32 = 0.22;
+/// The pill off the edges: the cards' margin.
+const PILL_MARGIN: f32 = 12.0;
 
 /// Ease in and out (cubic): slow off the mark, quick through the middle, slow into place.
 fn ease_in_out(t: f32) -> f32 {
@@ -40,10 +37,6 @@ pub(super) struct MotionPhoto {
 pub(super) fn draw_mark(g: &Gfx, cx: f32, cy: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
     ui::stroke(g, rect(cx - 6.5, cy - 6.5, 13.0, 13.0), 6.5, c);
     g.fill_round(rect(cx - 2.5, cy - 2.5, 5.0, 5.0), 2.5, c);
-}
-
-fn lerp(a: f32, b: f32, k: f32) -> f32 {
-    a + (b - a) * k
 }
 
 impl App {
@@ -135,12 +128,7 @@ impl App {
         self.motion.as_ref().is_some_and(|m| !m.looked)
     }
 
-    /// How far through its change of shape the box is, in time (0 to 1; 1 when it isn't changing).
-    fn motion_t(&self) -> f32 {
-        self.motion_morph.2.map_or(1.0, |at| (at.elapsed().as_secs_f32() / MORPH.as_secs_f32()).clamp(0.0, 1.0))
-    }
-
-    /// How far the pill has grown into the bar: 0 the pill, 1 the bar.
+    /// How far the pill has given way to the controls: 0 the pill, 1 the controls.
     pub(super) fn motion_k(&self) -> f32 {
         let (from, to, at) = self.motion_morph;
         let Some(at) = at else { return to };
@@ -225,55 +213,42 @@ impl App {
         }
     }
 
-    /// The pill, in the bar's place and look, and its growing into the bar (and back): the box eases from the
-    /// pill's width to the bar's (the motion curve), the pill's mark and word fading out over the first half and the
-    /// bar's controls fading in over the second, inside the box. All the way open, the video bar draws itself.
+    /// The pill, bottom left where a video's controls start: it fades out as they come in, and back in as they go.
     pub(super) fn draw_motion_bar(&mut self, g: &Gfx) {
         if !self.motion_ready() && !(self.motion_playing() && !self.motion_held) {
             return;
         }
         let k = self.motion_k();
-        if k >= 1.0 && self.motion_open && self.video_shown() && self.player_ref().is_some() {
+        let face = (1.0 - k / 0.5).clamp(0.0, 1.0);
+        if face <= 0.0 {
             return;
         }
-        let Some((full, radius)) = self.video_bar_rect(g) else { return };
+        let mut a = self.image_area();
+        a.bottom += self.preview_pad();
+        let (w, h) = (a.right - a.left, if a.right - a.left < 360.0 { 30.0 } else { 44.0 });
         let label = wide("Live Photo");
         let tw = g.measure(&label, &g.fonts.caption).ceil();
-        let pill_w = (14.0 + 13.0 + 8.0 + tw + 14.0).min(full.right - full.left);
-        // Bottom left, where the bar starts (and its Motion toggle sits): it opens to the right.
-        let c = rect(full.left, full.top, g.snap(full.left + lerp(pill_w, full.right - full.left, k)) - full.left, full.bottom - full.top);
+        let pill_w = 14.0 + 13.0 + 8.0 + tw + 14.0;
+        let left = g.snap(a.left + (PILL_MARGIN - self.left_inset()).max(0.0));
+        if left + pill_w > a.right || a.bottom - a.top < h + 2.0 * PILL_MARGIN || w < 40.0 {
+            return;
+        }
+        let c = rect(left, g.snap(a.bottom - PILL_MARGIN - h), pill_w, h);
+        let radius = ui::R_SMALL + 6.0;
         let t = theme::t();
+        g.push_fade(face, 1.0, 0.0, 0.0);
         ui::shadow(g, c, radius);
         g.fill_round(c, radius, rgb(t.sidebar));
-        let over = self.hover == Some(Hit::MotionBadge) && k < 0.5;
-        if over {
+        if self.hover == Some(Hit::MotionBadge) && !self.motion_open {
             g.fill_round(c, radius, gfx::rgba(t.text, 0.06));
         }
-        // The wash: full from the click, gone as the box settles.
-        let t_lin = self.motion_t();
-        let wash = WASH * (1.0 - ((t_lin - 0.5) / 0.5).clamp(0.0, 1.0)).powi(2);
-        if wash > 0.0 && self.motion_morph.2.is_some() {
-            g.fill_round(c, radius, gfx::rgba(t.text, wash));
-        }
         ui::stroke(g, c, radius, rgb(t.divider));
-        // The pill's face: the mark and the word, centred.
-        let face = (1.0 - k / 0.4).clamp(0.0, 1.0);
-        if face > 0.0 {
-            g.push_fade(face, 1.0, 0.0, 0.0);
-            // Pinned to the left edge, as the box grows to the right (centred, it slid along as it faded).
-            let left = c.left + 14.0;
-            let cy = (c.top + c.bottom) / 2.0;
-            draw_mark(g, left + 6.5, cy, rgb(t.text));
-            g.text(&label, &g.fonts.caption, rect(left + 13.0 + 8.0, c.top, tw + 2.0, c.bottom - c.top), rgb(t.text), Align::Left);
-            g.pop_fade();
-        }
+        let (left, cy) = (c.left + 14.0, (c.top + c.bottom) / 2.0);
+        draw_mark(g, left + 6.5, cy, rgb(t.text));
+        g.text(&label, &g.fonts.caption, rect(left + 13.0 + 8.0, c.top, tw + 2.0, c.bottom - c.top), rgb(t.text), Align::Left);
+        g.pop_fade();
         if k < 0.5 && !self.motion_open {
             self.hits.add(Hit::MotionBadge, c);
-        }
-        // The bar's controls, coming in (or going) inside the box.
-        let inside = ((k - 0.6) / 0.4).clamp(0.0, 1.0);
-        if inside > 0.0 && self.video.as_ref().is_some_and(|v| v.motion) && self.player_ref().is_some() {
-            self.draw_video_bar_with(g, Some((c, inside)));
         }
     }
 }

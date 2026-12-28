@@ -535,7 +535,7 @@ enum Hit {
     InfoDiscard,
     /// "Get it from the Microsoft Store" under "Can't display this file", when a Windows extension is missing.
     GetExtension,
-    /// A video's controls bar: the pill, play/pause, the seek bar, mute, the volume slider, Settings (speed, loop).
+    /// A video's controls: all of them (the gaps between), play/pause, the seek line, mute, the volume slider, Settings.
     VideoBar,
     VideoPlay,
     /// Stop: paused, back at the start.
@@ -547,6 +547,12 @@ enum Hit {
     /// The times either side of the seek bar: a click picks Timecode or Frames.
     VideoTime,
     VideoFullscreen,
+    /// To the chapter before or after, Loop, and the menus of speeds and subtitles.
+    VideoPrevChapter,
+    VideoNextChapter,
+    VideoLoop,
+    VideoSpeed,
+    VideoSubs,
     /// A motion photo's Motion button: the pill at the bottom in photo mode, the toggle at the bar's left in
     /// video mode.
     MotionBadge,
@@ -1480,18 +1486,15 @@ impl App {
         self.current_changed();
     }
 
-    /// The space the view fits the picture into: the photo's area, less the video bar's band under a video
-    /// (a portrait video went under the bar), kept while the bar is away too so the picture doesn't move
-    /// when it comes back. Not in fullscreen, where the bar fades out over the video.
+    /// The space the view fits the picture into: the photo's area, less an audio file's controls. (A video's are on
+    /// its picture, out of its way while it plays.)
     pub(super) fn view_size(&self) -> (f64, f64) {
         let v = self.image_area();
         let (w, h) = (v.right - v.left, v.bottom - v.top);
-        let video = self.fullscreen.is_none()
-            && self.placeholder.is_none()
-            && self.current_path().is_some_and(|p| matches!(format::of_path(p), format::Format::Video | format::Format::Audio));
-        // A video's bar band replaces the bottom pad (the bar keeps its own margin off the status row).
-        let h = if video { h + self.preview_pad() } else { h };
-        let room = if video { video::bar_band(w).min(h * 0.4) } else { 0.0 };
+        let audio = self.fullscreen.is_none() && self.placeholder.is_none() && self.current_path().is_some_and(|p| format::of_path(p) == format::Format::Audio);
+        // The controls' band replaces the bottom pad (they keep their own margin off the status row).
+        let h = if audio { h + self.preview_pad() } else { h };
+        let room = if audio { video::bar_band(w).min(h * 0.4) } else { 0.0 };
         (w as f64, (h - room).max(1.0) as f64)
     }
 

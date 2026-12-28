@@ -13,7 +13,7 @@ E712	ellipsis	l	More
 E713	settings	l	Settings
 E714	film	l	Videos
 E718	bookmark	l	Add bookmark
-E71A	square	l	Stop
+E71A	square	f	Stop
 E71B	link	l	Copy path, shortcuts
 E71C	funnel	l	Filter
 E71D	layout-grid	l	Default app
@@ -156,6 +156,10 @@ F821	status:circle-check-line	l	A cloud item that's on this PC
 F822	status:circle-check	l	A cloud item always kept on this PC
 F823	status:circle-x	l	A cloud item with a sync error
 F824	status:triangle-alert	l	A cloud item with a sync warning
+F825	play	f	A video's Play
+F826	pause	f	A video's Pause
+F827	skip-back	f	Previous chapter
+F828	skip-forward	f	Next chapter
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l

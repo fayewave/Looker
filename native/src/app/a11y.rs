@@ -509,12 +509,18 @@ impl App {
                 None => Info::button(if h == Hit::TabNew { "New tab" } else { "Close tab" }),
             },
             Hit::Tool(_) | Hit::Reveal | Hit::StatusMore | Hit::InfoPath | Hit::InfoEdit(_) | Hit::InfoSave | Hit::InfoDiscard | Hit::InfoAdd | Hit::InfoHistogram => named(self, "Button"),
-            Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge => {
+            Hit::DefaultHintClose | Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::MotionBadge | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop | Hit::VideoSpeed | Hit::VideoSubs => {
                 let mut i = named(self, "Button");
                 if h == Hit::VideoPlay {
                     let playing = self.player_ref().is_some_and(|p| p.playing());
                     i.name = if playing { "Pause".into() } else { "Play".into() };
                     i.accel = accel(Cmd::PlayPause).unwrap_or_default().into();
+                }
+                if h == Hit::VideoLoop {
+                    i.toggle = Some(self.player_ref().is_some_and(|p| p.looping()));
+                }
+                if h == Hit::VideoSpeed {
+                    i.value = Some(format!("{}×", self.player_ref().map_or(1.0, |p| p.speed())));
                 }
                 if h == Hit::VideoMute {
                     i.toggle = Some(self.settings.video_muted);

@@ -1,3 +1,9 @@
+4.0.115.0 2026-12-28
+- Videos have new playback controls: a seek bar the full width of the picture, with a slim row of buttons under it. They sit on the picture, so a video fills the window. They fade out while it plays and come back when you move the pointer over it.
+- Loop, playback speed and subtitles have their own buttons beside the video settings. Videos with chapters also have Previous chapter and Next chapter buttons, and show the name of the chapter that's playing.
+- The preview over a video's seek bar is larger.
+- Music and other sound files have the same controls.
+
 4.0.114.0 2026-12-27
 - Drag a tab onto the line between two panes to open it in a new pane there. The panes in that row all become the same size.
 - Drop a tab anywhere in another pane to move it there. The drop points for splitting a pane are simpler, and grouped in the middle of it.

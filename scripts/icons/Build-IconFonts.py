@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pathops
 from fontTools.fontBuilder import FontBuilder
-from fontTools.pens.areaPen import AreaPen
+from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.recordingPen import RecordingPen
 from fontTools.pens.transformPen import TransformPen
@@ -74,10 +74,10 @@ def pull(package: Path, names):
     (OUT / "Lucide-LICENSE.txt").write_bytes((package / "LICENSE").read_bytes())
 
 
-def ring_area(ring):
-    pen = AreaPen()
+def ring_box(ring):
+    pen = BoundsPen(None)
     ring.replay(pen)
-    return abs(pen.value)
+    return pen.bounds
 
 
 def outline(markup, filled, line):
@@ -99,7 +99,7 @@ def outline(markup, filled, line):
     path.stroke(line * 100, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
     path.convertConicsToQuads(0.1)
     if filled:
-        # The outline's outer edge alone, so nothing is left open inside it.
+        # The outer edge of each of its shapes alone (Pause has two), so nothing is left open inside them.
         rec = RecordingPen()
         path.draw(rec)
         rings = []
@@ -107,7 +107,13 @@ def outline(markup, filled, line):
             if op[0] == "moveTo":
                 rings.append(RecordingPen())
             rings[-1].value.append(op)
-        return max(rings, key=ring_area).replay
+        boxes = [ring_box(r) for r in rings]
+        inside = lambda a, b: a[0] > b[0] and a[1] > b[1] and a[2] < b[2] and a[3] < b[3]
+        outer = RecordingPen()
+        for ring, box in zip(rings, boxes):
+            if not any(inside(box, b) for b in boxes):
+                outer.value.extend(ring.value)
+        return outer.replay
     # The lines stay overlapped where they cross, which fonts draw as one (non-zero winding): Skia's union of them
     # lost some insides (triangle-alert came out solid).
     return path.draw

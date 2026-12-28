@@ -518,6 +518,11 @@ impl App {
         }
     }
 
+    /// A subtitle track or file is picked for this video.
+    pub(super) fn subtitles_on(&self) -> bool {
+        self.video.as_ref().and_then(|v| v.subs.choice.as_ref()).is_some_and(|c| *c != Choice::Off)
+    }
+
     /// V: off, each of the file's tracks, each sidecar, and round again.
     pub(super) fn cycle_subtitles(&mut self) {
         let Some(v) = self.video.as_ref() else { return };

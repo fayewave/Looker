@@ -328,13 +328,19 @@ impl View {
 
     /// What to draw this frame. Ends the animation once it has run its course.
     pub fn frame(&mut self) -> Rect {
-        let p = self.current_pose();
+        let now = self.rect_now();
         if let Some(t0) = self.anim_start {
             if t0.elapsed().as_secs_f64() * 1000.0 >= self.anim_ms() {
                 self.anim_start = None;
                 self.gliding = false;
             }
         }
+        now
+    }
+
+    /// Where `frame` puts it now, without moving anything on.
+    pub fn rect_now(&self) -> Rect {
+        let p = self.current_pose();
         Rect { x: p.x, y: p.y, w: self.cw * p.scale, h: self.ch * p.scale }
     }
 

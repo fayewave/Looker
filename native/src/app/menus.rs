@@ -739,6 +739,13 @@ impl App {
                 | Action::ToggleInfo
                 | Action::TogglePageMap
         );
+        if stays && matches!(self.menu, Some((MenuKind::VideoSubs, _))) {
+            self.run_action(action);
+            let entries = self.subtitle_entries();
+            self.refresh_open_menu(entries, action);
+            self.invalidate();
+            return;
+        }
         if stays && matches!(self.menu, Some((MenuKind::Context | MenuKind::More, _))) {
             let more = matches!(self.menu, Some((MenuKind::More, _)));
             self.run_action(action);
@@ -809,6 +816,11 @@ impl App {
             Some(MenuKind::VideoTime) => {
                 if let Action::VideoFrames(on) = action {
                     self.set_video_frames(on);
+                }
+            }
+            Some(MenuKind::VideoSpeed) => {
+                if let Action::Choose(i) = action {
+                    self.set_video_speed(video::SPEEDS[i.min(video::SPEEDS.len() - 1)]);
                 }
             }
             Some(MenuKind::Opener(slot)) => self.opener_action(slot, action),
@@ -1005,6 +1017,9 @@ pub(super) enum MenuKind {
     VideoSettings,
     /// The menu off the video bar's times: Timecode or Frames.
     VideoTime,
+    /// The menus off its speed and subtitles buttons.
+    VideoSpeed,
+    VideoSubs,
     /// A right-drag's drop: Copy here, Move here, Create shortcuts here (`explorer::PendingDrop`).
     DropHere,
     /// The text editor's right-click menu.
@@ -1028,7 +1043,7 @@ fn menu_bar_of(h: Hit) -> Option<u8> {
     match h {
         Hit::ExplorerHistory | Hit::ExplorerLayout | Hit::ExplorerSort => Some(0),
         Hit::CrumbMore | Hit::CrumbChevron(_) => Some(1),
-        Hit::VideoSettings | Hit::VideoTime => Some(2),
+        Hit::VideoSettings | Hit::VideoTime | Hit::VideoSpeed | Hit::VideoSubs => Some(2),
         Hit::TextMenuBar(_) => Some(3),
         Hit::TextFoot(0 | 1) => Some(4),
         _ => None,
@@ -1049,6 +1064,8 @@ impl App {
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
                 MenuKind::VideoSettings => Some(Hit::VideoSettings),
                 MenuKind::VideoTime => Some(Hit::VideoTime),
+                MenuKind::VideoSpeed => Some(Hit::VideoSpeed),
+                MenuKind::VideoSubs => Some(Hit::VideoSubs),
                 MenuKind::TextBar(k) => Some(Hit::TextMenuBar(*k)),
                 MenuKind::TextFoot(i) => Some(Hit::TextFoot(*i)),
                 _ => None,
@@ -1076,7 +1093,7 @@ impl App {
                 self.open_crumb_menu();
             }
             Hit::CrumbChevron(i) => self.crumb_popup(i + 1, r),
-            Hit::VideoSettings | Hit::VideoTime => self.video_bar_click(h),
+            Hit::VideoSettings | Hit::VideoTime | Hit::VideoSpeed | Hit::VideoSubs => self.video_bar_click(h),
             Hit::TextMenuBar(k) => self.text_menubar_click(k),
             Hit::TextFoot(i) => self.text_foot_click(i),
             _ => {}

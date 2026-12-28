@@ -24,6 +24,7 @@ use crate::audio::AudioPlayer;
 use crate::imaging::video::{Chapter, Info, Track};
 use crate::player::{Due, Player, Preview};
 use crate::yuv::{self, Converter, Look};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
 
 /// The hardware device couldn't be made: videos play from the CPU on WARP rather than wait for it.
@@ -36,18 +37,29 @@ const BAR_IDLE: Duration = Duration::from_millis(2500);
 /// The speed menu's choices.
 pub(super) const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
-const BAR_H: f32 = 44.0;
-const BAR_BTN: f32 = 32.0;
-const VOLUME_W: f32 = 76.0;
-/// The seek bar's and the volume slider's thickness, and how much each grows while the pointer is on it or it's
-/// held (no knob on either; always the hovered thickness, no growing).
-const SLIDER_H: f32 = 8.0;
-const SLIDER_GROW: f32 = 0.0;
-/// Their corners: a little rounded.
-const SLIDER_R: f32 = 2.5;
+/// The seek line and the volume's thickness, and their corners.
+const LINE_H: f32 = 4.0;
+const LINE_R: f32 = 2.0;
+/// The playhead: how wide it is, and how far it sticks out over and under the line.
+const HEAD_W: f32 = 3.0;
+const HEAD_OUT: f32 = 4.0;
+/// The gap cut in the seek line where a chapter starts.
+const CHAPTER_GAP: f32 = 3.0;
+const VOLUME_W: f32 = 70.0;
+/// Between two buttons of the row, and the least between its left and right halves.
+const BTN_GAP: f32 = 2.0;
+const HALVES_GAP: f32 = 12.0;
+/// The shade on the picture under the controls: how tall, and its stops (from its top down).
+const SHADE_H: f32 = 160.0;
+const SHADE: [(f32, f32); 6] = [(0.0, 0.0), (0.12, 0.04), (0.3, 0.22), (0.5, 0.5), (0.7, 0.7), (1.0, 0.84)];
+/// A picture smaller than this on screen has its controls across the bottom of its room, not on it.
+const ON_PICTURE_W: f32 = 200.0;
+const ON_PICTURE_H: f32 = 120.0;
+/// The least room a chapter's name is shown in.
+const NAME_MIN: f32 = 60.0;
 /// The hover preview's box, in DIPs.
-const PREVIEW_W: f32 = 160.0;
-const PREVIEW_H: f32 = 90.0;
+const PREVIEW_W: f32 = 208.0;
+const PREVIEW_H: f32 = 117.0;
 /// Where a video counts as finished (no resume) or barely started.
 const RESUME_MARGIN_US: i64 = 10_000_000;
 const RESUME_CAP: usize = 200;
@@ -340,44 +352,136 @@ impl VideoView {
     }
 }
 
-/// A button of the bar: no box until the pointer is on it or it's on (`ui::bar_button`).
-fn quiet(g: &Gfx, r: D2D_RECT_F, kind: ui::Kind, s: &ui::State) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-    ui::bar_button(g, r, if matches!(kind, ui::Kind::Standard | ui::Kind::Toggle(false)) { ui::Kind::Subtle } else { kind }, s)
+/// The controls' sizes, for a player `w` wide (a small preview's are tighter).
+#[derive(Clone, Copy)]
+struct Metrics {
+    /// The row off the sides, and off the bottom.
+    side: f32,
+    foot: f32,
+    /// The strip that takes the seek line's clicks, and between it and the row.
+    seek_h: f32,
+    gap: f32,
+    /// The row's height, which is a button's height and width; Play's width.
+    btn: f32,
+    play_w: f32,
 }
 
-/// The bar's margin, height and button size for a photo area `area_w` wide: a small one (browse mode's preview)
-/// gets a compact bar on tighter margins. 12: the cards' margin, so the bar's bottom lines up with theirs.
-fn bar_metrics(area_w: f32) -> (f32, f32, f32) {
-    if area_w < 360.0 { (12.0, 30.0, 24.0) } else { (12.0, BAR_H, BAR_BTN) }
+fn metrics(w: f32) -> Metrics {
+    if w < 360.0 {
+        Metrics { side: 8.0, foot: 4.0, seek_h: 18.0, gap: 0.0, btn: 28.0, play_w: 30.0 }
+    } else {
+        Metrics { side: 16.0, foot: 6.0, seek_h: 20.0, gap: 2.0, btn: 34.0, play_w: 38.0 }
+    }
 }
 
-/// The band at the bottom of a photo area `area_w` wide that a video keeps clear for its bar: the bar and a margin
-/// above and below it.
+impl Metrics {
+    /// The controls' height off the bottom of what they're on.
+    fn height(&self) -> f32 {
+        self.seek_h + self.gap + self.btn + self.foot
+    }
+}
+
+/// The band at the bottom of an audio file's room `area_w` wide that its controls take. (A video's are on its
+/// picture, which keeps no room for them.)
 pub(super) fn bar_band(area_w: f32) -> f32 {
-    let (margin, h, _) = bar_metrics(area_w);
-    h + 2.0 * margin
+    metrics(area_w).height() + 8.0
 }
 
-/// The bar's parts, laid out from the image area each frame.
+/// The controls' colours: white over a picture's shade in every theme, the theme's own on the page.
+struct Inks {
+    text: D2D1_COLOR_F,
+    dim: D2D1_COLOR_F,
+    track: D2D1_COLOR_F,
+    played: D2D1_COLOR_F,
+    over: bool,
+}
+
+impl Inks {
+    fn new(over: bool) -> Inks {
+        let t = theme::t();
+        if over {
+            Inks {
+                text: gfx::rgba(0xFFFFFF, 0.96),
+                dim: rgb(0xD6D7DE),
+                track: gfx::rgba(0xFFFFFF, 0.34),
+                played: rgb(theme::reading(t.accent, 0xFFFFFF, &[0x000000])),
+                over,
+            }
+        } else {
+            Inks { text: rgb(t.text), dim: rgb(t.label), track: rgb(t.track), played: rgb(t.accent), over }
+        }
+    }
+
+    /// A button: no box until the pointer is on it or it's on. Returns its icon's colour.
+    fn button(&self, g: &Gfx, r: D2D_RECT_F, on: bool, s: &ui::State) -> D2D1_COLOR_F {
+        if !self.over {
+            return ui::button_frame(g, r, if on { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, s);
+        }
+        let t = theme::t();
+        if on {
+            g.fill_round(r, ui::CONTROL_R, gfx::rgba(t.accent, ui::ON_DARK));
+        }
+        let wash = if s.pressed { 0.24 } else { 0.16 * s.hover };
+        if wash > 0.0 {
+            g.fill_round(r, ui::CONTROL_R, gfx::rgba(0xFFFFFF, wash));
+        }
+        if on { rgb(theme::mix_u32(t.accent, 0xFFFFFF, 0.75)) } else { self.text }
+    }
+}
+
+/// The player's controls, laid out each frame: the seek line across the whole width, a slim row of buttons under
+/// it. What doesn't fit the row is None.
 struct BarLayout {
+    /// All of it: the seek line's strip down to the bottom.
     bar: D2D_RECT_F,
-    radius: f32,
-    play: Option<D2D_RECT_F>,
-    /// The two times, left and right of the seek bar.
-    /// Elapsed, the slash, and the total, side by side after the seek bar.
-    times: Option<(D2D_RECT_F, D2D_RECT_F, D2D_RECT_F)>,
-    /// The seek bar's line, and the taller strip that takes its clicks. Always there.
+    /// On a picture (or fullscreen's black): white, over the shade that darkens `stage`.
+    over: bool,
+    stage: D2D_RECT_F,
+    /// The seek line, and the taller strip that takes its clicks. Always there.
     track: D2D_RECT_F,
     seek: D2D_RECT_F,
-    mute: Option<D2D_RECT_F>,
-    volume: Option<D2D_RECT_F>,
-    settings: Option<D2D_RECT_F>,
-    /// Fullscreen, at the far right: kept as long as the speaker is.
-    full: Option<D2D_RECT_F>,
-    /// Stop, after play.
-    stop: Option<D2D_RECT_F>,
     /// A motion photo's Motion toggle, at the far left (back to photo mode).
     motion: Option<D2D_RECT_F>,
+    play: D2D_RECT_F,
+    stop: Option<D2D_RECT_F>,
+    /// Previous and next chapter, for a video that has them.
+    chapters: Option<(D2D_RECT_F, D2D_RECT_F)>,
+    mute: Option<D2D_RECT_F>,
+    volume: Option<D2D_RECT_F>,
+    time: Option<D2D_RECT_F>,
+    /// The name of the chapter playing.
+    name: Option<D2D_RECT_F>,
+    looping: Option<D2D_RECT_F>,
+    speed: Option<D2D_RECT_F>,
+    subs: Option<D2D_RECT_F>,
+    settings: Option<D2D_RECT_F>,
+    full: Option<D2D_RECT_F>,
+}
+
+/// What the row can hold besides Play, the first to stay first: as a player narrows they go from the end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    Full,
+    Mute,
+    Time,
+    Settings,
+    Stop,
+    Subs,
+    Volume,
+    Loop,
+    Speed,
+    Chapters,
+}
+
+/// The parts of `all` (each with its width) that fit in `room`: from the first, up to the first that doesn't.
+fn parts_that_fit(all: &[(Part, f32)], mut room: f32) -> Vec<Part> {
+    all.iter()
+        .take_while(|(_, w)| {
+            room -= w;
+            room >= 0.0
+        })
+        .map(|(p, _)| *p)
+        .collect()
 }
 
 /// The bar's timecode: minutes, seconds and the picture within the second, "01:05:12", or "1:02:03:12" for a video
@@ -418,14 +522,23 @@ fn timecode_template(fps: f64, hours: bool) -> String {
     format!("{}:{}", if hours { "0:00:00" } else { "00:00" }, "0".repeat(frame_digits(fps)))
 }
 
-/// Fills a slider's rounded track from its left end to `x`: the track's corners, a square end at `x`.
-fn fill_track_to(g: &Gfx, line: D2D_RECT_F, x: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
-    if x <= line.left {
-        return;
+/// Fills a slider's rounded line from its left end to `x`, square there, left out where `cuts` (each a left and
+/// right edge, in order) go through it.
+fn fill_line_to(g: &Gfx, line: D2D_RECT_F, cuts: &[(f32, f32)], x: f32, c: D2D1_COLOR_F) {
+    let end = x.min(line.right);
+    let mut from = line.left;
+    for &(l, r) in cuts.iter().chain(std::iter::once(&(line.right, line.right))) {
+        let to = l.min(end);
+        if to > from {
+            g.push_clip(D2D_RECT_F { left: from, right: to, ..line });
+            g.fill_round(line, LINE_R, c);
+            g.pop_clip();
+        }
+        from = from.max(r);
+        if from >= end {
+            break;
+        }
     }
-    g.push_clip(D2D_RECT_F { right: x.min(line.right), ..line });
-    g.fill_round(line, SLIDER_R, c);
-    g.pop_clip();
 }
 
 /// A video's length in the bottom-right corner of its thumbnail `r`: white on a dark pill, as file managers do.
@@ -458,6 +571,11 @@ pub(super) fn draw_play_badge(g: &Gfx, r: D2D_RECT_F) {
 fn speed_text(s: f64) -> String {
     let t = format!("{s}");
     format!("{t}\u{00D7}")
+}
+
+/// A speed as the menus name it.
+fn speed_name(s: f64) -> String {
+    if s == 1.0 { "Normal".to_string() } else { speed_text(s) }
 }
 
 /// Said as J takes it backwards: "Backwards", "Backwards 2×".
@@ -1233,10 +1351,10 @@ impl App {
         if self.audio_shown() {
             return true;
         }
-        let using = matches!(self.pressed, Some(h) if is_bar_hit(h)) || matches!(self.menu, Some((menus::MenuKind::VideoSettings | menus::MenuKind::VideoTime, _)));
+        let using = matches!(self.pressed, Some(h) if is_bar_hit(h))
+            || matches!(self.menu, Some((menus::MenuKind::VideoSettings | menus::MenuKind::VideoTime | menus::MenuKind::VideoSpeed | menus::MenuKind::VideoSubs, _)));
         let over = matches!(self.hover, Some(h) if is_bar_hit(h));
-        // Out of fullscreen it stays: only fullscreen is the video alone.
-        self.fullscreen.is_none() || !p.playing() || using || over || (self.tracking && self.video_moved.elapsed() < BAR_IDLE)
+        !p.playing() || using || over || (self.tracking && self.video_moved.elapsed() < BAR_IDLE)
     }
 
     /// While a video plays fullscreen with its bar away, the pointer hides too.
@@ -1246,7 +1364,10 @@ impl App {
 
     /// The pointer moved to (x, y): the bar comes back, and a drag on the seek bar or volume follows it.
     pub(super) fn video_pointer(&mut self, x: f32, y: f32) {
-        if (x, y) != self.mouse {
+        // Not a move over the file list or the info card beside it.
+        let a = self.image_area_full();
+        let here = self.fullscreen.is_some() || (x >= a.left && x < a.right && y >= self.viewport().top && y < self.viewport().bottom);
+        if (x, y) != self.mouse && (here || self.pressed.is_some_and(is_bar_hit)) {
             // Over the bar (or using it) every move redraws: the hover fill, the time and the preview follow the
             // pointer at the display's rate. They used to wait for something else to draw a frame while paused.
             let on_bar = self.hit(x, y).is_some_and(is_bar_hit) || self.pressed.is_some_and(is_bar_hit);
@@ -1267,92 +1388,108 @@ impl App {
         self.bar_layout(g).map(|l| l.bar)
     }
 
-    /// Where the video bar goes, and its corner radius (a motion photo's pill grows into it).
-    pub(super) fn video_bar_rect(&self, g: &Gfx) -> Option<(D2D_RECT_F, f32)> {
-        self.bar_layout(g).map(|l| (l.bar, l.radius))
+    /// What the controls are laid out on: the picture where it shows, right across the screen in fullscreen; whether
+    /// that's a picture (or black) to write on in white.
+    fn bar_stage(&self) -> (D2D_RECT_F, bool) {
+        let mut a = self.image_area();
+        if self.audio_shown() {
+            // On the page, lined up with the waveform and the cards: their margin off the window's edges.
+            a.bottom += self.preview_pad();
+            a.left += (12.0 - self.left_inset()).max(0.0);
+            a.right -= (12.0 - self.right_inset()).max(0.0);
+            return (a, false);
+        }
+        if self.fullscreen.is_some() {
+            return (a, true);
+        }
+        let r = self.view.rect_now();
+        let pic = D2D_RECT_F {
+            left: (a.left + r.x as f32).max(a.left),
+            top: (a.top + r.y as f32).max(a.top),
+            right: (a.left + (r.x + r.w) as f32).min(a.right),
+            bottom: (a.top + (r.y + r.h) as f32).min(a.bottom),
+        };
+        if pic.right - pic.left >= ON_PICTURE_W && pic.bottom - pic.top >= ON_PICTURE_H {
+            return (pic, true);
+        }
+        let over = pic.bottom > a.bottom - metrics(a.right - a.left).height();
+        (a, over)
     }
 
-    /// A video's bar, and an audio file's too (the same bar at the bottom; it was across the top,
-    /// after VEIL Transient's, with previous, next and Loop buttons and a big clock).
+    /// The controls, for a video and an audio file alike: the seek line, then the row. Left: Play, Stop, the chapter
+    /// buttons, the sound, the time and the chapter's name; right: Loop, the speed, subtitles, Settings, Fullscreen.
     fn bar_layout(&self, g: &Gfx) -> Option<BarLayout> {
-        // Its own margin off the status row, not the photo's pad as well (its band spaces the video off it).
-        let mut a = self.image_area();
-        a.bottom += self.preview_pad();
-        let aw = a.right - a.left;
-        let (margin, h, btn) = bar_metrics(aw);
-        let pad = (h - btn) / 2.0;
-        // As wide as the photo's room: beside a card, out to its edge (already the cards' margin off the card,
-        // as the video is); against the window's edge, its margin off that.
-        let (ml, mr) = ((margin - self.left_inset()).max(0.0), (margin - self.right_inset()).max(0.0));
-        let w = aw - ml - mr;
-        if w < 40.0 || a.bottom - a.top < h + 2.0 * margin {
+        let (stage, over) = self.bar_stage();
+        let m = metrics(stage.right - stage.left);
+        let audio = self.audio_shown();
+        let side = if audio { 0.0 } else { m.side };
+        let (left, right) = (g.snap(stage.left + side), g.snap(stage.right - side));
+        if right - left < 40.0 || stage.bottom - stage.top < m.height() {
             return None;
         }
-        let x = g.snap(a.left + ml);
-        let bar = rect(x, g.snap(a.bottom - margin - h), g.snap(a.left + aw - mr) - x, h);
-        let y = bar.top + pad;
-        let long = self.player_ref().is_some_and(|p| p.duration() >= 3_600_000_000);
-        let _ = long;
-        let tw = g.measure_tabular(&wide(&self.time_template()), &g.fonts.caption).ceil() + 2.0;
-        let sw = g.measure(&wide("/"), &g.fonts.caption).ceil() + 4.0;
-        // As it narrows the volume slider goes first, then Settings (each while the seek bar would stay 160 wide),
-        // then the times, the speaker with fullscreen, and play (while it would stay 48): the seek bar stays.
-        let with_motion = self.motion_ready() || self.video.as_ref().is_some_and(|v| v.motion);
-        let motion_w = if with_motion { btn + 4.0 } else { 0.0 };
-        let essentials = |play: bool, times: bool, mute: bool| {
-            2.0 * pad + 12.0 + motion_w + if play { 2.0 * btn + 10.0 } else { 0.0 } + if times { 2.0 * tw + sw + 12.0 } else { 0.0 } + if mute { 2.0 * btn + 12.0 } else { 0.0 }
+        let bar = D2D_RECT_F { left: stage.left, right: stage.right, top: g.snap(stage.bottom - m.height()), bottom: stage.bottom };
+        // The seek line starts under the middle of Play's box's corner, a little in from the row.
+        let inset = if audio { 0.0 } else { 4.0 };
+        let track = rect(left + inset, g.snap(bar.top + (m.seek_h - LINE_H) / 2.0), (right - left - 2.0 * inset).max(1.0), LINE_H);
+        let seek = rect(track.left - 6.0, bar.top, track.right - track.left + 12.0, m.seek_h);
+        let y = g.snap(bar.top + m.seek_h + m.gap);
+
+        let motion_on = self.motion_ready() || self.video.as_ref().is_some_and(|v| v.motion);
+        let b = m.btn + BTN_GAP;
+        let tw = g.measure_tabular(&wide(&self.time_template()), &g.fonts.caption).ceil();
+        let time_w = 2.0 * tw + self.slash_w(g) + 14.0;
+        let speed_w = m.btn + 10.0;
+        let vol_w = VOLUME_W + 12.0;
+        let mut all = vec![(Part::Full, b), (Part::Mute, b), (Part::Time, time_w + BTN_GAP), (Part::Settings, b), (Part::Stop, b)];
+        if !audio {
+            all.push((Part::Subs, b));
+        }
+        all.push((Part::Volume, vol_w));
+        all.push((Part::Loop, b));
+        if !audio {
+            all.push((Part::Speed, speed_w + BTN_GAP));
+        }
+        if self.player_ref().is_some_and(|p| !p.chapters().is_empty()) {
+            all.push((Part::Chapters, 2.0 * b));
+        }
+        let room = right - left - m.play_w - HALVES_GAP - if motion_on { b } else { 0.0 };
+        let fits = parts_that_fit(&all, room);
+        let has = |p: Part| fits.contains(&p);
+
+        let mut x = left;
+        let mut take = |w: f32, gap: f32| {
+            let r = rect(x, y, w, m.btn);
+            x += w + gap;
+            r
         };
-        let (with_play, with_times, with_mute) =
-            [(true, true, true), (true, false, true), (true, false, false), (false, false, false)].into_iter().find(|&(p, t, m)| essentials(p, t, m) + 48.0 <= w).unwrap_or((false, false, false));
-        let base = essentials(with_play, with_times, with_mute) + 160.0;
-        let all = with_play && with_times && with_mute;
-        let with_settings = all && base + btn + 4.0 <= w;
-        let with_volume = with_settings && base + btn + 4.0 + VOLUME_W <= w;
-        let motion = with_motion.then(|| rect(bar.left + pad, y, btn, btn));
-        let first = bar.left + pad + motion_w;
-        let play = with_play.then(|| rect(first, y, btn, btn));
-        let stop = play.map(|p| rect(p.right + 4.0, y, btn, btn));
-        let mut right = bar.right - pad;
-        let full = with_mute.then(|| {
-            right -= btn;
-            let r = rect(right, y, btn, btn);
-            right -= 4.0;
+        let motion = motion_on.then(|| take(m.btn, BTN_GAP));
+        let play = take(m.play_w, BTN_GAP);
+        let stop = has(Part::Stop).then(|| take(m.btn, BTN_GAP));
+        let chapters = has(Part::Chapters).then(|| (take(m.btn, BTN_GAP), take(m.btn, BTN_GAP)));
+        let mute = has(Part::Mute).then(|| take(m.btn, 0.0));
+        let volume = has(Part::Volume).then(|| take(vol_w, BTN_GAP));
+        let time = has(Part::Time).then(|| take(time_w, 0.0));
+        let left_end = x;
+        let mut x = right;
+        let mut take = |w: f32| {
+            x -= w;
+            let r = rect(x, y, w, m.btn);
+            x -= BTN_GAP;
             r
-        });
-        // Speed and loop live in its menu.
-        let settings = with_settings.then(|| {
-            right -= btn;
-            let r = rect(right, y, btn, btn);
-            right -= 4.0;
-            r
-        });
-        let volume = with_volume.then(|| {
-            right -= VOLUME_W;
-            rect(right, y, VOLUME_W, btn)
-        });
-        let mute = with_mute.then(|| {
-            right -= btn;
-            let r = rect(right, y, btn, btn);
-            right -= 8.0;
-            r
-        });
-        let left = stop.map_or(first, |p| p.right + 6.0);
-        // Both times after the seek bar, "00:01:00/00:02:00": the elapsed time against the
-        // slash, the total after it, so the slash stays put.
-        let times = with_times.then(|| {
-            right -= tw;
-            let total = rect(right, y, tw, btn);
-            right -= sw;
-            let slash = rect(right, y, sw, btn);
-            right -= tw;
-            let elapsed = rect(right, y, tw, btn);
-            (elapsed, slash, total)
-        });
-        let (tl, tr) = (left + 6.0, right - 6.0 - if times.is_some() { 6.0 } else { 0.0 });
-        let cy = y + btn / 2.0;
-        let track = rect(tl, cy - SLIDER_H / 2.0, (tr - tl).max(1.0), SLIDER_H);
-        let seek = rect(tl - 6.0, bar.top, (tr - tl).max(1.0) + 12.0, h);
-        Some(BarLayout { bar, radius: ui::R_SMALL + pad, play, times, track, seek, mute, volume, settings, full, stop, motion })
+        };
+        let full = has(Part::Full).then(|| take(m.btn));
+        let settings = has(Part::Settings).then(|| take(m.btn));
+        let subs = has(Part::Subs).then(|| take(m.btn));
+        let speed = has(Part::Speed).then(|| take(speed_w));
+        let looping = has(Part::Loop).then(|| take(m.btn));
+        let name_w = x - HALVES_GAP - (left_end + 6.0);
+        let name = (has(Part::Chapters) && name_w >= NAME_MIN).then(|| rect(left_end + 6.0, y, name_w, m.btn));
+        Some(BarLayout { bar, over, stage, track, seek, motion, play, stop, chapters, mute, volume, time, name, looping, speed, subs, settings, full })
+    }
+
+    /// The room the slash between the two times takes.
+    fn slash_w(&self, g: &Gfx) -> f32 {
+        g.measure(&wide("/"), &g.fonts.caption).ceil() + 8.0
     }
 
     /// Stop: paused, back at the start.
@@ -1368,26 +1505,43 @@ impl App {
         }
     }
 
-    /// The bar, over the photo (above the page bar's place: a video has no pages). Returns whether it's fading.
+    /// How far in the controls are, 0 to 1: a motion photo's come in as its pill goes, and leave as it comes back.
+    fn bar_alpha(&mut self) -> f32 {
+        if !self.video_shown() || self.player_ref().is_none() {
+            return 0.0;
+        }
+        let wanted = self.bar_wanted();
+        let a = self.fades.get(Hit::VideoBar, wanted);
+        if self.video.as_ref().is_some_and(|v| v.motion) { a * ((self.motion_k() - 0.4) / 0.6).clamp(0.0, 1.0) } else { a }
+    }
+
+    /// The shade the controls are read on, over the picture (under its subtitles).
+    pub(super) fn draw_video_shade(&mut self, g: &Gfx) {
+        let a = self.bar_alpha();
+        if a <= 0.0 {
+            return;
+        }
+        let Some(l) = self.bar_layout(g).filter(|l| l.over) else { return };
+        // Out to whole pixels: the picture's own edges can fall inside one, which stayed bright.
+        let (s, px) = (l.stage, g.px());
+        let r = D2D_RECT_F {
+            left: (s.left / px).floor() * px,
+            top: (s.bottom - SHADE_H).max(s.top),
+            right: (s.right / px).ceil() * px,
+            bottom: (s.bottom / px).ceil() * px,
+        };
+        let stops: Vec<_> = SHADE.iter().map(|&(at, k)| (at, gfx::rgba(0x000000, k))).collect();
+        g.push_fade(a, 1.0, 0.0, 0.0);
+        g.fill_vgradient(r, &stops);
+        g.pop_fade();
+    }
+
+    /// The controls, over the picture or on an audio file's page.
     pub(super) fn draw_video_bar(&mut self, g: &Gfx) {
         if !self.video_shown() || self.player_ref().is_none() {
             return;
         }
-        // A motion photo's bar while it grows out of (or back into) its pill is drawn by draw_motion_bar.
-        if self.video.as_ref().is_some_and(|v| v.motion) && (!self.motion_open || self.motion_k() < 1.0) {
-            return;
-        }
-        self.draw_video_bar_with(g, None);
-    }
-
-    /// The bar; with `morph` (a motion photo's pill growing into it): its contents only, faded by the alpha given,
-    /// clipped to the rect given (the caller draws that box), and not clickable.
-    pub(super) fn draw_video_bar_with(&mut self, g: &Gfx, morph: Option<(D2D_RECT_F, f32)>) {
-        let wanted = self.bar_wanted();
-        let a = match morph {
-            Some((_, alpha)) => alpha,
-            None => self.fades.get(Hit::VideoBar, wanted),
-        };
+        let a = self.bar_alpha();
         // The pointer goes with the bar in fullscreen, as it fades: Windows only asks for the cursor when the mouse
         // moves, so a pointer held still stayed up.
         let hide = a <= 0.0 && self.video_hides_cursor() && self.hover.is_none_or(|h| h == Hit::Viewport || is_bar_hit(h));
@@ -1407,118 +1561,105 @@ impl App {
             v.bar_top = layout.as_ref().filter(|_| !audio).map(|l| (l.bar.top, a));
         }
         let Some(l) = layout else { return };
-        let (dur, playing, ended) = {
+        let (dur, playing, ended, looping, speed, reverse) = {
             let p = self.player_ref().unwrap();
-            (p.duration(), p.playing(), p.at_end())
+            (p.duration(), p.playing(), p.at_end(), p.looping(), p.speed(), p.reverse())
         };
         let pos = self.video.as_ref().map_or(0, |v| v.position());
-        let t = theme::t();
-        // The cards' colours (the explorer's, the info card's), not a popup's lighter greys.
-        let raised = t;
+        let ink = Inks::new(l.over);
         // Hits only while it's (mostly) there: a click on a fading bar is meant for the video.
-        let live = a > 0.5 && morph.is_none();
-        if let Some((c, _)) = morph {
-            g.push_clip(c);
-        }
+        let changing = self.video.as_ref().is_some_and(|v| v.motion) && (!self.motion_open || self.motion_k() < 1.0);
+        let live = a > 0.5 && !changing;
         g.push_fade(a, 1.0, 0.0, 0.0);
-        if morph.is_none() {
-            ui::shadow(g, l.bar, l.radius);
-            g.fill_round(l.bar, l.radius, rgb(t.sidebar));
-            ui::stroke(g, l.bar, l.radius, rgb(raised.divider));
-        }
         if live {
             self.hits.add(Hit::VideoBar, l.bar);
         }
-        let button = |app: &mut App, id: Hit, r: D2D_RECT_F, kind: ui::Kind| {
+        let button = |app: &mut App, id: Hit, r: D2D_RECT_F, on: bool| {
             if live {
                 app.hits.add(id, r);
             }
             let st = app.state(id, true);
-            quiet(g, r, kind, &st)
+            ink.button(g, r, on, &st)
         };
+        let small = l.play.bottom - l.play.top < 30.0;
+        // Lucide's transport icons filled in, Play the largest.
+        let (big, mid) = if small { (&g.fonts.icons, &g.fonts.body_icons) } else { (&g.fonts.large_icons, &g.fonts.icons) };
         if let Some(r) = l.motion {
-            let fg = button(self, Hit::MotionBadge, r, ui::Kind::Toggle(true));
+            let fg = button(self, Hit::MotionBadge, r, true);
             super::motionphoto::draw_mark(g, (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, fg);
         }
-        let glyph = if ended { 0xF800 } else if playing { 0xE769 } else { 0xE768 };
-        if let Some(r) = l.play {
-            // The app's boxed buttons and toggles, as the toolbar's.
-            let fg = button(self, Hit::VideoPlay, r, ui::Kind::Standard);
-            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
-        }
+        let fg = button(self, Hit::VideoPlay, l.play, false);
+        g.text(&[if ended { 0xF800 } else if playing { 0xF826 } else { 0xF825 }], big, l.play, fg, Align::Center);
         if let Some(r) = l.stop {
-            let fg = button(self, Hit::VideoStop, r, ui::Kind::Standard);
-            g.text(&[0xE71A], &g.fonts.icons, r, fg, Align::Center);
+            let fg = button(self, Hit::VideoStop, r, false);
+            g.text(&[0xE71A], &g.fonts.body_icons, r, fg, Align::Center);
+        }
+        if let Some((back, on)) = l.chapters {
+            let fg = button(self, Hit::VideoPrevChapter, back, false);
+            g.text(&[0xF827], mid, back, fg, Align::Center);
+            let fg = button(self, Hit::VideoNextChapter, on, false);
+            g.text(&[0xF828], mid, on, fg, Align::Center);
         }
 
         let long = dur >= 3_600_000_000;
-        if let Some((elapsed, slash, total)) = l.times {
-            // One clickable group (Timecode or Frames): the bar's quiet box on hover, as its buttons, from the
-            // elapsed time's box to the end of the total's text.
-            let total_text = self.total_text();
-            let total_w = g.measure_tabular(&wide(&total_text), &g.fonts.caption).ceil();
-            let group = D2D_RECT_F { left: elapsed.left - 5.0, right: (total.left + total_w + 5.0).min(total.right + 5.0), ..elapsed };
-            if live {
-                self.hits.add(Hit::VideoTime, group);
+        if let Some(r) = l.time {
+            // One button (Timecode or Frames), as wide as what it says. Sound has the one way to show its time.
+            let (now, total) = (wide(&self.time_text(pos)), wide(&self.total_text()));
+            let nw = g.measure_tabular(&now, &g.fonts.caption).ceil();
+            let tw = g.measure_tabular(&total, &g.fonts.caption).ceil();
+            let sw = self.slash_w(g);
+            let x = r.left + 7.0;
+            if !audio {
+                let open = matches!(self.menu, Some((menus::MenuKind::VideoTime, _)));
+                button(self, Hit::VideoTime, D2D_RECT_F { right: (x + nw + sw + tw + 7.0).min(r.right), ..r }, open);
             }
-            let open = matches!(self.menu, Some((menus::MenuKind::VideoTime, _)));
-            let st = self.state(Hit::VideoTime, true);
-            quiet(g, group, ui::Kind::Toggle(open), &st);
-            g.text_tabular(&wide(&self.time_text(pos)), &g.fonts.caption, elapsed, rgb(raised.text), Align::Right);
-            g.text(&wide("/"), &g.fonts.caption, slash, rgb(raised.label), Align::Center);
-            g.text_tabular(&wide(&total_text), &g.fonts.caption, total, rgb(raised.label), Align::Left);
+            g.text_tabular(&now, &g.fonts.caption, D2D_RECT_F { left: x, right: x + nw + 1.0, ..r }, ink.text, Align::Left);
+            g.text(&wide("/"), &g.fonts.caption, D2D_RECT_F { left: x + nw, right: x + nw + sw, ..r }, ink.dim, Align::Center);
+            g.text_tabular(&total, &g.fonts.caption, D2D_RECT_F { left: x + nw + sw, right: x + nw + sw + tw + 1.0, ..r }, ink.dim, Align::Left);
+        }
+        if let Some(r) = l.name {
+            if let Some(name) = self.chapter_name(pos) {
+                ui::label(g, &name, &g.fonts.caption, r, ink.dim, Align::Left);
+            }
         }
 
-        // The seek bar: the line, a grey fill up to the pointer while it's on it (where a click would put the
-        // red), what's played in the accent; thicker while the pointer is on it.
+        // The seek line: a light fill up to the pointer while it's on it (where a click would put the playhead), what's
+        // played in the accent, and a playhead across it.
         if live {
             self.hits.add(Hit::VideoSeek, l.seek);
         }
         let scrubbing = self.pressed == Some(Hit::VideoSeek);
         let over = self.hover == Some(Hit::VideoSeek) || scrubbing;
         let k = self.fades.get(Hit::VideoSeek, over);
-        let grow = SLIDER_GROW / 2.0 * k;
-        // Slightly rounded corners, but the fills' ends stay square: where the red stops reads exactly.
-        let line = D2D_RECT_F { top: l.track.top - grow, bottom: l.track.bottom + grow, ..l.track };
-        g.fill_round(line, SLIDER_R, rgb(raised.track));
+        let line = l.track;
+        let at_x = |us: i64| line.left + (line.right - line.left) * (us as f64 / dur.max(1) as f64).clamp(0.0, 1.0) as f32;
+        // Chapters: a gap in the line where each starts.
+        let cuts: Vec<(f32, f32)> = self.player_ref().map_or(Vec::new(), |p| {
+            p.chapters()
+                .iter()
+                .filter(|c| c.start_us > 0 && c.start_us < dur)
+                .map(|c| {
+                    let x = g.snap(at_x(c.start_us) - CHAPTER_GAP / 2.0);
+                    (x, x + CHAPTER_GAP)
+                })
+                .collect()
+        });
+        fill_line_to(g, line, &cuts, line.right, ink.track);
+        if k > 0.0 && !scrubbing {
+            fill_line_to(g, line, &cuts, self.mouse.0, D2D1_COLOR_F { a: 0.28 * k, ..ink.text });
+        }
         // At the end the position is the last picture's start, a frame short of the duration: full then
         // (the red stopped before the end).
-        let frac = if ended && self.video.as_ref().is_none_or(|v| v.scrub.is_none()) {
-            1.0
-        } else if dur > 0 {
-            (pos as f64 / dur as f64).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        let px = line.left + (line.right - line.left) * frac;
-        fill_track_to(g, line, px, rgb(t.accent));
-        // Over the red too (the whole way to the pointer).
-        if k > 0.0 && !scrubbing {
-            let mx = self.mouse.0.clamp(line.left, line.right);
-            fill_track_to(g, line, mx, gfx::rgba(raised.text, 0.28 * k));
-        }
-        // Chapters: a clean cut through the line at each one's start, in the bar's own colour, a whole number of
-        // device pixels (2 at least) wide so it never blurs into a smudge.
-        if dur > 0 {
-            if let Some(p) = self.player_ref() {
-                let px_w = (1.5 * g.dpi / 96.0).round().max(2.0);
-                let gap = px_w * 96.0 / g.dpi;
-                for c in p.chapters().iter().filter(|c| c.start_us > 0 && c.start_us < dur) {
-                    let x = g.snap(line.left + (line.right - line.left) * (c.start_us as f64 / dur as f64) as f32 - gap / 2.0);
-                    g.fill(D2D_RECT_F { left: x, right: x + gap, ..line }, rgb(t.sidebar));
-                }
-            }
-        }
+        let px = if ended && self.video.as_ref().is_none_or(|v| v.scrub.is_none()) { line.right } else if dur > 0 { at_x(pos) } else { line.left };
+        fill_line_to(g, line, &cuts, px, ink.played);
+        let hx = g.snap((px - HEAD_W / 2.0).clamp(line.left, line.right - HEAD_W));
+        g.fill_round(rect(hx, line.top - HEAD_OUT, HEAD_W, LINE_H + 2.0 * HEAD_OUT), HEAD_W / 2.0, ink.text);
 
-        let vol = self.settings.video_volume;
         let muted = self.video_muted();
-        // The full speaker whatever the level, crossed out when muted (the slider shows the level).
-        let glyph = if muted { 0xE74F } else { 0xE995 };
         if let Some(r) = l.mute {
-            let fg = button(self, Hit::VideoMute, r, ui::Kind::Standard);
-            // 18 px: the speaker glyphs sit smaller in their box than play's at 16 (the same size; all a tad
-            // larger, 2026-11-10).
-            g.text(&[glyph], &g.fonts.large_icons, r, fg, Align::Center);
+            // The full speaker whatever the level, crossed out when muted (the slider shows the level).
+            let fg = button(self, Hit::VideoMute, r, false);
+            g.text(&[if muted { 0xE74F } else { 0xE995 }], big, r, fg, Align::Center);
         }
         if let Some(r) = l.volume {
             if live {
@@ -1526,39 +1667,43 @@ impl App {
             }
             let held = self.pressed == Some(Hit::VideoVolume);
             let k = self.fades.get(Hit::VideoVolume, self.hover == Some(Hit::VideoVolume) || held);
-            let cy = (r.top + r.bottom) / 2.0;
-            // Rounded as the seek bar.
-            let h = SLIDER_H + SLIDER_GROW * k;
-            let line = rect(r.left + 6.0, cy - h / 2.0, r.right - r.left - 12.0, h);
-            g.fill_round(line, SLIDER_R, rgb(raised.track));
-            let shown = if muted { 0.0 } else { vol };
-            let px = line.left + (line.right - line.left) * shown;
-            if shown > 0.0 {
-                fill_track_to(g, line, px, rgb(if muted { raised.label } else { raised.text }));
-            }
-            // The seek bar's light fill up to the pointer while it's on it.
+            let line = rect(r.left + 6.0, g.snap((r.top + r.bottom - LINE_H) / 2.0), r.right - r.left - 12.0, LINE_H);
+            fill_line_to(g, line, &[], line.right, ink.track);
+            let shown = if muted { 0.0 } else { self.settings.video_volume };
+            fill_line_to(g, line, &[], line.left + (line.right - line.left) * shown, ink.text);
+            // The seek line's light fill up to the pointer while it's on it.
             if k > 0.0 && !held {
-                let mx = self.mouse.0.clamp(line.left, line.right);
-                fill_track_to(g, line, mx, gfx::rgba(raised.text, 0.28 * k));
+                fill_line_to(g, line, &[], self.mouse.0, D2D1_COLOR_F { a: 0.28 * k, ..ink.text });
             }
+        }
+        if let Some(r) = l.looping {
+            let fg = button(self, Hit::VideoLoop, r, looping);
+            g.text(&[0xE8EE], mid, r, fg, Align::Center);
+        }
+        if let Some(r) = l.speed {
+            let open = matches!(self.menu, Some((menus::MenuKind::VideoSpeed, _)));
+            let fg = button(self, Hit::VideoSpeed, r, open || reverse || speed != 1.0);
+            let text = if reverse { format!("\u{2212}{}", speed_text(speed)) } else { speed_text(speed) };
+            g.text_tabular(&wide(&text), &g.fonts.caption, r, fg, Align::Center);
+        }
+        if let Some(r) = l.subs {
+            let open = matches!(self.menu, Some((menus::MenuKind::VideoSubs, _)));
+            let fg = button(self, Hit::VideoSubs, r, open || self.subtitles_on());
+            g.text(&[0xE7F0], mid, r, fg, Align::Center);
         }
         if let Some(r) = l.settings {
             let open = matches!(self.menu, Some((menus::MenuKind::VideoSettings, _)));
-            let fg = button(self, Hit::VideoSettings, r, ui::Kind::Toggle(open));
-            g.text(&[0xE713], &g.fonts.icons, r, fg, Align::Center);
+            let fg = button(self, Hit::VideoSettings, r, open);
+            g.text(&[0xE713], mid, r, fg, Align::Center);
         }
         if let Some(r) = l.full {
-            let fg = button(self, Hit::VideoFullscreen, r, ui::Kind::Standard);
+            let fg = button(self, Hit::VideoFullscreen, r, false);
             // Back to window in fullscreen, full screen otherwise.
-            let glyph = if self.fullscreen.is_some() { 0xE73F } else { 0xE740 };
-            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+            g.text(&[if self.fullscreen.is_some() { 0xE73F } else { 0xE740 }], mid, r, fg, Align::Center);
         }
         g.pop_fade();
-        if morph.is_some() {
-            g.pop_clip();
-        }
 
-        // Over the seek bar: the time there, and a picture of it once the preview decoder has one.
+        // Over the seek line: the time there, and a picture of it once the preview decoder has one.
         if live && over && dur > 0 {
             let mx = if scrubbing { px } else { self.mouse.0.clamp(l.track.left, l.track.right) };
             let at = if scrubbing { pos } else { (((mx - l.track.left) / (l.track.right - l.track.left).max(1.0)) as f64 * dur as f64) as i64 };
@@ -1587,10 +1732,12 @@ impl App {
         }
         let raised = theme::raised();
         let lw = g.measure_tabular(&wide(&label), &g.fonts.caption).ceil();
+        // Smaller in a small player: at most half its width.
+        let fit = ((area.right - area.left) / 2.0 / PREVIEW_W).min(1.0);
         let (iw, ih) = match &v.still {
             Some((_, _, w, h)) => {
-                let s = g.dpi / 96.0;
-                (w / s, h / s)
+                let s = g.dpi / 96.0 / fit;
+                ((w / s).round(), (h / s).round())
             }
             None => (0.0, 0.0),
         };
@@ -1598,7 +1745,7 @@ impl App {
         let h = if iw > 0.0 { ih + 8.0 + 22.0 } else { 26.0 };
         let (wl, wr) = (area.left + 4.0, area.right - 4.0);
         let left = g.snap((x - w / 2.0).clamp(wl, (wr - w).max(wl)));
-        let r = rect(left, g.snap(l.bar.top - 8.0 - h), w, h);
+        let r = rect(left, g.snap(l.track.top - HEAD_OUT - 6.0 - h), w, h);
         ui::shadow(g, r, ui::R_SURFACE);
         g.fill_round(r, ui::R_SURFACE, rgb(raised.popup));
         ui::stroke(g, r, ui::R_SURFACE, rgb(raised.divider));
@@ -1781,6 +1928,17 @@ impl App {
             Hit::VideoFullscreen => self.toggle_fullscreen(),
             Hit::VideoSettings => self.toggle_settings_menu(),
             Hit::VideoTime => self.toggle_time_menu(),
+            Hit::VideoSpeed => {
+                let entries = self.speed_entries();
+                self.toggle_bar_menu(menus::MenuKind::VideoSpeed, h, entries);
+            }
+            Hit::VideoSubs => {
+                let entries = self.subtitle_entries();
+                self.toggle_bar_menu(menus::MenuKind::VideoSubs, h, entries);
+            }
+            Hit::VideoLoop => self.toggle_video_loop(),
+            Hit::VideoPrevChapter => self.step_chapter(true),
+            Hit::VideoNextChapter => self.step_chapter(false),
             _ => {}
         }
         self.invalidate();
@@ -1793,9 +1951,7 @@ impl App {
         let mut entries = Vec::new();
         if !audio {
             // The speeds in a menu of their own beside it.
-            let name = |s: f64| if s == 1.0 { "Normal".to_string() } else { speed_text(s) };
-            let rows = SPEEDS.iter().enumerate().map(|(i, &s)| menus::check(menus::Action::Choose(i), &name(s), s == speed)).collect();
-            entries.push(ui::Entry::Sub(Some(0xEC4A), format!("Speed: {}", name(speed)), rows));
+            entries.push(ui::Entry::Sub(Some(0xEC4A), format!("Speed: {}", speed_name(speed)), self.speed_entries()));
         }
         entries.push(menus::check(menus::Action::ToggleVideoLoop, "Loop", looping));
         // An audio file's waveform or spectrogram, off until picked.
@@ -1828,6 +1984,19 @@ impl App {
             }
         }
         entries
+    }
+
+    /// The speeds, the one playing ticked: the speed button's menu, and the Settings menu's submenu.
+    fn speed_entries(&self) -> Vec<ui::Entry<menus::Action>> {
+        let speed = self.player_ref().map_or(1.0, |p| p.speed());
+        SPEEDS.iter().enumerate().map(|(i, &s)| menus::check(menus::Action::Choose(i), &speed_name(s), s == speed)).collect()
+    }
+
+    /// What the chapter playing at `us` is called: its title, else "Chapter n".
+    fn chapter_name(&self, us: i64) -> Option<String> {
+        let i = self.chapter_at(us)?;
+        let title = self.player_ref()?.chapters()[i].title.trim().to_string();
+        Some(if title.is_empty() { format!("Chapter {}", i + 1) } else { title })
     }
 
     /// The chapter playing at `us`: the last that starts at or before it.
@@ -1960,28 +2129,25 @@ impl App {
         if self.player_ref().is_some_and(Engine::is_audio) {
             return;
         }
-        if matches!(self.menu, Some((menus::MenuKind::VideoTime, _))) {
-            self.close_menu();
-            return;
-        }
-        let Some(r) = self.hits.rect_of(Hit::VideoTime) else { return };
         let entries = self.time_display_entries();
-        let Some(g) = &self.gfx else { return };
-        self.menu = Some((menus::MenuKind::VideoTime, ui::Menu::below(g, entries, r, self.menu_bounds())));
-        self.hide_tooltip();
-        self.invalidate();
+        self.toggle_bar_menu(menus::MenuKind::VideoTime, Hit::VideoTime, entries);
     }
 
     /// The bar's Settings button: a menu of the speeds and Loop.
     fn toggle_settings_menu(&mut self) {
-        if matches!(self.menu, Some((menus::MenuKind::VideoSettings, _))) {
+        let entries = self.video_settings_entries();
+        self.toggle_bar_menu(menus::MenuKind::VideoSettings, Hit::VideoSettings, entries);
+    }
+
+    /// Opens the menu `kind` off the bar's button `h`, or closes it if it's the one open.
+    fn toggle_bar_menu(&mut self, kind: menus::MenuKind, h: Hit, entries: Vec<ui::Entry<menus::Action>>) {
+        if self.menu.as_ref().is_some_and(|(k, _)| std::mem::discriminant(k) == std::mem::discriminant(&kind)) {
             self.close_menu();
             return;
         }
-        let Some(r) = self.hits.rect_of(Hit::VideoSettings) else { return };
-        let entries = self.video_settings_entries();
+        let Some(r) = self.hits.rect_of(h) else { return };
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((menus::MenuKind::VideoSettings, ui::Menu::below(g, entries, r, self.menu_bounds())));
+        self.menu = Some((kind, ui::Menu::below(g, entries, r, self.menu_bounds())));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -2128,11 +2294,22 @@ fn chapter_label(c: &Chapter, i: usize, at: &str) -> String {
 /// The bar's own hits: the pointer over them keeps it up, and the photo's clicks and drags don't apply.
 pub(super) fn is_bar_hit(h: Hit) -> bool {
     matches!(h, Hit::VideoBar | Hit::VideoPlay | Hit::VideoStop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)
+        || matches!(h, Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop | Hit::VideoSpeed | Hit::VideoSubs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the row narrows its parts go from the end, and none comes back for being small.
+    #[test]
+    fn the_row_drops_its_last_parts_first() {
+        let all = [(Part::Full, 36.0), (Part::Mute, 36.0), (Part::Time, 140.0), (Part::Settings, 36.0)];
+        assert_eq!(parts_that_fit(&all, 300.0), [Part::Full, Part::Mute, Part::Time, Part::Settings]);
+        assert_eq!(parts_that_fit(&all, 212.0), [Part::Full, Part::Mute, Part::Time]);
+        assert_eq!(parts_that_fit(&all, 150.0), [Part::Full, Part::Mute]);
+        assert_eq!(parts_that_fit(&all, 20.0), []);
+    }
 
     #[test]
     fn clock_texts() {

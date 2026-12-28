@@ -694,6 +694,7 @@ impl App {
                     // Test hook: a posted move's hover stays (the real pointer elsewhere ends it at once otherwise),
                     // so a capture can show it.
                     if super::multi::test_run() && std::env::var_os("LOOKER_TEST_KEEP_HOVER").is_some() {
+                        self.tracking = true;
                         return Some(LRESULT(0));
                     }
                     if self.video.is_some() {
@@ -821,6 +822,11 @@ impl App {
                             | Hit::VideoVolume
                             | Hit::VideoSettings
                             | Hit::VideoTime
+                            | Hit::VideoPrevChapter
+                            | Hit::VideoNextChapter
+                            | Hit::VideoLoop
+                            | Hit::VideoSpeed
+                            | Hit::VideoSubs
                             | Hit::VideoFullscreen
                             | Hit::AudioClear
                             | Hit::ModelCube
@@ -1292,7 +1298,7 @@ impl App {
                             Some(Hit::TextButton(i)) => self.text_bar_button(i),
                         Some(Hit::TextFoot(i)) => self.text_foot_click(i),
                         Some(Hit::TextMenuBar(k)) => self.text_menubar_click(k),
-                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen)) => self.video_bar_click(h),
+                        Some(h @ (Hit::VideoPlay | Hit::VideoStop | Hit::VideoMute | Hit::VideoSettings | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop | Hit::VideoSpeed | Hit::VideoSubs)) => self.video_bar_click(h),
                             Some(Hit::ModelCube) if (x - self.press_at.0).abs() + (y - self.press_at.1).abs() <= 4.0 => self.view_cube_click(x, y),
                             _ => {}
                         }
