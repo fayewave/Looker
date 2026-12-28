@@ -4,16 +4,15 @@
 //! pages (drawn into DXGI surfaces) and, on Print, for the document (drawn into command lists that a
 //! `ID2D1PrintControl` turns into the print job).
 //!
-//! Photos print one to a page, fitted to the printable area or filling it; PDF pages print as vectors through
-//! the inbox renderer (`IPdfRendererNative`), fitted or at actual size, and so do Word documents' pages and slides,
-//! drawn in a decode host and made again here (`officehost`: text as glyphs, lines as lines). Each turns a quarter when its shape
+//! Photos print one to a page, fitted to the printable area or filling it; the pages of PDFs, Word documents and
+//! presentations print as vectors, fitted or at actual size,
+//! drawn in a decode host and made again here (`dochost`: text as glyphs, lines as lines). Each turns a quarter when its shape
 //! and the paper's disagree (as the old Print Pictures wizard and PDF readers do), so a landscape photo fills
 //! portrait paper.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use windows::Data::Pdf::PdfDocument;
 use windows::Foundation::{IReference, TypedEventHandler};
 use windows_future::IAsyncOperation;
 use windows::Graphics::Printing::OptionDetails::{PrintTaskOptionChangedEventArgs, PrintTaskOptionDetails};
@@ -22,7 +21,7 @@ use windows::Graphics::Printing::{
     PrintTaskSourceRequestedArgs, PrintTaskSourceRequestedHandler, StandardPrintTaskOptions,
 };
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_COLOR_F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
@@ -39,13 +38,13 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFac
 use windows::Win32::Graphics::Printing::{FinalPageCount, IPrintPreviewDxgiPackageTarget};
 use windows::Win32::Storage::Xps::Printing::IPrintDocumentPackageTarget;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PDF_RENDER_PARAMS, PdfCreateRenderer};
 use windows::Win32::System::WinRT::Printing::{
     IPrintDocumentPageSource, IPrintDocumentPageSource_Impl, IPrintManagerInterop, IPrintPreviewPageCollection, IPrintPreviewPageCollection_Impl,
 };
-use windows::core::{GUID, HSTRING, IInspectable, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
+use windows::core::{GUID, HSTRING, IInspectable, IUnknownImpl, Interface, Ref, Result, implement};
 use windows_numerics::Matrix3x2;
 
+use crate::dochost::Document;
 use crate::format::{self, Format};
 
 /// The preview target's type (documenttarget.h `ID_PREVIEWPACKAGETARGET_DXGI`).
@@ -213,13 +212,12 @@ struct State {
 struct Inner {
     paths: Vec<PathBuf>,
     gpu: Option<Gpu>,
-    /// Every page, once counted (PDFs opened).
+    /// Every page, once counted (documents opened).
     pages: Option<Vec<Page>>,
-    pdfs: Vec<Option<PdfDocument>>,
-    /// The page sizes of each file that's a Word document or a presentation.
-    words: Vec<Option<Vec<(f32, f32)>>>,
+    /// The page sizes of each file that's a document.
+    docs: Vec<Option<Vec<(f32, f32)>>>,
     /// The one of those drawn last, still open: each holds a decode host.
-    open: Option<(usize, crate::officehost::Document)>,
+    open: Option<(usize, Document)>,
     /// A document's page couldn't be drawn: the job fails rather than print blank paper.
     failed: bool,
     /// The last few photos as bitmaps (file, bitmap, size), newest last: a 24 MP photo is 96 MB.
@@ -228,9 +226,9 @@ struct Inner {
     scale: Scale,
 }
 
-// Used under the mutex by one thread at a time; Direct2D's factory is multithreaded, the PDF documents agile. A Word
-// document is open in another process, or here with DirectWrite's free-threaded layouts and a picture cache only touched
-// under the mutex.
+// Used under the mutex by one thread at a time; Direct2D's factory is multithreaded. A document
+// is open in another process, or here: a PDF's is agile, a Word document's has DirectWrite's free-threaded layouts and a
+// picture cache only touched under the mutex.
 unsafe impl Send for Inner {}
 
 struct Gpu {
@@ -238,13 +236,12 @@ struct Gpu {
     dc: ID2D1DeviceContext,
     d2d: windows::Win32::Graphics::Direct2D::ID2D1Device,
     wic: IWICImagingFactory,
-    pdf: Option<IPdfRendererNative>,
 }
 
 impl Inner {
     fn new(paths: Vec<PathBuf>) -> Inner {
         let n = paths.len();
-        Inner { paths, gpu: None, pages: None, pdfs: (0..n).map(|_| None).collect(), words: vec![None; n], open: None, failed: false, photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
+        Inner { paths, gpu: None, pages: None, docs: vec![None; n], open: None, failed: false, photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
     }
 
     fn gpu(&mut self) -> Result<&Gpu> {
@@ -258,24 +255,15 @@ impl Inner {
         if self.pages.is_none() {
             let mut pages = Vec::new();
             for i in 0..self.paths.len() {
-                let kind = format::sniff_file(&self.paths[i]);
-                if let Some(opened) = crate::officehost::Document::open(&self.paths[i]) {
-                    match opened {
+                if Document::is(&self.paths[i]) {
+                    self.open = None; // (its host goes back first)
+                    match Document::open(&self.paths[i]) {
                         Ok(doc) => {
                             pages.extend((0..doc.page_sizes().len() as u32).map(|p| (i, p)));
-                            self.words[i] = Some(doc.page_sizes().to_vec());
+                            self.docs[i] = Some(doc.page_sizes().to_vec());
                             self.open = Some((i, doc));
                         }
                         Err(e) => crate::trace::mark(format!("print: document failed: {e}")),
-                    }
-                } else if kind == Format::Pdf {
-                    match crate::imaging::pdf::open(&self.paths[i]) {
-                        Ok(doc) => {
-                            let n = doc.PageCount().unwrap_or(0);
-                            pages.extend((0..n).map(|p| (i, p)));
-                            self.pdfs[i] = Some(doc);
-                        }
-                        Err(e) => crate::trace::mark(format!("print: pdf failed: {e}")),
                     }
                 } else {
                     pages.push((i, 0));
@@ -286,11 +274,11 @@ impl Inner {
         self.pages.as_deref().unwrap()
     }
 
-    /// File `i`'s Word document or presentation, open.
-    fn document(&mut self, i: usize) -> Option<&mut crate::officehost::Document> {
+    /// File `i`'s document, open.
+    fn document(&mut self, i: usize) -> Option<&mut Document> {
         if self.open.as_ref().is_none_or(|(at, _)| *at != i) {
             self.open = None;
-            match crate::officehost::Document::open(&self.paths[i])? {
+            match Document::open(&self.paths[i]) {
                 Ok(d) => self.open = Some((i, d)),
                 Err(e) => crate::trace::mark(format!("print: document failed: {e}")),
             }
@@ -332,18 +320,12 @@ impl Inner {
         let area = if r.Width > 0.0 && r.Height > 0.0 { (r.X, r.Y, r.Width, r.Height) } else { (0.0, 0.0, self.desc.PageSize.Width, self.desc.PageSize.Height) };
         enum Content {
             Photo(ID2D1Bitmap1),
-            Pdf(windows::Data::Pdf::PdfPage),
-            Word(usize),
+            Page(usize),
         }
-        let word = self.words.get(file).and_then(|w| w.as_ref()).and_then(|sizes| sizes.get(page as usize).copied());
-        let (content, (cw, ch)) = match (word, self.pdfs.get(file).cloned().flatten()) {
-            (Some(size), _) => (Content::Word(page as usize), size),
-            (None, Some(doc)) => {
-                let Ok(p) = doc.GetPage(page) else { return };
-                let s = p.Size().unwrap_or_default();
-                (Content::Pdf(p), (s.Width, s.Height))
-            }
-            (None, None) => match self.photo(file) {
+        let size = self.docs.get(file).and_then(|d| d.as_ref()).and_then(|sizes| sizes.get(page as usize).copied());
+        let (content, (cw, ch)) = match size {
+            Some(size) => (Content::Page(page as usize), size),
+            None => match self.photo(file) {
                 Some((b, s)) => (Content::Photo(b), s),
                 None => return,
             },
@@ -368,7 +350,7 @@ impl Inner {
                 Content::Photo(b) => {
                     dc.DrawBitmap(b, Some(&D2D_RECT_F { left: 0.0, top: 0.0, right: cw, bottom: ch }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                 }
-                Content::Word(i) => {
+                Content::Page(i) => {
                     let drawn = match (self.gpu.as_ref().map(|g| g.wic.clone()), self.document(file)) {
                         (Some(wic), Some(doc)) => doc.draw_page(&dc, &wic, *i, &(content_transform * base)),
                         _ => Err("it isn't open".into()),
@@ -376,20 +358,6 @@ impl Inner {
                     if let Err(e) = drawn {
                         crate::trace::mark(format!("print: document page failed: {e}"));
                         self.failed = true;
-                    }
-                }
-                Content::Pdf(p) => {
-                    if let (Some(pdf), Ok(unk)) = (self.gpu.as_ref().and_then(|g| g.pdf.clone()), p.cast::<IUnknown>()) {
-                        let params = PDF_RENDER_PARAMS {
-                            SourceRect: D2D_RECT_F::default(),
-                            DestinationWidth: cw.round().max(1.0) as u32,
-                            DestinationHeight: ch.round().max(1.0) as u32,
-                            BackgroundColor: D2D_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-                            IgnoreHighContrast: true,
-                        };
-                        if let Err(e) = pdf.RenderPageToDeviceContext(&unk, &dc, Some(&params)) {
-                            crate::trace::mark(format!("print: pdf page failed: {}", e.message()));
-                        }
                     }
                 }
             }
@@ -437,8 +405,7 @@ fn make_gpu() -> Result<Gpu> {
         let d2d = factory.CreateDevice(&dxgi)?;
         let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER)?;
-        let pdf = PdfCreateRenderer(&dxgi).ok();
-        Ok(Gpu { d3d, dc, d2d, wic, pdf })
+        Ok(Gpu { d3d, dc, d2d, wic })
     }
 }
 
@@ -606,6 +573,15 @@ mod tests {
             inner.write(&target, &(1..=n).collect::<Vec<_>>()).unwrap();
             let mut stat = Default::default();
             out.Stat(&mut stat, STATFLAG_NONAME).unwrap();
+            // (Windows' PDF writer has now and then handed its file over after the job closed.)
+            let t = std::time::Instant::now();
+            while stat.cbSize == 0 && t.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                out.Stat(&mut stat, STATFLAG_NONAME).unwrap();
+            }
+            if t.elapsed().as_millis() > 5 {
+                println!("the file came {} ms late", t.elapsed().as_millis());
+            }
             out.Seek(0, STREAM_SEEK_SET, None).unwrap();
             let mut bytes = vec![0u8; stat.cbSize as usize];
             let mut read = 0;

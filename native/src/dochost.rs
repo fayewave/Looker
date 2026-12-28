@@ -1,61 +1,66 @@
-//! Word documents and presentations open in a decode host (2026-12-29): the pages after the first, and printing, used to
-//! read the file in Looker itself.
+//! PDFs, Word documents and presentations open in a decode host (2026-12-29): the pages after the first, and printing, used
+//! to read the file in Looker itself.
 //!
 //! The page thread (pages.rs) and printing (print.rs) open one through `Document`. With decode hosts in use that is a
-//! session in a media host (decodehost.rs's `Session`): the document is read and laid out there once and stays open, and
+//! session in a media host (decodehost.rs's `Session`): the document is read there once and stays open, and
 //! each page comes back as pixels in a shared section, or, for printing, as its drawing (imaging/drawing.rs) to be made
-//! again on the print device. A crash or hang sets the file aside like any other decode's. When no host can be had the
-//! document opens in Looker.
+//! again on the print device. A page that uses something the drawing can't carry prints as a picture. A crash or hang sets
+//! the file aside like any other decode's. When no host can be had the document opens in Looker.
 
 use std::path::Path;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1DeviceContext};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFactory};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows_numerics::Matrix3x2;
 
 use crate::decodehost::{Session, wire};
-use crate::imaging::OfficeDoc;
+use crate::imaging::PagedDoc;
 use crate::imaging::drawing::{self, Recorder};
 use crate::mediahost::CLOSE;
 
-pub const SESSION_OFFICE: u8 = 24;
+pub const SESSION_DOCUMENT: u8 = 24;
 
 const RENDER: u8 = 1;
 const DRAWING: u8 = 2;
 /// Looker has copied the last answer: its section can go.
 const TAKEN: u8 = 3;
 
+/// What a page printed as a picture is drawn at.
+const PICTURE_DPI: f64 = 300.0;
+
 const GARBLED: &str = "the decode host's answer was garbled";
 
 pub struct Document {
     sizes: Vec<(f32, f32)>,
     at: At,
+    fonts: drawing::Fonts,
 }
 
 enum At {
-    Here(OfficeDoc),
+    Here(PagedDoc),
     Host(Session),
 }
 
 impl Document {
-    /// The file as a Word document or a presentation (None: it's neither).
-    pub fn open(path: &Path) -> Option<Result<Document, String>> {
-        if !OfficeDoc::is(path) {
-            return None;
-        }
-        let (s, answer) = match Session::open(SESSION_OFFICE, path, &|_| {}) {
+    /// Whether the file is one that opens here.
+    pub fn is(path: &Path) -> bool {
+        PagedDoc::is(path)
+    }
+
+    pub fn open(path: &Path) -> Result<Document, String> {
+        let (s, answer) = match Session::open(SESSION_DOCUMENT, path, &|_| {}) {
             Ok(x) => x,
-            Err(Some(e)) => return Some(Err(e)),
-            Err(None) => return OfficeDoc::open(path).map(|d| d.map(|d| Document { sizes: d.page_sizes(), at: At::Here(d) })),
+            Err(Some(e)) => return Err(e),
+            Err(None) => return PagedDoc::open(path).map(|d| Document { sizes: d.page_sizes(), at: At::Here(d), fonts: Default::default() }),
         };
         let mut r = wire::R(&answer);
-        Some(match r.status() {
-            Some(Ok(())) => read_sizes(&mut r).map(|sizes| Document { sizes, at: At::Host(s) }).ok_or_else(|| GARBLED.to_string()),
-            Some(Err(e)) => Err(e),
-            None => Err(GARBLED.into()),
-        })
+        r.status().ok_or(GARBLED)??;
+        let sizes = read_sizes(&mut r).ok_or(GARBLED)?;
+        Ok(Document { sizes, at: At::Host(s), fonts: Default::default() })
     }
 
     /// Every page's size in 96-dpi pixels.
@@ -90,7 +95,7 @@ impl Document {
                 for v in [base.M11, base.M12, base.M21, base.M22, base.M31, base.M32] {
                     c.f32(v);
                 }
-                drawing::replay(dc, &ask(s, &c.0)?)
+                drawing::replay(dc, &ask(s, &c.0)?, &mut self.fonts)
             }
         }
     }
@@ -121,6 +126,21 @@ fn crashes(path: &Path) -> bool {
     std::env::var("LOOKER_TEST_CRASH_PAGES").is_ok_and(|v| !v.is_empty() && name.contains(&v.to_lowercase()))
 }
 
+/// A page as a picture of it, as sharp as printing needs.
+fn as_picture(r: &Recorder, doc: &PagedDoc, f: &IWICImagingFactory, index: usize, base: &Matrix3x2) -> Result<Vec<u8>, String> {
+    let size = *doc.page_sizes().get(index).ok_or("no such page")?;
+    let scale = (PICTURE_DPI / 96.0).min(crate::imaging::VECTOR_MAX_EDGE as f64 / size.0.max(size.1) as f64);
+    let (w, h) = crate::imaging::pdf::page_pixels(size, scale);
+    let px = doc.render(f, index, w, h)?;
+    r.record(|dc| unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        let picture = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &props).map_err(|e| e.message().to_string())?;
+        dc.SetTransform(base);
+        dc.DrawBitmap(&picture, Some(&D2D_RECT_F { left: 0.0, top: 0.0, right: size.0, bottom: size.1 }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        Ok(())
+    })
+}
+
 /// A document's session in a host: opens it, then answers `RENDER` and `DRAWING` until `CLOSE`.
 pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
     let send = |w: wire::W| {
@@ -128,7 +148,7 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
     };
     let path = r.path().unwrap_or_default();
     let crash = crashes(&path);
-    let opened = OfficeDoc::open(&path).unwrap_or_else(|| Err("not a document".into())).and_then(|d| {
+    let opened = PagedDoc::open(&path).and_then(|d| {
         let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map_err(|e| e.message().to_string())?;
         Ok((d, f))
     });
@@ -181,7 +201,10 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
                     recorder = Recorder::new().map_err(|e| crate::trace::mark(format!("no device to record pages on: {e}"))).ok();
                 }
                 match &recorder {
-                    Some(r) => r.record(|dc| doc.draw_page(dc, f, i as usize, &base)),
+                    Some(r) => r.record(|dc| doc.draw_page(dc, f, i as usize, &base)).or_else(|e| {
+                        crate::trace::mark(format!("page {} goes as a picture: {e}", i + 1));
+                        as_picture(r, doc, f, i as usize, &base)
+                    }),
                     None => Err("no device to record the page on".into()),
                 }
             }
@@ -216,7 +239,6 @@ mod tests {
     use super::*;
     use windows::Win32::Graphics::Direct2D::Common::*;
     use windows::Win32::Graphics::Direct2D::*;
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad};
     use windows::core::Interface;
 
@@ -227,29 +249,83 @@ mod tests {
         }
     }
 
-    fn drawn(f: &IWICImagingFactory, w: u32, h: u32, draw: impl FnOnce(&ID2D1DeviceContext) -> Result<(), String>) -> Vec<u8> {
+    /// `draw` on a software device, as the preview and the print job draw: its pixels.
+    fn drawn(w: u32, h: u32, draw: impl FnOnce(&ID2D1DeviceContext) -> Result<(), String>) -> Vec<u8> {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Multithread};
         unsafe {
-            let bmp = f.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).unwrap();
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
+            let mut d3d = None;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None).unwrap();
+            let d3d = d3d.unwrap();
+            let _ = d3d.GetImmediateContext().unwrap().cast::<ID3D11Multithread>().unwrap().SetMultithreadProtected(true);
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None).unwrap();
+            let dxgi: windows::Win32::Graphics::Dxgi::IDXGIDevice = d3d.cast().unwrap();
+            let dc = factory.CreateDevice(&dxgi).unwrap().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).unwrap();
+            let bitmap = |options| {
+                let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() };
+                dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &props).unwrap()
             };
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap();
-            let dc: ID2D1DeviceContext = factory.CreateWicBitmapRenderTarget(&bmp, &props).unwrap().cast().unwrap();
+            let (target, read) = (bitmap(D2D1_BITMAP_OPTIONS_TARGET), bitmap(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW));
+            // Into a list first, as a print job is.
+            let list = dc.CreateCommandList().unwrap();
+            dc.SetTarget(&list);
             dc.BeginDraw();
             draw(&dc).unwrap();
             dc.EndDraw(None, None).unwrap();
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            bmp.CopyPixels(std::ptr::null(), w * 4, &mut px).unwrap();
+            list.Close().unwrap();
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.Clear(Some(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }));
+            dc.DrawImage(&list, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            dc.EndDraw(None, None).unwrap();
+            read.CopyFromBitmap(None, &target, None).unwrap();
+            let map = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            let px = (0..h as usize).flat_map(|y| std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), w as usize * 4)).copied().collect();
+            read.Unmap().unwrap();
             px
         }
     }
 
+    /// A one-page PDF with a black square, 72 points a side, an inch from the left and the bottom.
+    fn a_pdf() -> Vec<u8> {
+        let mut b = b"%PDF-1.4\n".to_vec();
+        let mut at = Vec::new();
+        for (i, o) in ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 216] /Contents 4 0 R /Resources << >> >>", "<< /Length 21 >>\nstream\n0 g 72 72 72 72 re f \nendstream"].iter().enumerate() {
+            at.push(b.len());
+            b.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let table = b.len();
+        b.extend(b"xref\n0 5\n0000000000 65535 f \n");
+        for a in at {
+            b.extend(format!("{a:010} 00000 n \n").bytes());
+        }
+        b.extend(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").bytes());
+        b
+    }
+
+    /// A page the drawing can't carry prints as a picture, in the same place.
+    #[test]
+    fn a_page_goes_as_a_picture_or_as_it_is_drawn() {
+        let f = wic();
+        let path = std::env::temp_dir().join(format!("looker-picture-page-{}.pdf", std::process::id()));
+        std::fs::write(&path, a_pdf()).unwrap();
+        let doc = PagedDoc::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(doc.page_sizes(), [(384.0, 288.0)]);
+        let base = Matrix3x2 { M11: 0.5, M12: 0.0, M21: 0.0, M22: 0.5, M31: 20.0, M32: 10.0 };
+        let r = Recorder::new().unwrap();
+        for bytes in [r.record(|dc| doc.draw_page(dc, &f, 0, &base)).unwrap(), as_picture(&r, &doc, &f, 0, &base).unwrap()] {
+            let px = drawn(240, 180, |dc| drawing::replay(dc, &bytes, &mut Default::default()));
+            let dark = |x: usize, y: usize| px[(y * 240 + x) * 4] < 40;
+            // The square is 96 pixels a side at (96, 96): halved, and moved by (20, 10).
+            assert!(dark(70, 60) && dark(114, 104), "inside");
+            assert!(!dark(66, 60) && !dark(118, 104) && !dark(70, 56) && !dark(114, 108), "outside");
+        }
+    }
+
     /// Documents in a host give what they give here, as pixels and as the drawing printing makes again; one that crashes
-    /// its host is set aside: `LOOKER_DECODE_HOST_EXE=<looker.exe> LOOKER_DOCX=<a.docx>|<b.pptx> LOOKER_SCRATCH=<dir>
+    /// its host is set aside: `LOOKER_DECODE_HOST_EXE=<looker.exe> LOOKER_DOCX=<a.docx>|<b.pdf> LOOKER_SCRATCH=<dir>
     /// cargo test -- --ignored --nocapture documents_open_in_a_host`.
     #[test]
     #[ignore]
@@ -258,15 +334,15 @@ mod tests {
         let files = std::env::var("LOOKER_DOCX").expect("LOOKER_DOCX");
         for file in files.split('|').map(Path::new) {
             let t = std::time::Instant::now();
-            let here = OfficeDoc::open(file).unwrap().unwrap();
+            let here = PagedDoc::open(file).unwrap();
             let read_here = t.elapsed();
             let t = std::time::Instant::now();
-            let mut there = Document::open(file).unwrap().unwrap();
+            let mut there = Document::open(file).unwrap();
             println!("{}: {} pages, read here in {read_here:?}, in a host in {:?}", file.display(), there.page_sizes().len(), t.elapsed());
             assert!(matches!(there.at, At::Host(_)), "it opened in a host");
             assert_eq!(here.page_sizes(), there.page_sizes());
-            let (mut slowest, mut most) = (std::time::Duration::ZERO, 0);
-            for (i, s) in here.page_sizes().iter().enumerate().take(12) {
+            let (mut slowest, mut slowest_drawing, mut most) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0);
+            for (i, s) in here.page_sizes().iter().enumerate().take(15) {
                 let (w, h) = (s.0 as u32, s.1 as u32);
                 let t = std::time::Instant::now();
                 let px = there.render(&f, i, w, h).unwrap();
@@ -285,12 +361,29 @@ mod tests {
                 }
                 // As printed: fitted to the paper, and turned.
                 for base in [Matrix3x2 { M11: 0.9, M12: 0.0, M21: 0.0, M22: 0.9, M31: 12.0, M32: 20.0 }, Matrix3x2 { M11: 0.0, M12: 0.8, M21: -0.8, M22: 0.0, M31: w as f32, M32: 0.0 }] {
-                    let a = drawn(&f, w, h, |dc| here.draw_page(dc, &f, i, &base));
-                    let b = drawn(&f, w, h, |dc| there.draw_page(dc, &f, i, &base));
-                    most = most.max(a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 40).count());
+                    let a = drawn(w, h, |dc| here.draw_page(dc, &f, i, &base));
+                    let mut took = std::time::Duration::ZERO;
+                    let b = drawn(w, h, |dc| {
+                        let t = std::time::Instant::now();
+                        let done = there.draw_page(dc, &f, i, &base);
+                        took = t.elapsed();
+                        done
+                    });
+                    slowest_drawing = slowest_drawing.max(took);
+                    let off = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+                    if off > 0 {
+                        println!("  page {}: the drawing differs in {off} values", i + 1);
+                        if let Ok(dir) = std::env::var("LOOKER_SCRATCH") {
+                            let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+                            for (which, px) in [("here", &a), ("host", &b)] {
+                                crate::imaging::wic::save_png(&f, &Path::new(&dir).join(format!("{name}-{}-{which}.png", i + 1)), w, h, px).unwrap();
+                            }
+                        }
+                    }
+                    most = most.max(off);
                 }
             }
-            println!("  slowest page {slowest:?}; the drawing differs in {most} values at most");
+            println!("  slowest page {slowest:?}, drawing {slowest_drawing:?}; the drawing differs in {most} values at most");
             assert!(most < 400, "the drawing made again is the same");
         }
         // Another process's crash is only that file's.
@@ -303,7 +396,7 @@ mod tests {
         // (Hosts already running don't have the variable: hold those, so a new one starts.)
         let mut crashed = None;
         for _ in 0..4 {
-            let mut d = Document::open(&bad).unwrap().unwrap();
+            let mut d = Document::open(&bad).unwrap();
             match d.render(&f, 0, 200, 260) {
                 Err(e) => {
                     crashed = Some((e, d.draw_page(&dc_for(&f), &f, 0, &Matrix3x2::identity())));
@@ -315,9 +408,9 @@ mod tests {
         let (why, after) = crashed.expect("the host crashed");
         assert_eq!(why, crate::decodehost::CRASHED);
         assert!(after.is_err());
-        assert!(matches!(Document::open(&bad), Some(Err(e)) if e == crate::decodehost::CRASHED), "it's set aside");
+        assert!(matches!(Document::open(&bad), Err(e) if e == crate::decodehost::CRASHED), "it's set aside");
         drop(held);
-        assert!(Document::open(first).unwrap().is_ok(), "others still open");
+        assert!(Document::open(first).is_ok(), "others still open");
     }
 
     fn dc_for(f: &IWICImagingFactory) -> ID2D1DeviceContext {

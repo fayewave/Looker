@@ -3,17 +3,25 @@
 //! (Letter = 816 × 1056), which doubles as the native size for 100% zoom.
 //!
 //! A document is shown as one strip of pages (`crate::pages`). The decode reads every page's size and renders
-//! page 1 only; the others render on demand on the page thread through [`render`]. Every page of an entry
+//! page 1 only; the others render on demand for the page thread through [`PdfPages`] (in a decode host, `crate::dochost`). Every page of an entry
 //! renders at one scale, so a bucket means the longest page edge, the way it means an image's long edge.
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Graphics::Imaging::BitmapEncoder;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{ID2D1Device2, ID2D1DeviceContext};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
+use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PDF_RENDER_PARAMS};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{HRESULT, IUnknown, Interface, s, w};
+use windows_numerics::Matrix3x2;
 
 use super::{Decoded, VECTOR_MAX_EDGE};
 
@@ -33,6 +41,65 @@ pub fn open(path: &Path) -> Result<PdfDocument, String> {
     w.DetachStream().map_err(err)?;
     stream.Seek(0).map_err(err)?;
     PdfDocument::LoadFromStreamAsync(&stream).and_then(|op| op.join()).map_err(err)
+}
+
+/// A document that stays open: the page thread's or a print job's.
+pub struct PdfPages {
+    doc: PdfDocument,
+    sizes: Vec<(f32, f32)>,
+    /// Draws into a device's contexts; the device it was made for.
+    renderer: RefCell<Option<(IDXGIDevice, IPdfRendererNative)>>,
+}
+
+impl PdfPages {
+    pub fn open(path: &Path) -> Result<PdfPages, String> {
+        let doc = open(path)?;
+        let sizes = page_sizes(&doc)?;
+        Ok(PdfPages { doc, sizes, renderer: RefCell::new(None) })
+    }
+
+    pub fn page_sizes(&self) -> &[(f32, f32)] {
+        &self.sizes
+    }
+
+    pub fn render(&self, f: &IWICImagingFactory, index: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        render(f, &self.doc, index as u32, w, h)
+    }
+
+    /// Page `index` drawn into `dc` under `base`, as vectors.
+    pub fn draw_page(&self, dc: &ID2D1DeviceContext, index: usize, base: &Matrix3x2) -> Result<(), String> {
+        let size = *self.sizes.get(index).ok_or("no such page")?;
+        let page: IUnknown = self.doc.GetPage(index as u32).and_then(|p| p.cast()).map_err(err)?;
+        unsafe {
+            let device = dc.GetDevice().and_then(|d| d.cast::<ID2D1Device2>()).and_then(|d| d.GetDxgiDevice()).map_err(err)?;
+            let mut made = self.renderer.borrow_mut();
+            if made.as_ref().is_none_or(|(d, _)| *d != device) {
+                *made = Some((device.clone(), create_renderer(&device).map_err(err)?));
+            }
+            let (_, renderer) = made.as_ref().ok_or("no renderer")?;
+            let params = PDF_RENDER_PARAMS {
+                SourceRect: D2D_RECT_F::default(),
+                DestinationWidth: size.0 as u32,
+                DestinationHeight: size.1 as u32,
+                BackgroundColor: D2D_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                IgnoreHighContrast: true,
+            };
+            dc.SetTransform(base);
+            renderer.RenderPageToDeviceContext(&page, dc, Some(&params)).map_err(err)
+        }
+    }
+}
+
+/// `PdfCreateRenderer`, found when it's needed: linked to, its library would load in every Looker process at the start.
+unsafe fn create_renderer(device: &IDXGIDevice) -> windows::core::Result<IPdfRendererNative> {
+    unsafe {
+        let library = LoadLibraryExW(w!("Windows.Data.Pdf.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let create = GetProcAddress(library, s!("PdfCreateRenderer")).ok_or_else(windows::core::Error::from_thread)?;
+        let create: unsafe extern "system" fn(*mut std::ffi::c_void, *mut *mut std::ffi::c_void) -> HRESULT = std::mem::transmute(create);
+        let mut made = std::ptr::null_mut();
+        create(device.as_raw(), &mut made).ok()?;
+        Ok(IPdfRendererNative::from_raw(made))
+    }
 }
 
 /// Every page's size in 96-dpi pixels; a page without a usable size (corrupt MediaBox) still gets a slot.

@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory2, IWICImagingFac
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+use crate::dochost::Document;
 use crate::engine::Key;
 use crate::view::Rect;
 
@@ -170,29 +171,13 @@ impl Drop for Renderer {
     }
 }
 
-/// A document the page thread has open.
-enum Doc {
-    Pdf(windows::Data::Pdf::PdfDocument),
-    /// A Word document or a presentation, open in a decode host.
-    Office(crate::officehost::Document),
-}
-
-impl Doc {
-    fn open(path: &std::path::Path) -> Option<Doc> {
-        match crate::officehost::Document::open(path) {
-            Some(d) => d.map_err(|e| crate::trace::mark(format!("document didn't open: {e}"))).ok().map(Doc::Office),
-            None => crate::imaging::pdf::open(path).ok().map(Doc::Pdf),
-        }
-    }
-}
-
 fn worker(s: &Shared) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let factory: Option<IWICImagingFactory> = unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER).ok() };
-    // The open document: consecutive pages of one file don't re-read it.
-    let mut open: Option<((PathBuf, u64), Doc)> = None;
+    // The open document, in a decode host: consecutive pages of one file don't re-read it.
+    let mut open: Option<((PathBuf, u64), Result<Document, String>)> = None;
     loop {
         let req = {
             let mut q = s.queue.lock().unwrap();
@@ -206,7 +191,7 @@ fn worker(s: &Shared) {
                     q.running = Some((r.key.clone(), r.page, r.thumb));
                     break r;
                 }
-                let office = matches!(open, Some((_, Doc::Office(_))));
+                let office = matches!(&open, Some(((path, _), _)) if crate::format::of_path(path) != crate::format::Format::Pdf);
                 let (g, t) = s.wake.wait_timeout(q, if office { IDLE_CLOSE_OFFICE } else { IDLE_CLOSE }).unwrap();
                 q = g;
                 if t.timed_out() && q.wanted.is_empty() {
@@ -216,13 +201,13 @@ fn worker(s: &Shared) {
         };
         let file = (req.key.path.clone(), req.key.stamp);
         if open.as_ref().is_none_or(|(f, _)| *f != file) {
-            open = Doc::open(&req.key.path).map(|d| (file, d));
+            drop(open.take()); // (its host goes back first)
+            open = Some((file, Document::open(&req.key.path)));
         }
         let result = match (&factory, &mut open) {
-            (Some(f), Some((_, Doc::Pdf(doc)))) => crate::imaging::pdf::render(f, doc, req.page as u32, req.w, req.h),
-            (Some(f), Some((_, Doc::Office(doc)))) => doc.render(f, req.page, req.w, req.h),
-            (None, _) => Err("WIC is unavailable".into()),
-            (_, None) => Err("the document didn't open".into()),
+            (Some(f), Some((_, Ok(doc)))) => doc.render(f, req.page, req.w, req.h),
+            (Some(_), Some((_, Err(e)))) => Err(e.clone()),
+            _ => Err("WIC is unavailable".into()),
         };
         if let Err(e) = &result {
             crate::trace::mark(format!("page {} FAIL: {e}", req.page + 1));

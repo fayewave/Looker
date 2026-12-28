@@ -1,12 +1,16 @@
 //! A page's drawing as bytes: recorded in one process and drawn again in another, still as vectors.
 //!
-//! Printing draws a Word document's or a presentation's page into a command list on the print device. The document is
-//! read in a decode host (officehost.rs), so the host draws the page into a command list of its own and reads that back
+//! Printing draws a document's page into a command list on the print device. The document is
+//! read in a decode host (dochost.rs), so the host draws the page into a command list of its own and reads that back
 //! call by call (`Recorder`: Direct2D streams a list to any `ID2D1CommandSink`), and Looker makes the same calls on its
 //! own device (`replay`). Text crosses as glyph runs with their font's file and the characters behind them, so it prints
 //! as text and stays searchable in a PDF.
 //!
-//! Only what `docx::draw_page` and `pptx::draw_page` use is carried. Anything else fails the recording.
+//! What `docx::draw_page`, `pptx::draw_page` and Windows' PDF renderer use is carried: the last nests lists in lists and
+//! brushes, brings a PDF's own fonts along, and blends and masks with Direct2D's effects. Anything else fails the
+//! recording (dochost.rs then sends the page as a picture).
+//!
+//! The bytes: how long the first part is (u64), then what the calls need (fonts, brushes, images...), then the calls.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,9 +21,9 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result as WinResult, implement};
+use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, Ref, Result as WinResult, implement};
 use windows_numerics::{Matrix3x2, Matrix4x4, Vector2};
 
 use crate::decodehost::wire::{R, W};
@@ -47,6 +51,12 @@ const POP_CLIP: u8 = 23;
 const PUSH_LAYER: u8 = 24;
 const POP_LAYER: u8 = 25;
 const DRAW_IMAGE: u8 = 26;
+const FILL_MASK: u8 = 27;
+const BLEND_IMAGE: u8 = 28;
+const GRADIENT_MESH: u8 = 29;
+// More of what's needed: these two are images, numbered along with the bitmaps.
+const LIST: u8 = 5;
+const EFFECT: u8 = 6;
 
 // A geometry's parts.
 const FIGURE: u8 = 1;
@@ -56,8 +66,21 @@ const FLAGS: u8 = 4;
 const END_FIGURE: u8 = 5;
 const END: u8 = 0;
 
-/// No brush, style or bitmap.
+/// No brush, style or image.
 const NONE: u32 = u32::MAX;
+
+/// How deep lists and effects may nest.
+const DEEPEST: u32 = 40;
+
+/// A bitmap format's bytes per pixel (None: it isn't carried).
+fn pixel_size(f: DXGI_FORMAT) -> Option<usize> {
+    match f {
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(4),
+        DXGI_FORMAT_A8_UNORM => Some(1),
+        DXGI_FORMAT_R16G16B16A16_FLOAT | DXGI_FORMAT_R16G16B16A16_UNORM => Some(8),
+        _ => None,
+    }
+}
 
 fn err(e: windows::core::Error) -> String {
     e.message().to_string()
@@ -108,6 +131,8 @@ fn opt_rect(w: &mut W, r: *const D2D_RECT_F) {
 pub struct Recorder {
     d3d: ID3D11Device,
     dc: ID2D1DeviceContext,
+    /// Knows Direct2D's own effects and nobody else's (the recording one gets whatever a renderer registers).
+    plain: ID2D1Factory1,
 }
 
 impl Recorder {
@@ -117,9 +142,13 @@ impl Recorder {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None).map_err(err)?;
             let d3d = d3d.ok_or("no device")?;
             let dxgi: IDXGIDevice = d3d.cast().map_err(err)?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).map_err(err)?;
+            if let Ok(mt) = d3d.GetImmediateContext().and_then(|c| c.cast::<ID3D11Multithread>()) {
+                let _ = mt.SetMultithreadProtected(true); // (Windows' PDF renderer)
+            }
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None).map_err(err)?;
             let dc = factory.CreateDevice(&dxgi).and_then(|d| d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)).map_err(err)?;
-            Ok(Recorder { d3d, dc })
+            let plain = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).map_err(err)?;
+            Ok(Recorder { d3d, dc, plain })
         }
     }
 
@@ -128,7 +157,7 @@ impl Recorder {
         self.record_as(draw, false)
     }
 
-    /// `outlines`: every glyph as a shape, as one is whose font isn't a file.
+    /// `outlines`: every glyph as a shape, as one is whose font can't be read.
     fn record_as(&self, draw: impl FnOnce(&ID2D1DeviceContext) -> Result<(), String>, outlines: bool) -> Result<Vec<u8>, String> {
         unsafe {
             let list = self.dc.CreateCommandList().map_err(err)?;
@@ -140,10 +169,20 @@ impl Recorder {
             drawn?;
             ended?;
             list.Close().map_err(err)?;
-            let out = Rc::new(RefCell::new(Out { dc: self.dc.clone(), w: W::default(), fonts: Vec::new(), brushes: Vec::new(), bitmaps: Vec::new(), styles: Vec::new(), outlines }));
-            let sink: ID2D1CommandSink = Sink { out: out.clone() }.into();
+            let mut out = Out::new(&self.dc, &self.plain);
+            out.outlines = outlines;
+            out.res.u64(0); // (its length, once it's known)
+            let out = Rc::new(RefCell::new(out));
+            let sink: ID2D1CommandSink5 = Sink { out: out.clone() }.into();
             let streamed = list.Stream(&sink).map_err(err);
-            let bytes = std::mem::take(&mut out.borrow_mut().w.0);
+            let bytes = {
+                let mut o = out.borrow_mut();
+                let mut all = std::mem::take(&mut o.res.0);
+                let len = all.len() as u64 - 8;
+                all[..8].copy_from_slice(&len.to_le_bytes());
+                all.append(&mut o.w.0);
+                all
+            };
             drop((sink, out, list));
             // (Direct3D lets nothing go until its context is flushed.)
             if let Ok(c) = self.d3d.GetImmediateContext() {
@@ -169,16 +208,143 @@ unsafe fn a_point<I: Interface>(brush: &I, get: unsafe extern "system" fn(*mut s
 /// colour it changes between calls, so the same object isn't the same brush. (Fonts don't change, and are kept.)
 struct Out {
     dc: ID2D1DeviceContext,
+    plain: ID2D1Factory1,
+    /// What the calls need.
+    res: W,
+    /// The calls (of the list being read).
     w: W,
     fonts: Vec<(IDWriteFontFace, Option<u32>)>,
+    sent_fonts: Vec<Vec<u8>>,
     brushes: Vec<Vec<u8>>,
-    /// Where each one's bytes are.
-    bitmaps: Vec<std::ops::Range<usize>>,
+    /// How many images there are: bitmaps, lists and effects.
+    images: u32,
+    /// Where each one's bytes are, and its number.
+    bitmaps: Vec<(std::ops::Range<usize>, u32)>,
+    /// (Closed ones never change, and are kept.)
+    lists: Vec<(ID2D1CommandList, u32)>,
     styles: Vec<Vec<u8>>,
     outlines: bool,
+    depth: u32,
 }
 
 impl Out {
+    fn new(dc: &ID2D1DeviceContext, plain: &ID2D1Factory1) -> Out {
+        Out {
+            dc: dc.clone(),
+            plain: plain.clone(),
+            res: W::default(),
+            w: W::default(),
+            fonts: Vec::new(),
+            sent_fonts: Vec::new(),
+            brushes: Vec::new(),
+            images: 0,
+            bitmaps: Vec::new(),
+            lists: Vec::new(),
+            styles: Vec::new(),
+            outlines: false,
+            depth: 0,
+        }
+    }
+
+    fn next_image(&mut self) -> u32 {
+        self.images += 1;
+        self.images - 1
+    }
+
+    fn image(&mut self, i: &ID2D1Image) -> WinResult<u32> {
+        if self.depth >= DEEPEST {
+            return Err(unsupported("nesting this deep"));
+        }
+        if let Ok(b) = i.cast::<ID2D1Bitmap>() {
+            self.bitmap(&b)
+        } else if let Ok(l) = i.cast::<ID2D1CommandList>() {
+            self.list(&l)
+        } else if let Ok(e) = i.cast::<ID2D1Effect>() {
+            self.depth += 1;
+            let sent = self.effect(&e);
+            self.depth -= 1;
+            sent
+        } else {
+            Err(unsupported("image"))
+        }
+    }
+
+    /// A list within the page: read with a sink of its own, which takes this over meanwhile.
+    fn list(&mut self, l: &ID2D1CommandList) -> WinResult<u32> {
+        if let Some((_, i)) = self.lists.iter().find(|(o, _)| o == l) {
+            return Ok(*i);
+        }
+        let outer = std::mem::take(&mut self.w);
+        let blank = || Out::new(&self.dc, &self.plain);
+        let (stand_in, after) = (blank(), blank());
+        let shared = Rc::new(RefCell::new(std::mem::replace(self, stand_in)));
+        shared.borrow_mut().depth += 1;
+        let sink: ID2D1CommandSink5 = Sink { out: shared.clone() }.into();
+        let streamed = unsafe { l.Stream(&sink) };
+        drop(sink);
+        *self = shared.replace(after);
+        self.depth -= 1;
+        let calls = std::mem::replace(&mut self.w, outer);
+        streamed?;
+        self.res.u8(LIST);
+        self.res.u32(calls.0.len() as u32);
+        self.res.0.extend_from_slice(&calls.0);
+        let i = self.next_image();
+        self.lists.push((l.clone(), i));
+        Ok(i)
+    }
+
+    /// One of Direct2D's own effects: which, its settings, and the images it works on.
+    fn effect(&mut self, e: &ID2D1Effect) -> WinResult<u32> {
+        let mut w = W::default();
+        w.u8(EFFECT);
+        unsafe {
+            let mut id = [0u8; 16];
+            e.GetValue(D2D1_PROPERTY_CLSID.0 as u32, D2D1_PROPERTY_TYPE_CLSID, &mut id)?;
+            let guid: GUID = std::ptr::read_unaligned(id.as_ptr() as _);
+            if self.plain.GetEffectProperties(&guid).is_err() {
+                return Err(unsupported(&format!("effect {guid:?}")));
+            }
+            w.0.extend_from_slice(&id);
+            let mut settings = Vec::new();
+            for i in 0..e.GetPropertyCount() {
+                let kind = e.GetType(i);
+                let mut v = vec![0u8; e.GetValueSize(i) as usize];
+                if kind == D2D1_PROPERTY_TYPE_IUNKNOWN || kind == D2D1_PROPERTY_TYPE_COLOR_CONTEXT {
+                    let mut p = [0u8; size_of::<usize>()];
+                    e.GetValue(i, kind, &mut p)?;
+                    if let Some(object) = std::mem::transmute::<[u8; size_of::<usize>()], Option<IUnknown>>(p) {
+                        drop(object);
+                        return Err(unsupported(&format!("a setting of effect {guid:?}")));
+                    }
+                    continue;
+                }
+                if !v.is_empty() {
+                    e.GetValue(i, kind, &mut v)?;
+                }
+                settings.push((i, kind, v));
+            }
+            w.u32(settings.len() as u32);
+            for (i, kind, v) in settings {
+                w.u32(i);
+                w.i32(kind.0);
+                w.u32(v.len() as u32);
+                w.0.extend_from_slice(&v);
+            }
+            let n = e.GetInputCount();
+            w.u32(n);
+            for i in 0..n {
+                let input = match e.GetInput(i) {
+                    Ok(image) => self.image(&image)?,
+                    Err(_) => NONE,
+                };
+                w.u32(input);
+            }
+        }
+        self.res.0.append(&mut w.0);
+        Ok(self.next_image())
+    }
+
     fn brush(&mut self, b: &ID2D1Brush) -> WinResult<u32> {
         let mut w = W::default();
         w.u8(BRUSH);
@@ -209,6 +375,24 @@ impl Out {
                 w.f32(r.GetRadiusX());
                 w.f32(r.GetRadiusY());
                 stops(&mut w, &r.GetGradientStopCollection()?);
+            } else if let Ok(i) = b.cast::<ID2D1ImageBrush>() {
+                let image = match i.GetImage() {
+                    Ok(image) => self.image(&image)?,
+                    Err(_) => NONE,
+                };
+                w.u8(3);
+                w.u32(image);
+                rect(&mut w, &i.GetSourceRectangle());
+                for v in [i.GetExtendModeX().0, i.GetExtendModeY().0, i.GetInterpolationMode().0] {
+                    w.i32(v);
+                }
+            } else if let Ok(i) = b.cast::<ID2D1BitmapBrush1>() {
+                let image = self.bitmap(&i.GetBitmap()?)?;
+                w.u8(4);
+                w.u32(image);
+                for v in [i.GetExtendModeX().0, i.GetExtendModeY().0, i.GetInterpolationMode1().0] {
+                    w.i32(v);
+                }
             } else {
                 return Err(unsupported("brush"));
             }
@@ -217,7 +401,7 @@ impl Out {
             b.GetTransform(&mut m);
             matrix(&mut w, &m);
         }
-        Ok(once(&mut self.brushes, &mut self.w, w))
+        Ok(once(&mut self.brushes, &mut self.res, w))
     }
 
     fn opt_brush(&mut self, b: Option<&ID2D1Brush>) -> WinResult<u32> {
@@ -242,45 +426,51 @@ impl Out {
             for d in dashes {
                 w.f32(d);
             }
+            // (A line as wide whatever the transform, or as thin as can be.)
+            w.i32(s.cast::<ID2D1StrokeStyle1>().map_or(D2D1_STROKE_TRANSFORM_TYPE_NORMAL, |s| s.GetStrokeTransformType()).0);
         }
-        Ok(once(&mut self.styles, &mut self.w, w))
+        Ok(once(&mut self.styles, &mut self.res, w))
     }
 
     fn bitmap(&mut self, b: &ID2D1Bitmap) -> WinResult<u32> {
-        let start = self.w.0.len();
+        let start = self.res.0.len();
         unsafe {
             let (size, format) = (b.GetPixelSize(), b.GetPixelFormat());
-            if format.format != DXGI_FORMAT_B8G8R8A8_UNORM || format.alphaMode != D2D1_ALPHA_MODE_PREMULTIPLIED {
-                return Err(unsupported("bitmap"));
-            }
+            let Some(each) = pixel_size(format.format) else { return Err(unsupported("bitmap")) };
             let (mut dx, mut dy) = (96.0, 96.0);
             b.GetDpi(&mut dx, &mut dy);
             let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: dx, dpiY: dy, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, colorContext: std::mem::ManuallyDrop::new(None) };
             let copy = self.dc.CreateBitmap(size, None, 0, &props)?;
             copy.CopyFromBitmap(None, b, None)?;
             let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
-            let row = size.width as usize * 4;
-            self.w.u8(BITMAP);
-            self.w.u32(size.width);
-            self.w.u32(size.height);
-            self.w.f32(dx);
-            self.w.f32(dy);
-            self.w.0.reserve(row * size.height as usize);
+            let row = size.width as usize * each;
+            let w = &mut self.res;
+            w.u8(BITMAP);
+            w.i32(format.format.0);
+            w.i32(format.alphaMode.0);
+            w.u32(size.width);
+            w.u32(size.height);
+            w.f32(dx);
+            w.f32(dy);
+            w.0.reserve(row * size.height as usize);
             for y in 0..size.height as usize {
-                self.w.0.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), row));
+                w.0.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), row));
             }
             copy.Unmap()?;
         }
-        let all = &self.w.0;
-        if let Some(i) = self.bitmaps.iter().position(|b| all[b.clone()] == all[start..]) {
-            self.w.0.truncate(start);
-            return Ok(i as u32);
+        let all = &self.res.0;
+        if let Some((_, i)) = self.bitmaps.iter().find(|(b, _)| all[b.clone()] == all[start..]) {
+            let i = *i;
+            self.res.0.truncate(start);
+            return Ok(i);
         }
-        self.bitmaps.push(start..all.len());
-        Ok(self.bitmaps.len() as u32 - 1)
+        let end = all.len();
+        let i = self.next_image();
+        self.bitmaps.push((start..end, i));
+        Ok(i)
     }
 
-    /// The font by its file; None when it isn't one file on this computer.
+    /// The font, by its file when it's one on this computer, else (a PDF's own) with its bytes. None when it can't be had.
     fn font(&mut self, face: &IDWriteFontFace) -> Option<u32> {
         if self.outlines {
             return None;
@@ -288,28 +478,42 @@ impl Out {
         if let Some((_, i)) = self.fonts.iter().find(|(o, _)| o == face) {
             return *i;
         }
-        let i = self.fonts.iter().filter(|(_, i)| i.is_some()).count() as u32;
-        let sent = font_file(face).map(|path| {
-            self.w.u8(FONT);
-            self.w.u32(path.len() as u32);
-            for u in path {
-                self.w.u16(u);
+        let mut w = W::default();
+        w.u8(FONT);
+        let known = match font_file(face) {
+            Some(FontFile::Path(path)) => {
+                w.u8(0);
+                w.u32(path.len() as u32);
+                for u in path {
+                    w.u16(u);
+                }
+                true
             }
+            Some(FontFile::Bytes(bytes)) => {
+                w.u8(1);
+                w.i32(unsafe { face.GetType() }.0);
+                w.u32(bytes.len() as u32);
+                w.0.extend_from_slice(&bytes);
+                true
+            }
+            None => false,
+        };
+        let sent = known.then(|| {
             unsafe {
-                self.w.u32(face.GetIndex());
-                self.w.i32(face.GetSimulations().0);
+                w.u32(face.GetIndex());
+                w.i32(face.GetSimulations().0);
                 let axes = face.cast::<IDWriteFontFace5>().ok().filter(|f| f.HasVariations().as_bool()).and_then(|f| {
                     let mut v = vec![DWRITE_FONT_AXIS_VALUE::default(); f.GetFontAxisValueCount() as usize];
                     f.GetFontAxisValues(&mut v).ok().map(|()| v)
                 });
                 let axes = axes.unwrap_or_default();
-                self.w.u32(axes.len() as u32);
+                w.u32(axes.len() as u32);
                 for a in axes {
-                    self.w.u32(a.axisTag.0);
-                    self.w.f32(a.value);
+                    w.u32(a.axisTag.0);
+                    w.f32(a.value);
                 }
             }
-            i
+            once(&mut self.sent_fonts, &mut self.res, w)
         });
         self.fonts.push((face.clone(), sent));
         sent
@@ -335,8 +539,13 @@ fn once(sent: &mut Vec<Vec<u8>>, out: &mut W, w: W) -> u32 {
     sent.len() as u32 - 1
 }
 
-/// The font's file, when it's one on this computer.
-fn font_file(face: &IDWriteFontFace) -> Option<Vec<u16>> {
+enum FontFile {
+    Path(Vec<u16>),
+    Bytes(Vec<u8>),
+}
+
+/// The font's file (None when it's in several, or can't be read).
+fn font_file(face: &IDWriteFontFace) -> Option<FontFile> {
     unsafe {
         let mut n = 0u32;
         face.GetFiles(&mut n, None).ok()?;
@@ -346,14 +555,26 @@ fn font_file(face: &IDWriteFontFace) -> Option<Vec<u16>> {
         let mut file: Option<IDWriteFontFile> = None;
         face.GetFiles(&mut n, Some(&mut file)).ok()?;
         let file = file?;
-        let loader: IDWriteLocalFontFileLoader = file.GetLoader().ok()?.cast().ok()?;
+        let loader = file.GetLoader().ok()?;
         let (mut key, mut size) = (std::ptr::null_mut(), 0u32);
         file.GetReferenceKey(&mut key, &mut size).ok()?;
-        let len = loader.GetFilePathLengthFromKey(key, size).ok()?;
-        let mut path = vec![0u16; len as usize + 1];
-        loader.GetFilePathFromKey(key, size, &mut path).ok()?;
-        path.truncate(len as usize);
-        Some(path)
+        if let Ok(local) = loader.cast::<IDWriteLocalFontFileLoader>() {
+            let len = local.GetFilePathLengthFromKey(key, size).ok()?;
+            let mut path = vec![0u16; len as usize + 1];
+            local.GetFilePathFromKey(key, size, &mut path).ok()?;
+            path.truncate(len as usize);
+            return Some(FontFile::Path(path));
+        }
+        let stream = loader.CreateStreamFromKey(key, size).ok()?;
+        let len = stream.GetFileSize().ok()?;
+        if len == 0 || len > 256 << 20 {
+            return None;
+        }
+        let (mut start, mut held) = (std::ptr::null_mut(), std::ptr::null_mut());
+        stream.ReadFileFragment(&mut start, 0, len, &mut held).ok()?;
+        let bytes = std::slice::from_raw_parts(start as *const u8, len as usize).to_vec();
+        stream.ReleaseFileFragment(held);
+        Some(FontFile::Bytes(bytes))
     }
 }
 
@@ -416,8 +637,9 @@ impl ID2D1SimplifiedGeometrySink_Impl for Figures_Impl {
     }
 }
 
-/// Takes a command list's calls.
-#[implement(ID2D1CommandSink)]
+/// Takes a command list's calls. (Every version of it: Direct2D draws something plainer, or nothing, for a sink that
+/// hasn't got the call: a blend as if it were none.)
+#[implement(ID2D1CommandSink5)]
 struct Sink {
     out: Rc<RefCell<Out>>,
 }
@@ -499,6 +721,7 @@ impl ID2D1CommandSink_Impl for Sink_Impl {
                 sink.Close()?;
                 o.w.u8(FILL);
                 o.w.u32(b);
+                o.w.u32(NONE);
                 return o.geometry(&path.cast()?, Some(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: origin.X, M32: origin.Y }));
             };
             let w = &mut o.w;
@@ -594,13 +817,12 @@ impl ID2D1CommandSink_Impl for Sink_Impl {
         Ok(())
     }
 
-    /// An emoji: its picture, as a bitmap.
+    /// An emoji (its picture, a bitmap), or a list or an effect of the PDF renderer's.
     fn DrawImage(&self, image: Ref<ID2D1Image>, offset: *const Vector2, part: *const D2D_RECT_F, mode: D2D1_INTERPOLATION_MODE, composite: D2D1_COMPOSITE_MODE) -> WinResult<()> {
-        let Ok(bitmap) = image.ok()?.cast::<ID2D1Bitmap>() else { return Err(unsupported("DrawImage")) };
         let o = &mut *self.out.borrow_mut();
-        let b = o.bitmap(&bitmap)?;
+        let i = o.image(image.ok()?)?;
         o.w.u8(DRAW_IMAGE);
-        o.w.u32(b);
+        o.w.u32(i);
         o.w.i32(mode.0);
         o.w.i32(composite.0);
         point(&mut o.w, &unsafe { offset.as_ref() }.copied().unwrap_or_default());
@@ -616,18 +838,23 @@ impl ID2D1CommandSink_Impl for Sink_Impl {
         Err(unsupported("FillMesh"))
     }
 
-    fn FillOpacityMask(&self, _mask: Ref<ID2D1Bitmap>, _brush: Ref<ID2D1Brush>, _dest: *const D2D_RECT_F, _source: *const D2D_RECT_F) -> WinResult<()> {
-        Err(unsupported("FillOpacityMask"))
+    fn FillOpacityMask(&self, mask: Ref<ID2D1Bitmap>, brush: Ref<ID2D1Brush>, dest: *const D2D_RECT_F, source: *const D2D_RECT_F) -> WinResult<()> {
+        let o = &mut *self.out.borrow_mut();
+        let (m, b) = (o.bitmap(mask.ok()?)?, o.brush(brush.ok()?)?);
+        o.w.u8(FILL_MASK);
+        o.w.u32(m);
+        o.w.u32(b);
+        opt_rect(&mut o.w, dest);
+        opt_rect(&mut o.w, source);
+        Ok(())
     }
 
     fn FillGeometry(&self, g: Ref<ID2D1Geometry>, brush: Ref<ID2D1Brush>, opacity: Ref<ID2D1Brush>) -> WinResult<()> {
-        if opacity.is_some() {
-            return Err(unsupported("FillGeometry"));
-        }
         let o = &mut *self.out.borrow_mut();
-        let b = o.brush(brush.ok()?)?;
+        let (b, faded) = (o.brush(brush.ok()?)?, o.opt_brush(opacity.as_ref())?);
         o.w.u8(FILL);
         o.w.u32(b);
+        o.w.u32(faded);
         o.geometry(g.ok()?, None)
     }
 
@@ -682,6 +909,65 @@ impl ID2D1CommandSink_Impl for Sink_Impl {
     }
 }
 
+impl ID2D1CommandSink1_Impl for Sink_Impl {
+    fn SetPrimitiveBlend1(&self, blend: D2D1_PRIMITIVE_BLEND) -> WinResult<()> {
+        self.SetPrimitiveBlend(blend)
+    }
+}
+
+impl ID2D1CommandSink2_Impl for Sink_Impl {
+    fn DrawInk(&self, _ink: Ref<ID2D1Ink>, _brush: Ref<ID2D1Brush>, _style: Ref<ID2D1InkStyle>) -> WinResult<()> {
+        Err(unsupported("DrawInk"))
+    }
+
+    fn DrawGradientMesh(&self, mesh: Ref<ID2D1GradientMesh>) -> WinResult<()> {
+        let mesh = mesh.ok()?;
+        unsafe {
+            let mut patches = vec![D2D1_GRADIENT_MESH_PATCH::default(); mesh.GetPatchCount() as usize];
+            if patches.is_empty() {
+                return Ok(());
+            }
+            mesh.GetPatches(0, &mut patches)?;
+            let w = &mut self.out.borrow_mut().w;
+            w.u8(GRADIENT_MESH);
+            w.u32(patches.len() as u32);
+            // (Numbers only, no padding.)
+            w.0.extend_from_slice(std::slice::from_raw_parts(patches.as_ptr() as *const u8, size_of_val(&patches[..])));
+        }
+        Ok(())
+    }
+
+    fn DrawGdiMetafile(&self, _file: Ref<ID2D1GdiMetafile>, _dest: *const D2D_RECT_F, _source: *const D2D_RECT_F) -> WinResult<()> {
+        Err(unsupported("DrawGdiMetafile"))
+    }
+}
+
+impl ID2D1CommandSink3_Impl for Sink_Impl {
+    fn DrawSpriteBatch(&self, _sprites: Ref<ID2D1SpriteBatch>, _start: u32, _count: u32, _bitmap: Ref<ID2D1Bitmap>, _mode: D2D1_BITMAP_INTERPOLATION_MODE, _options: D2D1_SPRITE_OPTIONS) -> WinResult<()> {
+        Err(unsupported("DrawSpriteBatch"))
+    }
+}
+
+impl ID2D1CommandSink4_Impl for Sink_Impl {
+    fn SetPrimitiveBlend2(&self, blend: D2D1_PRIMITIVE_BLEND) -> WinResult<()> {
+        self.SetPrimitiveBlend(blend)
+    }
+}
+
+impl ID2D1CommandSink5_Impl for Sink_Impl {
+    fn BlendImage(&self, image: Ref<ID2D1Image>, blend: D2D1_BLEND_MODE, offset: *const Vector2, part: *const D2D_RECT_F, mode: D2D1_INTERPOLATION_MODE) -> WinResult<()> {
+        let o = &mut *self.out.borrow_mut();
+        let i = o.image(image.ok()?)?;
+        o.w.u8(BLEND_IMAGE);
+        o.w.u32(i);
+        o.w.i32(blend.0);
+        o.w.i32(mode.0);
+        point(&mut o.w, &unsafe { offset.as_ref() }.copied().unwrap_or_default());
+        opt_rect(&mut o.w, part);
+        Ok(())
+    }
+}
+
 // --- Drawing it again ---------------------------------------------------------------------------------
 
 fn r_point(r: &mut R) -> Option<Vector2> {
@@ -706,28 +992,42 @@ fn r_count(r: &mut R, each: usize) -> Option<usize> {
     (n.checked_mul(each)? <= r.0.len()).then_some(n)
 }
 
+/// A document's own fonts, kept from page to page: each is made once, and a print job holds it once.
+#[derive(Default)]
+pub struct Fonts(Vec<(Vec<u8>, IDWriteFontFace)>);
+
+/// Holds fonts made from bytes. (One for good: DirectWrite wants it registered for as long as any of them lives.)
+fn font_loader(write: &IDWriteFactory6) -> WinResult<IDWriteInMemoryFontFileLoader> {
+    struct Held(IDWriteInMemoryFontFileLoader);
+    // SAFETY: DirectWrite's objects are free-threaded.
+    unsafe impl Send for Held {}
+    unsafe impl Sync for Held {}
+    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let mut held = HELD.lock().unwrap();
+    if let Some(h) = &*held {
+        return Ok(h.0.clone());
+    }
+    unsafe {
+        let loader = write.CreateInMemoryFontFileLoader()?;
+        write.RegisterFontFileLoader(&loader)?;
+        *held = Some(Held(loader.clone()));
+        Ok(loader)
+    }
+}
+
 /// Draws a `record`ed page into `dc` (between its BeginDraw and EndDraw). The transform and the modes are left as they
 /// were.
-pub fn replay(dc: &ID2D1DeviceContext, bytes: &[u8]) -> Result<(), String> {
+pub fn replay(dc: &ID2D1DeviceContext, bytes: &[u8], fonts: &mut Fonts) -> Result<(), String> {
     unsafe {
         let mut before = Matrix3x2::identity();
         dc.GetTransform(&mut before);
         let modes = (dc.GetAntialiasMode(), dc.GetTextAntialiasMode(), dc.GetPrimitiveBlend());
-        let mut p = Player { dc, factory: dc.GetFactory().map_err(err)?, write: None, fonts: Vec::new(), brushes: Vec::new(), bitmaps: Vec::new(), styles: Vec::new(), open: Vec::new() };
+        let mut p = Player { factory: dc.GetFactory().and_then(|f| f.cast()).map_err(err)?, write: None, own: fonts, fonts: Vec::new(), brushes: Vec::new(), images: Vec::new(), styles: Vec::new(), depth: 0 };
         let mut r = R(bytes);
-        let mut done = Ok(());
-        while !r.0.is_empty() {
-            done = match p.step(&mut r) {
-                Some(Ok(())) => continue,
-                Some(Err(e)) => Err(err(e)),
-                None => Err("the page's drawing was garbled".to_string()),
-            };
-            break;
-        }
-        // (Whatever a broken one left open, else the whole print job fails.)
-        for layer in p.open.drain(..).rev() {
-            if layer { dc.PopLayer() } else { dc.PopAxisAlignedClip() }
-        }
+        let done = match r.u64().and_then(|n| r.0.split_at_checked(n as usize)) {
+            Some((needed, calls)) => p.run(dc, needed).and_then(|()| p.run(dc, calls)),
+            None => Err(GARBLED.to_string()),
+        };
         dc.SetTransform(&before);
         dc.SetAntialiasMode(modes.0);
         dc.SetTextAntialiasMode(modes.1);
@@ -736,21 +1036,44 @@ pub fn replay(dc: &ID2D1DeviceContext, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+const GARBLED: &str = "the page's drawing was garbled";
+
 struct Player<'a> {
-    dc: &'a ID2D1DeviceContext,
-    factory: ID2D1Factory,
+    factory: ID2D1Factory1,
     write: Option<IDWriteFactory6>,
+    /// The document's own.
+    own: &'a mut Fonts,
     fonts: Vec<IDWriteFontFace>,
     brushes: Vec<ID2D1Brush>,
-    bitmaps: Vec<ID2D1Bitmap1>,
+    images: Vec<ID2D1Image>,
     styles: Vec<ID2D1StrokeStyle>,
-    /// The clips (false) and layers (true) pushed.
-    open: Vec<bool>,
+    depth: u32,
 }
 
 impl Player<'_> {
+    /// Every entry of `bytes`, drawn into `dc`.
+    unsafe fn run(&mut self, dc: &ID2D1DeviceContext, bytes: &[u8]) -> Result<(), String> {
+        let mut r = R(bytes);
+        // The clips (false) and layers (true) pushed.
+        let mut open = Vec::new();
+        let mut done = Ok(());
+        while !r.0.is_empty() {
+            done = match unsafe { self.step(dc, &mut open, &mut r) } {
+                Some(Ok(())) => continue,
+                Some(Err(e)) => Err(err(e)),
+                None => Err(GARBLED.to_string()),
+            };
+            break;
+        }
+        // (Whatever a broken one left open, else the whole print job fails.)
+        for layer in open.drain(..).rev() {
+            unsafe { if layer { dc.PopLayer() } else { dc.PopAxisAlignedClip() } }
+        }
+        done
+    }
+
     /// One entry: None when it's garbled.
-    unsafe fn step(&mut self, r: &mut R) -> Option<WinResult<()>> {
+    unsafe fn step(&mut self, dc: &ID2D1DeviceContext, open: &mut Vec<bool>, r: &mut R) -> Option<WinResult<()>> {
         macro_rules! ok {
             ($e:expr) => {
                 match $e {
@@ -759,12 +1082,16 @@ impl Player<'_> {
                 }
             };
         }
-        let dc = self.dc;
         unsafe {
             match r.u8()? {
                 FONT => {
-                    let n = r_count(r, 2)?;
-                    let path: Vec<u16> = (0..n).map(|_| r.u16()).chain([Some(0)]).collect::<Option<_>>()?;
+                    let whole = r.0;
+                    let from_path = r.u8()? == 0;
+                    let kind = if from_path { DWRITE_FONT_FACE_TYPE_UNKNOWN } else { DWRITE_FONT_FACE_TYPE(r.i32()?) };
+                    let n = r_count(r, if from_path { 2 } else { 1 })?;
+                    let path: Vec<u16> = if from_path { (0..n).map(|_| r.u16()).chain([Some(0)]).collect::<Option<_>>()? } else { Vec::new() };
+                    let bytes = if from_path { &[][..] } else { r.0.get(..n)? };
+                    r.0 = &r.0[bytes.len()..];
                     let (index, simulations) = (r.u32()?, DWRITE_FONT_SIMULATIONS(r.i32()?));
                     let n = r_count(r, 8)?;
                     let axes: Vec<DWRITE_FONT_AXIS_VALUE> = (0..n).map(|_| Some(DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG(r.u32()?), value: r.f32()? })).collect::<Option<_>>()?;
@@ -772,9 +1099,19 @@ impl Player<'_> {
                         self.write = Some(ok!(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)));
                     }
                     let write = self.write.as_ref()?;
-                    let file = ok!(write.CreateFontFileReference(PCWSTR(path.as_ptr()), None));
-                    let face = ok!(write.CreateFontFaceReference(&file, index, simulations, &axes).and_then(|f| f.CreateFontFace()));
-                    self.fonts.push(ok!(face.cast()));
+                    let entry = &whole[..whole.len() - r.0.len()];
+                    let face = if from_path {
+                        let file = ok!(write.CreateFontFileReference(PCWSTR(path.as_ptr()), None));
+                        ok!(write.CreateFontFaceReference(&file, index, simulations, &axes).and_then(|f| f.CreateFontFace()).and_then(|f| f.cast()))
+                    } else if let Some((_, f)) = self.own.0.iter().find(|(b, _)| b == entry) {
+                        f.clone()
+                    } else {
+                        let file = ok!(font_loader(write).and_then(|l| l.CreateInMemoryFontFileReference(write, bytes.as_ptr() as _, bytes.len() as u32, None)));
+                        let f = ok!(write.CreateFontFace(kind, &[Some(file)], index, simulations));
+                        self.own.0.push((entry.to_vec(), f.clone()));
+                        f
+                    };
+                    self.fonts.push(face);
                 }
                 BRUSH => {
                     let rt: &ID2D1RenderTarget = dc;
@@ -796,6 +1133,19 @@ impl Player<'_> {
                             let s = ok!(stops(r)?);
                             ok!(dc.CreateRadialGradientBrush(&props, None, &s).and_then(|b| b.cast()))
                         }
+                        3 => {
+                            let image = match r.u32()? {
+                                NONE => None,
+                                i => Some(self.images.get(i as usize)?),
+                            };
+                            let props = D2D1_IMAGE_BRUSH_PROPERTIES { sourceRectangle: r_rect(r)?, extendModeX: D2D1_EXTEND_MODE(r.i32()?), extendModeY: D2D1_EXTEND_MODE(r.i32()?), interpolationMode: D2D1_INTERPOLATION_MODE(r.i32()?) };
+                            ok!(dc.CreateImageBrush(image, &props, None).and_then(|b| b.cast()))
+                        }
+                        4 => {
+                            let image = ok!(self.images.get(r.u32()? as usize)?.cast::<ID2D1Bitmap>());
+                            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE(r.i32()?), extendModeY: D2D1_EXTEND_MODE(r.i32()?), interpolationMode: D2D1_INTERPOLATION_MODE(r.i32()?) };
+                            ok!(dc.CreateBitmapBrush(&image, Some(&props), None).and_then(|b| b.cast()))
+                        }
                         _ => return None,
                     };
                     b.SetOpacity(r.f32()?);
@@ -803,20 +1153,74 @@ impl Player<'_> {
                     self.brushes.push(b);
                 }
                 BITMAP => {
+                    let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT(r.i32()?), alphaMode: D2D1_ALPHA_MODE(r.i32()?) };
+                    let each = pixel_size(format.format)?;
                     let (width, height, dx, dy) = (r.u32()?, r.u32()?, r.f32()?, r.f32()?);
-                    let len = (width as usize).checked_mul(4)?.checked_mul(height as usize)?;
+                    let len = (width as usize).checked_mul(each)?.checked_mul(height as usize)?;
                     let px = r.0.get(..len)?;
-                    let props = D2D1_BITMAP_PROPERTIES1 {
-                        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                        dpiX: dx,
-                        dpiY: dy,
-                        ..Default::default()
-                    };
-                    self.bitmaps.push(ok!(dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(px.as_ptr() as _), width * 4, &props)));
+                    let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: dx, dpiY: dy, ..Default::default() };
+                    let b = ok!(dc.CreateBitmap(D2D_SIZE_U { width, height }, Some(px.as_ptr() as _), width * each as u32, &props));
+                    self.images.push(ok!(b.cast()));
                     r.0 = &r.0[len..];
                 }
+                LIST => {
+                    let n = r_count(r, 1)?;
+                    let (calls, rest) = r.0.split_at(n);
+                    r.0 = rest;
+                    if self.depth >= DEEPEST {
+                        return None;
+                    }
+                    // (On a context of its own: `dc` may have clips open.)
+                    let on = ok!(dc.GetDevice().and_then(|d| d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)));
+                    let list = ok!(on.CreateCommandList());
+                    on.SetTarget(&list);
+                    on.BeginDraw();
+                    self.depth += 1;
+                    let drawn = self.run(&on, calls);
+                    self.depth -= 1;
+                    let ended = on.EndDraw(None, None);
+                    on.SetTarget(None);
+                    if let Err(e) = drawn {
+                        return Some(Err(windows::core::Error::new(E_FAIL, e)));
+                    }
+                    ok!(ended);
+                    ok!(list.Close());
+                    self.images.push(ok!(list.cast()));
+                }
+                EFFECT => {
+                    let (id, rest) = r.0.split_at_checked(16)?;
+                    let id: GUID = std::ptr::read_unaligned(id.as_ptr() as _);
+                    r.0 = rest;
+                    let e = ok!(dc.CreateEffect(&id));
+                    for _ in 0..r_count(r, 12)? {
+                        let (i, kind) = (r.u32()?, D2D1_PROPERTY_TYPE(r.i32()?));
+                        if kind == D2D1_PROPERTY_TYPE_IUNKNOWN || kind == D2D1_PROPERTY_TYPE_COLOR_CONTEXT {
+                            return None; // (a pointer)
+                        }
+                        let n = r_count(r, 1)?;
+                        let (v, rest) = r.0.split_at(n);
+                        r.0 = rest;
+                        // Only what isn't so already: some can't be set.
+                        let mut now = vec![0u8; e.GetValueSize(i) as usize];
+                        let same = now.len() == v.len() && (v.is_empty() || e.GetValue(i, kind, &mut now).is_ok() && now == v);
+                        if !same {
+                            ok!(e.SetValue(i, kind, v));
+                        }
+                    }
+                    let n = r_count(r, 4)?;
+                    if n != e.GetInputCount() as usize {
+                        ok!(e.SetInputCount(n as u32));
+                    }
+                    for i in 0..n {
+                        match r.u32()? {
+                            NONE => {}
+                            input => e.SetInput(i as u32, self.images.get(input as usize)?, true),
+                        }
+                    }
+                    self.images.push(ok!(e.GetOutput()));
+                }
                 STYLE => {
-                    let props = D2D1_STROKE_STYLE_PROPERTIES {
+                    let mut props = D2D1_STROKE_STYLE_PROPERTIES1 {
                         startCap: D2D1_CAP_STYLE(r.i32()?),
                         endCap: D2D1_CAP_STYLE(r.i32()?),
                         dashCap: D2D1_CAP_STYLE(r.i32()?),
@@ -824,17 +1228,19 @@ impl Player<'_> {
                         dashStyle: D2D1_DASH_STYLE(r.i32()?),
                         miterLimit: r.f32()?,
                         dashOffset: r.f32()?,
+                        ..Default::default()
                     };
                     let n = r_count(r, 4)?;
                     let dashes: Vec<f32> = (0..n).map(|_| r.f32()).collect::<Option<_>>()?;
-                    self.styles.push(ok!(self.factory.CreateStrokeStyle(&props, (!dashes.is_empty()).then_some(&dashes[..]))));
+                    props.transformType = D2D1_STROKE_TRANSFORM_TYPE(r.i32()?);
+                    self.styles.push(ok!(self.factory.CreateStrokeStyle(&props, (!dashes.is_empty()).then_some(&dashes[..])).and_then(|s| s.cast())));
                 }
                 TRANSFORM => dc.SetTransform(&r_matrix(r)?),
                 ANTIALIAS => dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE(r.i32()?)),
                 TEXT_ANTIALIAS => dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE(r.i32()?)),
                 BLEND => dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND(r.i32()?)),
                 CLEAR => dc.Clear(Some(&r_colour(r)?)),
-                GLYPHS => return self.glyphs(r),
+                GLYPHS => return self.glyphs(dc, r),
                 LINE => {
                     let (b, s, width) = (self.brush(r)?, self.style(r)?, r.f32()?);
                     dc.DrawLine(r_point(r)?, r_point(r)?, &b, width, s.as_ref());
@@ -849,22 +1255,45 @@ impl Player<'_> {
                     dc.DrawRectangle(&r_rect(r)?, &b, width, s.as_ref());
                 }
                 DRAW_BITMAP => {
-                    let b = self.bitmaps.get(r.u32()? as usize)?;
+                    let b = &ok!(self.images.get(r.u32()? as usize)?.cast::<ID2D1Bitmap>());
                     let (opacity, mode) = (r.f32()?, D2D1_INTERPOLATION_MODE(r.i32()?));
                     let dest = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
                     let source = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
                     dc.DrawBitmap(b, dest.as_ref().map(|d| d as *const _), opacity, mode, source.as_ref().map(|s| s as *const _), None);
                 }
                 DRAW_IMAGE => {
-                    let b = self.bitmaps.get(r.u32()? as usize)?;
+                    let b = self.images.get(r.u32()? as usize)?;
                     let (mode, composite, offset) = (D2D1_INTERPOLATION_MODE(r.i32()?), D2D1_COMPOSITE_MODE(r.i32()?), r_point(r)?);
                     let part = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
                     dc.DrawImage(b, Some(&offset), part.as_ref().map(|p| p as *const _), mode, composite);
                 }
+                BLEND_IMAGE => {
+                    let i = self.images.get(r.u32()? as usize)?;
+                    let (blend, mode, offset) = (D2D1_BLEND_MODE(r.i32()?), D2D1_INTERPOLATION_MODE(r.i32()?), r_point(r)?);
+                    let part = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
+                    ok!(dc.cast::<ID2D1DeviceContext6>()).BlendImage(i, blend, Some(&offset), part.as_ref().map(|p| p as *const _), mode);
+                }
+                GRADIENT_MESH => {
+                    const EACH: usize = size_of::<D2D1_GRADIENT_MESH_PATCH>();
+                    let n = r_count(r, EACH)?;
+                    let (bytes, rest) = r.0.split_at(n * EACH);
+                    r.0 = rest;
+                    let patches: Vec<D2D1_GRADIENT_MESH_PATCH> = bytes.chunks_exact(EACH).map(|b| std::ptr::read_unaligned(b.as_ptr() as _)).collect();
+                    let on = ok!(dc.cast::<ID2D1DeviceContext2>());
+                    let mesh = ok!(on.CreateGradientMesh(&patches));
+                    on.DrawGradientMesh(&mesh);
+                }
                 FILL => {
-                    let b = self.brush(r)?;
+                    let (b, faded) = (self.brush(r)?, self.opt_brush(r)?);
                     let g = ok!(self.geometry(r)?);
-                    dc.FillGeometry(&g, &b, None);
+                    dc.FillGeometry(&g, &b, faded.as_ref());
+                }
+                FILL_MASK => {
+                    let mask = &ok!(self.images.get(r.u32()? as usize)?.cast::<ID2D1Bitmap>());
+                    let b = self.brush(r)?;
+                    let dest = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
+                    let source = if r.u8()? != 0 { Some(r_rect(r)?) } else { None };
+                    dc.FillOpacityMask(mask, &b, dest.as_ref().map(|d| d as *const _), source.as_ref().map(|s| s as *const _));
                 }
                 FILL_RECT => {
                     let b = self.brush(r)?;
@@ -873,20 +1302,17 @@ impl Player<'_> {
                 PUSH_CLIP => {
                     let (rc, mode) = (r_rect(r)?, D2D1_ANTIALIAS_MODE(r.i32()?));
                     dc.PushAxisAlignedClip(&rc, mode);
-                    self.open.push(false);
+                    open.push(false);
                 }
                 POP_CLIP => {
-                    if self.open.pop()? {
-                        self.open.push(true);
+                    if open.pop()? {
+                        open.push(true);
                         return None;
                     }
                     dc.PopAxisAlignedClip();
                 }
                 PUSH_LAYER => {
-                    let brush = match r.u32()? {
-                        NONE => None,
-                        i => Some(self.brushes.get(i as usize)?.clone()),
-                    };
+                    let brush = self.opt_brush(r)?;
                     let (bounds, mask_mode, mask, opacity, options) = (r_rect(r)?, D2D1_ANTIALIAS_MODE(r.i32()?), r_matrix(r)?, r.f32()?, D2D1_LAYER_OPTIONS1(r.i32()?));
                     let shape = if r.u8()? != 0 { Some(ok!(self.geometry(r)?)) } else { None };
                     let params = D2D1_LAYER_PARAMETERS1 {
@@ -900,11 +1326,11 @@ impl Player<'_> {
                     };
                     dc.PushLayer(&params, None);
                     drop((std::mem::ManuallyDrop::into_inner(params.geometricMask), std::mem::ManuallyDrop::into_inner(params.opacityBrush)));
-                    self.open.push(true);
+                    open.push(true);
                 }
                 POP_LAYER => {
-                    if !self.open.pop()? {
-                        self.open.push(false);
+                    if !open.pop()? {
+                        open.push(false);
                         return None;
                     }
                     dc.PopLayer();
@@ -917,6 +1343,13 @@ impl Player<'_> {
 
     fn brush(&self, r: &mut R) -> Option<ID2D1Brush> {
         self.brushes.get(r.u32()? as usize).cloned()
+    }
+
+    fn opt_brush(&self, r: &mut R) -> Option<Option<ID2D1Brush>> {
+        match r.u32()? {
+            NONE => Some(None),
+            i => Some(Some(self.brushes.get(i as usize)?.clone())),
+        }
     }
 
     fn style(&self, r: &mut R) -> Option<Option<ID2D1StrokeStyle>> {
@@ -959,7 +1392,7 @@ impl Player<'_> {
         }
     }
 
-    unsafe fn glyphs(&self, r: &mut R) -> Option<WinResult<()>> {
+    unsafe fn glyphs(&self, dc: &ID2D1DeviceContext, r: &mut R) -> Option<WinResult<()>> {
         let face = self.fonts.get(r.u32()? as usize)?;
         let brush = self.brush(r)?;
         let (origin, measuring) = (r_point(r)?, DWRITE_MEASURING_MODE(r.i32()?));
@@ -996,7 +1429,7 @@ impl Player<'_> {
                 }
             }
             let description = DWRITE_GLYPH_RUN_DESCRIPTION { localeName: PCWSTR(locale.as_ptr()), string: PCWSTR(text.as_ptr()), stringLength: text.len() as u32, clusterMap: clusters.as_ptr(), textPosition: at };
-            unsafe { self.dc.DrawGlyphRun(origin, &run, described.then_some(&description as *const _), &brush, measuring) };
+            unsafe { dc.DrawGlyphRun(origin, &run, described.then_some(&description as *const _), &brush, measuring) };
             Some(Ok(()))
         })();
         drop(std::mem::ManuallyDrop::into_inner(run.fontFace));
@@ -1105,6 +1538,105 @@ mod tests {
         Ok(())
     }
 
+    /// What Windows' PDF renderer adds to that: a tile and a fade as lists in brushes, a mask, a group of its own, a blend,
+    /// a patch of colours, an effect on a list, and a hairline.
+    fn nested(dc: &ID2D1DeviceContext) -> Result<(), String> {
+        unsafe {
+            let solid = |r, g, b| dc.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None).map_err(err);
+            let (ink, red) = (solid(0.1, 0.1, 0.2)?, solid(0.8, 0.1, 0.1)?);
+            let area = |left, top, right, bottom| D2D_RECT_F { left, top, right, bottom };
+            let at = |x, y| Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: x, M32: y };
+            let list = |draw: &dyn Fn(&ID2D1DeviceContext) -> Result<(), String>| -> Result<ID2D1CommandList, String> {
+                let on = dc.GetDevice().and_then(|d| d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)).map_err(err)?;
+                let l = on.CreateCommandList().map_err(err)?;
+                on.SetTarget(&l);
+                on.BeginDraw();
+                draw(&on)?;
+                on.EndDraw(None, None).map_err(err)?;
+                on.SetTarget(None);
+                l.Close().map_err(err)?;
+                Ok(l)
+            };
+            let tile = list(&|on| {
+                on.FillRectangle(&area(0.0, 0.0, 6.0, 6.0), &red);
+                on.FillRectangle(&area(6.0, 6.0, 12.0, 12.0), &ink);
+                Ok(())
+            })?;
+            let props = D2D1_IMAGE_BRUSH_PROPERTIES { sourceRectangle: area(0.0, 0.0, 12.0, 12.0), extendModeX: D2D1_EXTEND_MODE_WRAP, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let tiled = dc.CreateImageBrush(&tile, &props, None).map_err(err)?;
+            dc.FillRectangle(&area(10.0, 10.0, 110.0, 80.0), &tiled);
+            let format = |format| D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let grey: Vec<u8> = (0..32 * 32u32).map(|i| (i % 32 * 8) as u8).collect();
+            let mask = dc.CreateBitmap(D2D_SIZE_U { width: 32, height: 32 }, Some(grey.as_ptr() as _), 32, &format(DXGI_FORMAT_A8_UNORM)).map_err(err)?;
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            dc.FillOpacityMask(&mask, &red, Some(&area(120.0, 10.0, 190.0, 80.0)), None);
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let px: Vec<u8> = (0..16 * 16u32).flat_map(|i| [(i % 16 * 16) as u8, (i / 16 * 16) as u8, 200, 255]).collect();
+            let picture = dc.CreateBitmap(D2D_SIZE_U { width: 16, height: 16 }, Some(px.as_ptr() as _), 64, &format(DXGI_FORMAT_R8G8B8A8_UNORM)).map_err(err)?;
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_MIRROR, extendModeY: D2D1_EXTEND_MODE_WRAP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let papered = dc.CreateBitmapBrush(&picture, Some(&props), None).map_err(err)?;
+            dc.FillRectangle(&area(200.0, 10.0, 290.0, 80.0), &papered);
+            // Lists in a list, and one blended with what's under it.
+            let group = list(&|on| {
+                on.DrawImage(&tile, Some(&Vector2 { X: 4.0, Y: 4.0 }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                on.FillRectangle(&area(20.0, 0.0, 70.0, 50.0), &papered);
+                Ok(())
+            })?;
+            dc.PushAxisAlignedClip(&area(0.0, 100.0, 400.0, 190.0), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc.SetTransform(&at(10.0, 100.0));
+            dc.DrawImage(&group, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            dc.SetTransform(&at(100.0, 100.0));
+            dc.FillRectangle(&area(0.0, 0.0, 50.0, 40.0), &red);
+            dc.cast::<ID2D1DeviceContext6>().map_err(err)?.BlendImage(&group, D2D1_BLEND_MODE_MULTIPLY, None, None, D2D1_INTERPOLATION_MODE_LINEAR);
+            dc.PopAxisAlignedClip();
+            let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur).map_err(err)?;
+            blur.SetInput(0, &group, true);
+            blur.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &4f32.to_le_bytes()).map_err(err)?;
+            dc.SetTransform(&at(200.0, 100.0));
+            dc.DrawImage(&blur.GetOutput().map_err(err)?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            // A patch of colours, bent.
+            let p = |x: f32, y: f32| Vector2 { X: 300.0 + x * 30.0, Y: 100.0 + y * 30.0 + (x * 2.0).sin() * 6.0 };
+            let c = |r, g, b| D2D1_COLOR_F { r, g, b, a: 1.0 };
+            let patch = D2D1_GRADIENT_MESH_PATCH {
+                point00: p(0.0, 0.0), point01: p(1.0, 0.0), point02: p(2.0, 0.0), point03: p(3.0, 0.0),
+                point10: p(0.0, 1.0), point11: p(1.0, 1.0), point12: p(2.0, 1.0), point13: p(3.0, 1.0),
+                point20: p(0.0, 2.0), point21: p(1.0, 2.0), point22: p(2.0, 2.0), point23: p(3.0, 2.0),
+                point30: p(0.0, 3.0), point31: p(1.0, 3.0), point32: p(2.0, 3.0), point33: p(3.0, 3.0),
+                color00: c(1.0, 0.0, 0.0), color03: c(0.0, 1.0, 0.0), color30: c(1.0, 1.0, 0.0), color33: c(0.0, 0.0, 1.0),
+                topEdgeMode: D2D1_PATCH_EDGE_MODE_ANTIALIASED, leftEdgeMode: D2D1_PATCH_EDGE_MODE_ANTIALIASED, bottomEdgeMode: D2D1_PATCH_EDGE_MODE_ANTIALIASED, rightEdgeMode: D2D1_PATCH_EDGE_MODE_ANTIALIASED,
+            };
+            dc.SetTransform(&Matrix3x2::identity());
+            let on = dc.cast::<ID2D1DeviceContext2>().map_err(err)?;
+            on.DrawGradientMesh(&on.CreateGradientMesh(&[patch]).map_err(err)?);
+            // Faded by a list in a brush, as a soft mask is.
+            let fade = list(&|on| {
+                on.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                on.FillOpacityMask(&mask, &ink, Some(&area(10.0, 210.0, 110.0, 280.0)), None);
+                Ok(())
+            })?;
+            let props = D2D1_IMAGE_BRUSH_PROPERTIES { sourceRectangle: area(0.0, 0.0, 420.0, 300.0), extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: area(0.0, 200.0, 420.0, 300.0),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(dc.CreateImageBrush(&fade, &props, None).and_then(|b| b.cast()).map_err(err)?)),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            drop(std::mem::ManuallyDrop::into_inner(params.opacityBrush));
+            dc.FillRectangle(&area(0.0, 200.0, 200.0, 300.0), &tiled);
+            dc.PopLayer();
+            let hair: ID2D1Factory1 = dc.GetFactory().and_then(|f| f.cast()).map_err(err)?;
+            let hair = hair.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { miterLimit: 10.0, transformType: D2D1_STROKE_TRANSFORM_TYPE_HAIRLINE, ..Default::default() }, None).map_err(err)?;
+            dc.SetTransform(&Matrix3x2 { M11: 8.0, M12: 0.0, M21: 0.0, M22: 8.0, M31: 0.0, M32: 0.0 });
+            dc.DrawLine(Vector2 { X: 28.0, Y: 27.0 }, Vector2 { X: 50.0, Y: 34.0 }, &ink, 3.0, &hair);
+            dc.SetTransform(&Matrix3x2::identity());
+        }
+        Ok(())
+    }
+
     fn wic() -> IWICImagingFactory {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -1119,13 +1651,22 @@ mod tests {
 
     #[test]
     fn a_recorded_drawing_draws_the_same() {
+        same("page", scene);
+    }
+
+    #[test]
+    fn lists_blends_masks_and_effects_draw_the_same() {
+        same("nested", nested);
+    }
+
+    fn same(name: &str, scene: fn(&ID2D1DeviceContext) -> Result<(), String>) {
         let f = wic();
         let direct = pixels(&f, scene);
         let bytes = Recorder::new().unwrap().record(scene).unwrap();
-        let again = pixels(&f, |dc| replay(dc, &bytes));
+        let again = pixels(&f, |dc| replay(dc, &bytes, &mut Fonts::default()));
         if let Ok(dir) = std::env::var("LOOKER_DRAWING_OUT") {
             for (n, px) in [("direct", &direct), ("again", &again)] {
-                crate::imaging::wic::save_png(&f, &std::path::Path::new(&dir).join(format!("{n}.png")), W0, H0, px).unwrap();
+                crate::imaging::wic::save_png(&f, &std::path::Path::new(&dir).join(format!("{name}-{n}.png")), W0, H0, px).unwrap();
             }
         }
         assert!(direct.chunks_exact(4).filter(|p| p[..3] != [255, 255, 255]).count() > 8000, "the scene is drawn");
@@ -1146,7 +1687,7 @@ mod tests {
         };
         let direct = pixels(&f, text);
         let bytes = Recorder::new().unwrap().record_as(text, true).unwrap();
-        let again = pixels(&f, |dc| replay(dc, &bytes));
+        let again = pixels(&f, |dc| replay(dc, &bytes, &mut Fonts::default()));
         // Smoothed differently at the edges, but in the same place.
         let inked = direct.chunks_exact(4).filter(|p| p[0] < 128).count();
         assert!(inked > 1000);
@@ -1162,16 +1703,18 @@ mod tests {
     #[test]
     fn a_broken_drawing_fails_without_harm() {
         let f = wic();
-        let bytes = Recorder::new().unwrap().record(scene).unwrap();
-        for cut in [1, bytes.len() / 3, bytes.len() / 2, bytes.len() - 60, bytes.len() - 2] {
-            // (`pixels` checks that EndDraw still succeeds: nothing is left pushed.)
-            pixels(&f, |dc| {
-                let _ = replay(dc, &bytes[..cut]);
-                Ok(())
-            });
+        for scene in [scene, nested] {
+            let bytes = Recorder::new().unwrap().record(scene).unwrap();
+            for cut in [1, bytes.len() / 3, bytes.len() / 2, bytes.len() - 60, bytes.len() - 2] {
+                // (`pixels` checks that EndDraw still succeeds: nothing is left pushed.)
+                pixels(&f, |dc| {
+                    let _ = replay(dc, &bytes[..cut], &mut Fonts::default());
+                    Ok(())
+                });
+            }
         }
         pixels(&f, |dc| {
-            assert!(replay(dc, &[200, 1, 2]).is_err());
+            assert!(replay(dc, &[200, 1, 2], &mut Fonts::default()).is_err());
             Ok(())
         });
     }

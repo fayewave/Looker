@@ -650,47 +650,51 @@ mod tests {
     }
 }
 
-/// A Word document or a PowerPoint presentation: pages Looker lays out and draws itself. (The page thread and printing
-/// open one through `crate::officehost`, in a decode host.)
-pub enum OfficeDoc {
+/// A document of pages: a PDF, which Windows draws, or a Word document or a PowerPoint presentation, which Looker lays
+/// out and draws itself. (The page thread and printing open one through `crate::dochost`, in a decode host.)
+pub enum PagedDoc {
+    Pdf(pdf::PdfPages),
     Word(docx::WordDoc),
     Slides(pptx::Presentation),
 }
 
-impl OfficeDoc {
+impl PagedDoc {
     /// Whether the file is one of these.
     pub fn is(path: &Path) -> bool {
-        matches!(crate::format::sniff_file(path), Format::Docx | Format::Slides)
+        matches!(crate::format::sniff_file(path), Format::Pdf | Format::Docx | Format::Slides)
     }
 
-    /// The file as one of these, by what it is (None: neither).
-    pub fn open(path: &Path) -> Option<Result<OfficeDoc, String>> {
+    /// The file as one of these, by what it is.
+    pub fn open(path: &Path) -> Result<PagedDoc, String> {
         match crate::format::sniff_file(path) {
-            Format::Docx => Some(docx::open(path).map(OfficeDoc::Word)),
-            Format::Slides => Some(pptx::open(path).map(OfficeDoc::Slides)),
-            _ => None,
+            Format::Docx => docx::open(path).map(PagedDoc::Word),
+            Format::Slides => pptx::open(path).map(PagedDoc::Slides),
+            _ => pdf::PdfPages::open(path).map(PagedDoc::Pdf),
         }
     }
 
     pub fn page_sizes(&self) -> Vec<(f32, f32)> {
         match self {
-            OfficeDoc::Word(d) => d.page_sizes(),
-            OfficeDoc::Slides(d) => d.page_sizes(),
+            PagedDoc::Pdf(d) => d.page_sizes().to_vec(),
+            PagedDoc::Word(d) => d.page_sizes(),
+            PagedDoc::Slides(d) => d.page_sizes(),
         }
     }
 
     pub fn render(&self, f: &IWICImagingFactory, index: usize, w: u32, h: u32) -> Result<Vec<u8>, String> {
         match self {
-            OfficeDoc::Word(d) => docx::render(f, d, index, w, h),
-            OfficeDoc::Slides(d) => pptx::render(f, d, index, w, h),
+            PagedDoc::Pdf(d) => d.render(f, index, w, h),
+            PagedDoc::Word(d) => docx::render(f, d, index, w, h),
+            PagedDoc::Slides(d) => pptx::render(f, d, index, w, h),
         }
     }
 
     /// Page `index` drawn into `dc` under `base` (vectors: printing records it into a command list).
     pub fn draw_page(&self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, f: &IWICImagingFactory, index: usize, base: &windows_numerics::Matrix3x2) -> Result<(), String> {
         match self {
-            OfficeDoc::Word(d) => docx::draw_page(dc, f, d, index, base),
-            OfficeDoc::Slides(d) => pptx::draw_page(dc, f, d, index, base),
+            PagedDoc::Pdf(d) => d.draw_page(dc, index, base),
+            PagedDoc::Word(d) => docx::draw_page(dc, f, d, index, base),
+            PagedDoc::Slides(d) => pptx::draw_page(dc, f, d, index, base),
         }
     }
 }

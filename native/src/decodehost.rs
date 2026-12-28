@@ -11,7 +11,7 @@
 //! archive view's listing, thumbnails, extraction and adding files (app/archive.rs, app/extract.rs), the info
 //! card's and the explorer's metadata (metadata.rs, the explorer's columns), video and audio probes, an audio
 //! file's cover, a motion photo's video (vetted before its player opens it), playback and subtitles (sessions:
-//! mediahost.rs, subshost.rs), an open Word document's or presentation's pages (officehost.rs), the full-size pictures user actions work from and the 3D viewer's mesh (jobs.rs).
+//! mediahost.rs, subshost.rs), an open document's pages (dochost.rs), the full-size pictures user actions work from and the 3D viewer's mesh (jobs.rs).
 //!
 //! Looker's side keeps three sets of hosts (`Set`): MTA ones for decodes, archives and metadata, STA ones for
 //! thumbnails (shell thumbnail providers expect an apartment), and one STA host for icons (so icons never wait
@@ -78,7 +78,7 @@ enum Kind {
     Sta,
     /// Single-threaded apartment, one host: Windows' icons.
     Icons,
-    /// Multithreaded apartment: playback's sessions (mediahost.rs) and open documents (officehost.rs), one host each for
+    /// Multithreaded apartment: playback's sessions (mediahost.rs) and open documents (dochost.rs), one host each for
     /// as long as it's open.
     Media,
 }
@@ -1107,12 +1107,12 @@ pub fn host_main(sta: bool) {
         if kind == wire::RELEASE {
             continue; // (the section went above)
         }
-        // Playback's sessions (mediahost.rs) and an open document's (officehost.rs) answer call by call until closed.
-        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS || kind == crate::officehost::SESSION_OFFICE {
+        // Playback's sessions (mediahost.rs) and an open document's (dochost.rs) answer call by call until closed.
+        if kind == crate::mediahost::SESSION_VIDEO || kind == crate::mediahost::SESSION_AUDIO || kind == crate::mediahost::SESSION_WARM || kind == crate::subshost::SESSION_SUBS || kind == crate::dochost::SESSION_DOCUMENT {
             if kind == crate::subshost::SESSION_SUBS {
                 crate::subshost::serve(&mut r, &mut input, cancel);
-            } else if kind == crate::officehost::SESSION_OFFICE {
-                crate::officehost::serve(&mut r, &mut input);
+            } else if kind == crate::dochost::SESSION_DOCUMENT {
+                crate::dochost::serve(&mut r, &mut input);
             } else if kind == crate::mediahost::SESSION_VIDEO {
                 crate::mediahost::serve_video(&mut r, &mut input, cancel);
             } else if kind == crate::mediahost::SESSION_AUDIO {
@@ -1287,12 +1287,12 @@ fn test_hooks(path: &Path) {
     }
 }
 
-/// `unshare`, for officehost.rs: one run of `len` bytes.
+/// `unshare`, for dochost.rs: one run of `len` bytes.
 pub(crate) fn unshare_pub(child: &Child, handle: u64, len: usize) -> Option<Vec<u8>> {
     unshare(child, handle, &[len])?.pop()
 }
 
-/// `share`, for mediahost.rs and officehost.rs.
+/// `share`, for mediahost.rs and dochost.rs.
 pub(crate) fn share_pub(chunks: &[&[u8]]) -> Option<HANDLE> {
     share(chunks)
 }
