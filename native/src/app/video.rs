@@ -33,7 +33,7 @@ pub(super) static HW_FAILED: AtomicBool = AtomicBool::new(false);
 /// What a jump (Shift+Left/Right; J and L for sound) moves. Left/Right alone go to the previous/next file.
 const JUMP_US: i64 = 5_000_000;
 /// The bar fades this long after the pointer last moved, while the video plays.
-const BAR_IDLE: Duration = Duration::from_millis(2500);
+const BAR_IDLE: Duration = Duration::from_millis(1500);
 /// The speed menu's choices.
 pub(super) const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
