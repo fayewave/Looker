@@ -75,6 +75,8 @@ pub(super) enum Setting {
     /// Looker View's home page lists recent files (off clears the list).
     Recents,
     TaskbarIcon,
+    /// Appearance's Taskbar icon (`Settings::taskbar_icon`).
+    TaskbarColour,
     Checkerboard,
     CheckerboardVideo,
     Backdrop,
@@ -442,6 +444,10 @@ pub(super) fn choices(s: &Settings, which: Setting) -> (Vec<String>, usize) {
         Setting::Backdrop => (
             settings::Backdrop::ALL.iter().map(|b| b.label().to_string()).collect(),
             settings::Backdrop::ALL.iter().position(|b| *b == s.backdrop).unwrap_or(0),
+        ),
+        Setting::TaskbarColour => (
+            settings::TaskbarIcon::ALL.iter().map(|i| i.label().to_string()).collect(),
+            settings::TaskbarIcon::ALL.iter().position(|i| *i == s.taskbar_icon).unwrap_or(0),
         ),
         Setting::Zoom => (owned(&["The mouse pointer", "The middle of the view"]), s.zoom_center as usize),
         // The folder by its name once one is chosen; picking it again chooses another.
@@ -1184,6 +1190,7 @@ impl App {
                 self.apply_mica();
                 return;
             }
+            Setting::TaskbarColour => s.taskbar_icon = settings::TaskbarIcon::ALL[i.min(settings::TaskbarIcon::ALL.len() - 1)],
             Setting::DblPhoto => s.dblclick_photo_fullscreen = i == 1,
             Setting::DblVideo => s.dblclick_video_zoom = i == 1,
             Setting::SubDefault => s.subtitle_style_default = i.min(s.subtitle_styles.len() - 1),
@@ -2403,7 +2410,8 @@ impl App {
         }
         let st = self.state(id, open);
         let menu_open = matches!(&self.menu, Some((menus::MenuKind::Combo(c), _)) if *c == which);
-        ui::dropdown(g, r, value, &st, menu_open);
+        let draw = if which == Setting::TaskbarColour { ui::dropdown_filled } else { ui::dropdown };
+        draw(g, r, value, &st, menu_open);
         self.revert_button(g, r, Revert::Choice(which), open);
     }
 

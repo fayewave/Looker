@@ -2754,7 +2754,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let dpi = placement.dpi;
-        let (icon, small_icon) = taskicon::class_icons(dpi);
+        let (icon, small_icon) = taskicon::class_icons(dpi, settings.taskbar_icon);
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,

@@ -47,6 +47,10 @@ impl App {
         self.switch_setting(g, rows, "Sync with Windows theme", "", Setting::ThemeFollow, self.settings.themes_follow(), open);
         self.theme_row(g, rows, false, open);
         self.theme_row(g, rows, true, open);
+        rows.keys("taskbar icon logo colour color white black light dark alt tab");
+        // A folder's window has the folder's icon while that's on (taskicon.rs).
+        let hint = if self.settings.taskbar_folder_icon { "Explorer windows show their folder's icon instead" } else { "" };
+        self.combo_row(g, rows, "Taskbar icon", hint, Setting::TaskbarColour, open);
 
         rows.heading(g, "Size");
         rows.keys("font bigger smaller larger zoom scale");

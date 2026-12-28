@@ -315,6 +315,8 @@ pub struct Settings {
     /// Settings > Explorer: an explorer window's taskbar button (and Alt+Tab) shows its folder's icon (app/taskicon.rs);
     /// off, always Looker's.
     pub taskbar_folder_icon: bool,
+    /// Settings > Appearance: the colour of Looker's own icon there.
+    pub taskbar_icon: TaskbarIcon,
     /// Settings > Explorer: Windows' own items at the end of the explorer's right-click
     /// menus (app/shellitems.rs).
     pub shell_menu_items: bool,
@@ -705,6 +707,50 @@ impl StartAt {
     }
 }
 
+/// The colour of Looker's own icon on the taskbar (Settings > Appearance).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TaskbarIcon {
+    /// Black on a light taskbar, white on a dark one.
+    #[default]
+    Windows,
+    White,
+    Black,
+}
+
+impl TaskbarIcon {
+    /// As the Settings drop-down lists them.
+    pub const ALL: [TaskbarIcon; 3] = [TaskbarIcon::Windows, TaskbarIcon::White, TaskbarIcon::Black];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TaskbarIcon::Windows => "windows",
+            TaskbarIcon::White => "white",
+            TaskbarIcon::Black => "black",
+        }
+    }
+
+    pub fn parse(v: &str) -> TaskbarIcon {
+        TaskbarIcon::ALL.into_iter().find(|s| s.key() == v).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarIcon::Windows => "Follow Windows",
+            TaskbarIcon::White => "White",
+            TaskbarIcon::Black => "Black",
+        }
+    }
+
+    /// Whether it's the black one, with the taskbar light or not.
+    pub fn black(self, taskbar_light: bool) -> bool {
+        match self {
+            TaskbarIcon::Windows => taskbar_light,
+            TaskbarIcon::White => false,
+            TaskbarIcon::Black => true,
+        }
+    }
+}
+
 /// What Windows draws behind the window where Looker's frame is see-through (Settings > Appearance).
 /// Acrylic is glass: a blur of whatever is behind the window (other windows, a live wallpaper). Mica was offered
 /// too until 3.0.27.0: it only tints from Windows' own desktop wallpaper, never what's behind,
@@ -743,7 +789,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, explorer_stripes: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, index_kinds: crate::index::Kinds::DEFAULT, index_drives: Vec::new(), explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, explorer_stripes: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, taskbar_icon: TaskbarIcon::Windows, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, index_kinds: crate::index::Kinds::DEFAULT, index_drives: Vec::new(), explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
     }
 }
 
@@ -1160,6 +1206,7 @@ pub fn parse(text: &str) -> Settings {
             "menu_height" => s.menu_height = v.parse::<f32>().ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
             "palette_width" => s.palette_width = v.parse::<f32>().ok().filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0),
             "taskbar_folder_icon" => s.taskbar_folder_icon = v != "0",
+            "taskbar_icon" => s.taskbar_icon = TaskbarIcon::parse(v),
             "explorer_shell_items" => s.shell_menu_items = v != "0",
             "explorer_spring" => s.spring_folders = v != "0",
             "explorer_enter_search" => s.enter_searches = v != "0",
@@ -1494,6 +1541,7 @@ pub fn format(s: &Settings) -> String {
     out.push_str(&format!("menu_height={}\n", s.menu_height.round()));
     out.push_str(&format!("popup_height={}\n", s.popup_height.round()));
     out.push_str(&format!("taskbar_folder_icon={}\n", s.taskbar_folder_icon as i32));
+    out.push_str(&format!("taskbar_icon={}\n", s.taskbar_icon.key()));
     out.push_str(&format!("explorer_shell_items={}\n", s.shell_menu_items as i32));
     out.push_str(&format!("explorer_spring={}\n", s.spring_folders as i32));
     out.push_str(&format!("explorer_enter_search={}\n", s.enter_searches as i32));
@@ -1854,6 +1902,16 @@ mod tests {
         assert_eq!(parse("start_at=pc\n").start_at, StartAt::ThisPc);
     }
 
+    #[test]
+    fn the_taskbar_icon_follows_windows_unless_a_colour_is_picked() {
+        assert_eq!(parse("").taskbar_icon, TaskbarIcon::Windows);
+        for (icon, dark, light) in [(TaskbarIcon::Windows, false, true), (TaskbarIcon::White, false, false), (TaskbarIcon::Black, true, true)] {
+            let s = Settings { taskbar_icon: icon, ..Settings::default() };
+            assert_eq!(parse(&format(&s)).taskbar_icon, icon);
+            assert_eq!((icon.black(false), icon.black(true)), (dark, light));
+        }
+    }
+
     /// The text size was a percentage of 12 px until 4.0.2.0; 100 % takes the new default.
     #[test]
     fn text_size_from_the_old_scale() {
@@ -2056,6 +2114,7 @@ accent_custom=123456
             menu_height: 640.0,
             popup_height: 420.0,
             taskbar_folder_icon: false,
+            taskbar_icon: TaskbarIcon::Black,
             shell_menu_items: false,
             spring_folders: false,
             enter_searches: false,

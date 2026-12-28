@@ -1,7 +1,7 @@
 //! An explorer window's icon follows the place showing, as File Explorer's does on the taskbar and in Alt+Tab:
 //! a folder's or drive's own icon (Downloads' arrow, a cloud folder's logo), This PC's, the
 //! Recycle Bin's; anywhere else (a collection, a search) and in Looker View windows, Looker's own, white on a dark
-//! taskbar and black on a light one. The pixels come from `shell_icons` (looked up in the icon host, so other apps' icon handlers never load in Looker), made into
+//! taskbar and black on a light one, or the one picked in Settings > Appearance. The pixels come from `shell_icons` (looked up in the icon host, so other apps' icon handlers never load in Looker), made into
 //! icons here once both sizes are in.
 
 use super::*;
@@ -9,29 +9,30 @@ use crate::explorer::Place;
 use crate::shell_icons::{self, Kind, Lookup};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Whether the taskbar is light now, and whether it was when the window class got its icons.
+/// Whether the taskbar is light now, and whether the window class got the black icons.
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static CLASS_LIGHT: AtomicBool = AtomicBool::new(false);
+static CLASS_BLACK: AtomicBool = AtomicBool::new(false);
 
-/// Looker's own icon at `px`, for a light taskbar or a dark one.
-fn own_icon(px: i32, light: bool) -> Option<HICON> {
+/// Looker's own icon at `px`, black or white.
+fn own_icon(px: i32, black: bool) -> Option<HICON> {
     let icon = load_icon(APP_ICON, px)?;
-    if light { unsafe { blackened(icon) } } else { Some(icon) }
+    if black { unsafe { blackened(icon) } } else { Some(icon) }
 }
 
-/// The window classes' icons (big, small), for the taskbar as it is when Looker starts.
-pub(super) fn class_icons(dpi: u32) -> (HICON, HICON) {
+/// The window classes' icons (big, small), for the taskbar and the settings as they are when Looker starts.
+pub(super) fn class_icons(dpi: u32, setting: settings::TaskbarIcon) -> (HICON, HICON) {
     let light = crate::theme::taskbar_light();
+    let black = setting.black(light);
     LIGHT.store(light, Ordering::Relaxed);
-    CLASS_LIGHT.store(light, Ordering::Relaxed);
-    let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, dpi) }, light).unwrap_or_default();
+    CLASS_BLACK.store(black, Ordering::Relaxed);
+    let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, dpi) }, black).unwrap_or_default();
     (at(SM_CXICON), at(SM_CXSMICON))
 }
 
 /// The window icons set, and what for.
 pub(super) struct TaskIcon {
-    /// The taskbar they were set for.
-    light: bool,
+    /// Whether Looker's own was the black one as they were set.
+    black: bool,
     /// The place's icon applied (None: Looker's own, the class icon).
     shown: Option<Kind>,
     big: Option<HICON>,
@@ -42,7 +43,7 @@ pub(super) struct TaskIcon {
 
 impl Default for TaskIcon {
     fn default() -> Self {
-        TaskIcon { light: CLASS_LIGHT.load(Ordering::Relaxed), shown: None, big: None, small: None, bin: None }
+        TaskIcon { black: CLASS_BLACK.load(Ordering::Relaxed), shown: None, big: None, small: None, bin: None }
     }
 }
 
@@ -75,10 +76,15 @@ impl App {
         self.sync_task_icon();
     }
 
+    /// Whether Looker's own icon is the black one now.
+    fn icon_black(&self) -> bool {
+        self.settings.taskbar_icon.black(LIGHT.load(Ordering::Relaxed))
+    }
+
     /// Called as the title is: the window's icon to the place's, once its pixels are in (each arrival redraws).
     pub(super) fn sync_task_icon(&mut self) {
         let want = if self.view_only || !self.settings.taskbar_folder_icon { None } else { kind_of(self.explorer.place.as_ref()) };
-        if want == self.task_icon.shown && self.task_icon.light == LIGHT.load(Ordering::Relaxed) && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
+        if want == self.task_icon.shown && self.task_icon.black == self.icon_black() && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
             return;
         }
         let Some(kind) = want else {
@@ -111,13 +117,13 @@ impl App {
         })
     }
 
-    /// Looker's own icon: the class's, or one made here when the taskbar has changed colour since Looker started.
+    /// Looker's own icon: the class's, or one made here when its colour has changed since Looker started.
     fn set_own_icons(&mut self, kind: Option<Kind>) {
-        let light = LIGHT.load(Ordering::Relaxed);
-        if light == CLASS_LIGHT.load(Ordering::Relaxed) {
+        let black = self.icon_black();
+        if black == CLASS_BLACK.load(Ordering::Relaxed) {
             return self.set_task_icons(kind, None, None);
         }
-        let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, self.dpi) }, light);
+        let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, self.dpi) }, black);
         let (big, small) = (at(SM_CXICON), at(SM_CXSMICON));
         self.set_task_icons(kind, big, small);
     }
@@ -130,7 +136,8 @@ impl App {
             SendMessageW(self.hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(lp(small)));
         }
         // The old ones go once the window has the new.
-        let old = std::mem::replace(&mut self.task_icon, TaskIcon { light: LIGHT.load(Ordering::Relaxed), shown: kind, big, small, bin: None });
+        let black = self.icon_black();
+        let old = std::mem::replace(&mut self.task_icon, TaskIcon { black, shown: kind, big, small, bin: None });
         drop(old);
     }
 }

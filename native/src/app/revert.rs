@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn a_new_looker_has_nothing_to_revert() {
         let mut s = Settings::default();
-        let all = [Revert::TextSize, Revert::UiScale, Revert::Spacing, Revert::Slideshow, Revert::Volume, Revert::Scroll(0), Revert::Scroll(1), Revert::Choice(Setting::StartAt), Revert::Choice(Setting::Cache), Revert::Choice(Setting::VideoLoop), Revert::Switch(Setting::SearchIndex), Revert::Theme(0), Revert::Theme(CHIPS_VIEWER | CHIPS_DARK)];
+        let all = [Revert::TextSize, Revert::UiScale, Revert::Spacing, Revert::Slideshow, Revert::Volume, Revert::Scroll(0), Revert::Scroll(1), Revert::Choice(Setting::StartAt), Revert::Choice(Setting::Cache), Revert::Choice(Setting::VideoLoop), Revert::Choice(Setting::TaskbarColour), Revert::Switch(Setting::SearchIndex), Revert::Theme(0), Revert::Theme(CHIPS_VIEWER | CHIPS_DARK)];
         assert!(all.iter().all(|&w| !changed(&s, w)));
         // A folder chosen once but not in use is no change.
         s.start_folder = Some(PathBuf::from(r"D:\Photos"));

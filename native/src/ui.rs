@@ -2783,11 +2783,21 @@ impl<A: Copy> Menu<A> {
 
 /// A closed drop-down: the value and a chevron in a tonal box, a step stronger while hovered or its menu is open.
 pub fn dropdown(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
-    let t = theme::t();
     let step = if s.pressed { 2.0 } else if open { 1.0 } else { s.hover };
     if step > 0.0 {
-        g.fill_round(r, CONTROL_R, ghost_fill(t, step));
+        g.fill_round(r, CONTROL_R, ghost_fill(theme::t(), step));
     }
+    dropdown_value(g, r, value);
+}
+
+/// The same with its box always showing, for one beside others that do (Appearance's themes).
+pub fn dropdown_filled(g: &Gfx, r: D2D_RECT_F, value: &str, s: &State, open: bool) {
+    g.fill_round(r, CONTROL_R, control_fill_at(theme::t(), if s.pressed { 2.0 } else if open { 1.0 } else { s.hover }));
+    dropdown_value(g, r, value);
+}
+
+fn dropdown_value(g: &Gfx, r: D2D_RECT_F, value: &str) {
+    let t = theme::t();
     label(g, value, &g.fonts.body, rect(r.left + 10.0, r.top, (r.right - r.left - DROPDOWN_ROOM).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 24.0, r.top, 20.0, r.bottom - r.top), rgb(t.text), Align::Center);
 }
