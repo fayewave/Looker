@@ -19,6 +19,8 @@ use roxmltree::{Document as Xml, Node};
 
 use super::presets::{self, Guides, Pen};
 
+use crate::imaging::tabs::{Tab, TabKind};
+
 /// Past this a part isn't read (a zip bomb, or not a presentation Looker can draw in reasonable time).
 const MAX_PART: u64 = 64 << 20;
 /// Pictures past this many bytes in all are left as grey boxes.
@@ -173,8 +175,11 @@ pub struct Para {
     pub align: Align,
     /// Where the text starts, from the text box's left inset.
     pub mar_l: f32,
-    /// The first line's start relative to `mar_l` (negative: a hanging bullet).
+    /// The first line's start relative to `mar_l` (negative: a hanging bullet, or a hanging indent).
     pub indent: f32,
+    /// Its tab stops, from the text box's left inset, and how far apart they are past those.
+    pub tabs: Vec<Tab>,
+    pub default_tab: f32,
     pub bullet: Option<Bullet>,
     pub line: Spacing,
     pub before: Spacing,
@@ -876,6 +881,8 @@ struct PProps {
     align: Option<Align>,
     mar_l: Option<f32>,
     indent: Option<f32>,
+    tabs: Option<Vec<Tab>>,
+    default_tab: Option<f32>,
     line: Option<Spacing>,
     before: Option<Spacing>,
     after: Option<Spacing>,
@@ -892,6 +899,10 @@ impl PProps {
         self.align = o.align.or(self.align);
         self.mar_l = o.mar_l.or(self.mar_l);
         self.indent = o.indent.or(self.indent);
+        self.default_tab = o.default_tab.or(self.default_tab);
+        if o.tabs.is_some() {
+            self.tabs = o.tabs.clone();
+        }
         self.line = o.line.or(self.line);
         self.before = o.before.or(self.before);
         self.after = o.after.or(self.after);
@@ -959,6 +970,21 @@ fn read_pprops(n: Node, rels: &HashMap<String, (String, String)>) -> PProps {
         }),
         mar_l: fnum(n, "marL").map(emu),
         indent: fnum(n, "indent").map(emu),
+        default_tab: fnum(n, "defTabSz").map(emu),
+        tabs: ch(n, "tabLst").map(|l| {
+            let mut tabs: Vec<Tab> = kids(l)
+                .filter_map(|t| {
+                    let kind = match attr(t, "algn") {
+                        Some("ctr") => TabKind::Center,
+                        Some("r" | "dec") => TabKind::Right,
+                        _ => TabKind::Left,
+                    };
+                    Some(Tab { pos: emu(fnum(t, "pos")?), kind, dots: false })
+                })
+                .collect();
+            tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+            tabs
+        }),
         line: spacing(ch(n, "lnSpc")),
         before: spacing(ch(n, "spcBef")),
         after: spacing(ch(n, "spcAft")),
@@ -1980,6 +2006,8 @@ impl Reader<'_, '_> {
                 align: pp.align.unwrap_or_default(),
                 mar_l: pp.mar_l.unwrap_or(0.0),
                 indent: pp.indent.unwrap_or(0.0),
+                tabs: pp.tabs.clone().unwrap_or_default(),
+                default_tab: pp.default_tab.unwrap_or(emu(914400.0)),
                 bullet,
                 line,
                 before: pp.before.unwrap_or(Spacing::Pts(0.0)),

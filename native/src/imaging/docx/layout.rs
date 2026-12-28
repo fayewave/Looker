@@ -14,6 +14,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result as WinResult, implement, w};
 
 use super::model::*;
+use crate::imaging::tabs::{self, line_metrics};
 
 /// Past this the rest of the document is left off (a runaway layout, or a document no one reads in a viewer).
 const MAX_PAGES: usize = 3000;
@@ -147,9 +148,6 @@ fn spacer(w: f32, h: f32, base: f32) -> IDWriteInlineObject {
     // (A hanging indent's belongs to the first word, however long that is.)
     Spacer { w, h, base, nested: None, glue: w < 0.0 }.into()
 }
-
-/// A paragraph that wraps with more tabs than this keeps DirectWrite's (each takes a layout of its own to place).
-const MAX_WRAPPED_TABS: usize = 40;
 
 // --- Building a paragraph ---------------------------------------------------------------------------
 
@@ -442,85 +440,15 @@ impl<'d> Engine<'d> {
         unsafe { l3.SetLineSpacing(&spacing).map_err(err) }
     }
 
-    /// Each tab's width from the paragraph's stops (Word's measure: from the column's left edge), and whether dots fill it,
-    /// worked out on a one-line layout, or line by line when the paragraph wraps or breaks lines. None: plain tabs then.
+    /// Each tab's width from the paragraph's stops, and whether dots fill it. None: plain tabs.
     fn tab_widths(&mut self, p: &Para, b: &Building, left: f32, width: f32) -> Result<Option<Vec<(f32, bool)>>, String> {
-        let tabs: Vec<usize> = b.objects.iter().filter(|(_, o)| matches!(o, Obj::Tab { .. })).map(|(at, _)| *at).collect();
-        if tabs.is_empty() || p.props.rtl == Some(true) {
+        let at: Vec<usize> = b.objects.iter().filter(|(_, o)| matches!(o, Obj::Tab { .. })).map(|(at, _)| *at).collect();
+        if at.is_empty() || p.props.rtl == Some(true) {
             return Ok(None);
         }
-        // Measured left aligned.
+        let stops = tabs::Stops { set: p.props.tabs.as_deref().unwrap_or_default(), default: self.doc.default_tab, left, hanging: p.props.first.unwrap_or(0.0) < 0.0 };
         let unaligned = Para { props: ParaProps { align: Some(Align::Left), ..p.props.clone() }, mark: p.mark.clone(), ..Default::default() };
-        if !b.has_break {
-            // On one endless line: where each tab starts with no room taken yet.
-            let (l, _) = self.layout_of(&unaligned, b, INF, Some(&vec![(0.0, false); tabs.len()]))?;
-            let mut end_m = DWRITE_TEXT_METRICS::default();
-            unsafe { l.GetMetrics(&mut end_m).map_err(err)? };
-            let end = end_m.widthIncludingTrailingWhitespace;
-            let mut widths = Vec::with_capacity(tabs.len());
-            // `shift`: how far the tabs so far have moved what follows them.
-            let mut shift = 0.0;
-            for (i, &at) in tabs.iter().enumerate() {
-                let x = x_at(&l, at, false);
-                let next = tabs.get(i + 1).map_or(end, |&n| x_at(&l, n, false));
-                let t = self.tab_to_stop(&p.props, left, x + shift + left, (next - x).max(0.0));
-                shift += t.0;
-                widths.push(t);
-            }
-            if end + shift <= width + 1.0 {
-                return Ok(Some(widths));
-            }
-        }
-        if tabs.len() > MAX_WRAPPED_TABS {
-            return Ok(None);
-        }
-        // Each in turn, on the line it's on once those before it have their widths.
-        let mut widths = vec![(0.0, false); tabs.len()];
-        for (i, &at) in tabs.iter().enumerate() {
-            let (l, _) = self.layout_of(&unaligned, b, width, Some(&widths))?;
-            let mut line_end = 0;
-            for m in line_metrics(&l) {
-                line_end += m.length as usize;
-                if line_end > at {
-                    break;
-                }
-            }
-            let x = x_at(&l, at, false);
-            let next = match tabs.get(i + 1) {
-                Some(&n) if n < line_end => x_at(&l, n, false),
-                _ => x_at(&l, line_end.max(at + 1) - 1, true),
-            };
-            let seg = (next - x).max(0.0);
-            let (w, dots) = self.tab_to_stop(&p.props, left, x + left, seg);
-            // (One past the edge ends its line; before a right-hand stop the text after it still has to fit.)
-            let room = if self.stop_after(&p.props, left, x + left).is_some_and(|s| s.kind != TabKind::Left) { width - x - seg } else { width - x };
-            widths[i] = (w.min(room - 0.05).max(0.0), dots);
-        }
-        Ok(Some(widths))
-    }
-
-    /// The paragraph's own stop after `here`: one it sets, or a hanging indent's edge.
-    fn stop_after(&self, pr: &ParaProps, left: f32, here: f32) -> Option<Tab> {
-        let set = pr.tabs.iter().flatten().find(|s| s.kind != TabKind::Clear && s.pos > here + 0.5).cloned();
-        let hung = pr.first.unwrap_or(0.0) < 0.0 && here < left - 0.5 && set.as_ref().is_none_or(|s| s.pos > left);
-        if hung { Some(Tab { pos: left, kind: TabKind::Left, dots: false }) } else { set }
-    }
-
-    /// How wide a tab at `here` is with `seg` of text after it, and whether dots fill it.
-    fn tab_to_stop(&self, pr: &ParaProps, left: f32, here: f32, seg: f32) -> (f32, bool) {
-        let def = self.doc.default_tab.max(6.0);
-        let (to, dots) = match self.stop_after(pr, left, here) {
-            Some(s) => (
-                match s.kind {
-                    TabKind::Right => s.pos - seg,
-                    TabKind::Center => s.pos - seg / 2.0,
-                    _ => s.pos,
-                },
-                s.dots,
-            ),
-            None => (((here / def).floor() + 1.0) * def, false),
-        };
-        ((to - here).max(0.0), dots)
+        tabs::widths(&at, b.has_break, width, &stops, &mut |w, tabs| Ok(self.layout_of(&unaligned, b, w.unwrap_or(INF), Some(tabs))?.0))
     }
 
     /// Lays a paragraph out in a column `column` wide.
@@ -659,29 +587,6 @@ fn snap_to_grid(l: &IDWriteTextLayout, pitch: f32) -> Result<(), String> {
         fontLineGapUsage: DWRITE_FONT_LINE_GAP_USAGE_DEFAULT,
     };
     unsafe { l3.SetLineSpacing(&spacing).map_err(err) }
-}
-
-/// Where a character starts (or ends) across.
-fn x_at(l: &IDWriteTextLayout, pos: usize, trailing: bool) -> f32 {
-    let (mut x, mut y) = (0.0, 0.0);
-    let mut m = DWRITE_HIT_TEST_METRICS::default();
-    unsafe {
-        let _ = l.HitTestTextPosition(pos as u32, trailing, &mut x, &mut y, &mut m);
-    }
-    x
-}
-
-fn line_metrics(l: &IDWriteTextLayout) -> Vec<DWRITE_LINE_METRICS> {
-    let mut n = 0u32;
-    unsafe {
-        let _ = l.GetLineMetrics(None, &mut n);
-        let mut v = vec![DWRITE_LINE_METRICS::default(); n as usize];
-        if l.GetLineMetrics(Some(&mut v), &mut n).is_err() {
-            return Vec::new();
-        }
-        v.truncate(n as usize);
-        v
-    }
 }
 
 fn first_baseline(l: &IDWriteTextLayout) -> Option<f32> {
@@ -1498,6 +1403,7 @@ pub fn lay_out(doc: &Document) -> Result<Laid, String> {
 #[cfg(test)]
 mod tests {
     use super::super::model::tests::{doc, package};
+    use crate::imaging::tabs::x_at;
     use super::*;
 
     fn laid(body: &str) -> Laid {

@@ -30,7 +30,7 @@ use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result as WinResult
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::pictures::Pictures;
-use super::{Decoded, VECTOR_MAX_EDGE};
+use super::{Decoded, VECTOR_MAX_EDGE, tabs};
 use model::{Align, Anchor, Arrow, Body, Cmd, Color, Dash, Fill, Kind, Line, Path as Outline, Spacing, Xf};
 
 /// The object replacement character: where the first line's indent, or raised text, sits in a layout's text.
@@ -80,7 +80,7 @@ fn shape_matrix(xf: &Xf, text: bool) -> Matrix3x2 {
     mul(&mul(&translate(-xf.w / 2.0, -xf.h / 2.0), &scale_rot), &translate(cx, cy))
 }
 
-// --- Inline objects: room before a paragraph's first line, and raised or lowered text ---------------
+// --- Inline objects: room before a paragraph's first line, tabs, and raised or lowered text ---------------
 
 #[implement(IDWriteInlineObject)]
 struct Spacer {
@@ -88,6 +88,8 @@ struct Spacer {
     h: f32,
     base: f32,
     nested: Option<IDWriteTextLayout>,
+    /// Never a line break either side (all but a tab).
+    glue: bool,
 }
 
 impl IDWriteInlineObject_Impl for Spacer_Impl {
@@ -104,12 +106,13 @@ impl IDWriteInlineObject_Impl for Spacer_Impl {
         Ok(DWRITE_OVERHANG_METRICS::default())
     }
     fn GetBreakConditions(&self, before: *mut DWRITE_BREAK_CONDITION, after: *mut DWRITE_BREAK_CONDITION) -> WinResult<()> {
+        let c = if self.glue { DWRITE_BREAK_CONDITION_MAY_NOT_BREAK } else { DWRITE_BREAK_CONDITION_NEUTRAL };
         unsafe {
             if !before.is_null() {
-                *before = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+                *before = c;
             }
             if !after.is_null() {
-                *after = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+                *after = c;
             }
         }
         Ok(())
@@ -258,12 +261,40 @@ impl Engine {
         }
     }
 
-    /// One paragraph at `width`, its first line pushed `spacer` further in.
+    /// One paragraph at `width`, its first line pushed `spacer` further in (or that far out, for a hanging indent).
     fn para_layout(&mut self, p: &model::Para, width: f32, wrap: bool, spacer: f32) -> Result<ParaLayout, String> {
+        let mut at = Vec::new();
+        let mut n = usize::from(spacer != 0.0);
+        let mut breaks = false;
+        for r in &p.runs {
+            if is_raised(r) {
+                n += 1;
+                continue;
+            }
+            for c in r.text.encode_utf16() {
+                if c == 9 {
+                    at.push(n);
+                }
+                breaks |= c == 0x2028;
+                n += 1;
+            }
+        }
+        if at.is_empty() {
+            return self.layout_with(p, width, wrap, spacer, None);
+        }
+        let stops = tabs::Stops { set: &p.tabs, default: p.default_tab, left: p.mar_l, hanging: p.indent < 0.0 };
+        let unaligned = model::Para { align: Align::Left, ..p.clone() };
+        let room = if wrap { width } else { INF };
+        let widths = tabs::widths(&at, breaks, room, &stops, &mut |w, tabs| Ok(self.layout_with(&unaligned, w.unwrap_or(INF), wrap, spacer, Some((&at, tabs)))?.layout))?;
+        self.layout_with(p, width, wrap, spacer, widths.as_ref().map(|w| (&at[..], &w[..])))
+    }
+
+    /// `para_layout` with the tabs at these places this wide (None: as DirectWrite has them).
+    fn layout_with(&mut self, p: &model::Para, width: f32, wrap: bool, spacer: f32, tabs: Option<(&[usize], &[(f32, bool)])>) -> Result<ParaLayout, String> {
         let first = p.runs.first().unwrap_or(&p.end);
         let format = self.format(&first.font, first.size, first.bold, first.italic)?;
         let mut text: Vec<u16> = Vec::new();
-        if spacer > 0.0 {
+        if spacer != 0.0 {
             text.push(OBJ);
         }
         let mut spans = Vec::new();
@@ -284,10 +315,20 @@ impl Engine {
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
                 Align::Justify => DWRITE_TEXT_ALIGNMENT_JUSTIFIED,
             });
-            let l = self.dw.CreateTextLayout(&text, &format, width.max(1.0), INF).map_err(err)?;
-            if spacer > 0.0 {
-                let obj: IDWriteInlineObject = Spacer { w: spacer, h: 0.0, base: 0.0, nested: None }.into();
+            let _ = format.SetIncrementalTabStop(p.default_tab.max(6.0));
+            // (`text` keeps its tabs: it's what's copied.)
+            let mut shown = text.clone();
+            for &at in tabs.iter().flat_map(|t| t.0) {
+                shown[at] = OBJ;
+            }
+            let l = self.dw.CreateTextLayout(&shown, &format, width.max(1.0), INF).map_err(err)?;
+            if spacer != 0.0 {
+                let obj: IDWriteInlineObject = Spacer { w: spacer, h: 0.0, base: 0.0, nested: None, glue: true }.into();
                 let _ = l.SetInlineObject(&obj, range(0, 1));
+            }
+            for (&at, &(w, _)) in tabs.iter().flat_map(|t| t.0.iter().zip(t.1)) {
+                let obj: IDWriteInlineObject = Spacer { w, h: 1.0, base: 1.0, nested: None, glue: false }.into();
+                let _ = l.SetInlineObject(&obj, range(at, 1));
             }
             let mut raised = Vec::new();
             let mut colors = Vec::new();
@@ -308,7 +349,7 @@ impl Engine {
                     own.GetMetrics(&mut m).map_err(err)?;
                     let up = pt(r.raise);
                     let base = first_baseline(&own).unwrap_or(m.height * 0.8) + up;
-                    let obj: IDWriteInlineObject = Spacer { w: m.widthIncludingTrailingWhitespace, h: m.height + up.max(0.0), base: base.max(1.0), nested: Some(own.clone()) }.into();
+                    let obj: IDWriteInlineObject = Spacer { w: m.widthIncludingTrailingWhitespace, h: m.height + up.max(0.0), base: base.max(1.0), nested: Some(own.clone()), glue: true }.into();
                     let _ = l.SetInlineObject(&obj, rg);
                     raised.push(Raised { at: s, layout: own, chars, color: r.color });
                 }
@@ -370,18 +411,13 @@ impl Engine {
                 }
                 None => None,
             };
-            let cont = p.mar_l;
+            // The first line starts after the bullet, or out by a hanging indent; an empty one has nothing to put out.
             let first_x = match &bullet {
-                Some((_, bw, _)) => (p.mar_l + p.indent + bw).max(p.mar_l),
-                None => p.mar_l + p.indent,
+                Some((_, bw, _)) => (p.indent + bw).max(0.0),
+                None if p.runs.iter().all(|r| r.text.is_empty()) => p.indent.max(0.0),
+                None => p.indent,
             };
-            let mut x = cont.min(first_x);
-            let mut laid = self.para_layout(p, avail - x, b.wrap, first_x - x)?;
-            if first_x < cont && line_count(&laid.layout) > 1 {
-                // DirectWrite has no hanging indent: a wrapped paragraph keeps its other lines right.
-                x = cont;
-                laid = self.para_layout(p, avail - x, b.wrap, 0.0)?;
-            }
+            let laid = self.para_layout(p, avail - p.mar_l, b.wrap, first_x)?;
             let ParaLayout { layout, chars, colors, highlights, raised } = laid;
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe {
@@ -392,7 +428,7 @@ impl Engine {
                 let base = first_baseline(&layout).unwrap_or(0.0) - first_baseline(&l).unwrap_or(0.0);
                 (l, li + p.mar_l + p.indent, y + base, c)
             });
-            out.push(LaidPara { layout, x: li + x, y, colors, highlights, bullet, chars, spaced, raised });
+            out.push(LaidPara { layout, x: li + p.mar_l, y, colors, highlights, bullet, chars, spaced, raised });
             y += m.height + gap(p.after);
             if i + 1 == b.paras.len() {
                 y -= gap(p.after);
@@ -497,25 +533,8 @@ fn is_raised(r: &model::Run) -> bool {
     r.raise != 0.0 && !r.text.is_empty() && !r.text.contains('\u{2028}')
 }
 
-fn line_count(l: &IDWriteTextLayout) -> u32 {
-    let mut n = 0u32;
-    unsafe {
-        let _ = l.GetLineMetrics(None, &mut n);
-    }
-    n
-}
-
 fn first_baseline(l: &IDWriteTextLayout) -> Option<f32> {
-    let mut n = 0u32;
-    unsafe {
-        let _ = l.GetLineMetrics(None, &mut n);
-        if n == 0 {
-            return None;
-        }
-        let mut lines = vec![DWRITE_LINE_METRICS::default(); n as usize];
-        l.GetLineMetrics(Some(&mut lines), &mut n).ok()?;
-        lines.first().map(|m| m.baseline)
-    }
+    tabs::line_metrics(l).first().map(|m| m.baseline)
 }
 
 // --- The presentation -------------------------------------------------------------------------------
@@ -1227,6 +1246,71 @@ mod tests {
             shift.push(m.baseline - first_baseline(&r.layout).unwrap());
         }
         assert!(shift[0] > 5.0 && shift[1] > 5.0 && shift[2] < -4.0, "{shift:?} on {line}");
+    }
+
+    /// A text box 700 wide at the slide's corner with no insets, holding these paragraphs: each one's line starts (first
+    /// letters) across, and the box's text.
+    fn starts(paras: &str) -> (Vec<Vec<f32>>, String) {
+        let s = model::tests::slide(&format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6667500" cy="952500"/></a:xfrm></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>{paras}</p:txBody></p:sp>"#
+        ));
+        let d = open_bytes(model::tests::package(&[s], &[])).unwrap();
+        let Laid::Text(l) = d.laid[0].last().unwrap() else { panic!() };
+        let at = l.paras.iter().map(|p| {
+            let mut from = 0;
+            tabs::line_metrics(&p.layout)
+                .iter()
+                .map(|m| {
+                    let first = from + usize::from(from == 0 && p.spaced);
+                    from += m.length as usize;
+                    p.x + tabs::x_at(&p.layout, first, false)
+                })
+                .collect()
+        });
+        let t = page_text(&d, 0).unwrap();
+        (at.collect(), t.text(0, t.len()))
+    }
+
+    #[test]
+    fn a_hanging_indent_starts_the_first_line_before_the_others() {
+        // 914400 = 96, 457200 = 48.
+        let para = |props: &str, t: &str| format!(r#"<a:p><a:pPr {props}><a:buNone/></a:pPr><a:r><a:t>{t}</a:t></a:r></a:p>"#);
+        let words = "hanging words ".repeat(20);
+        let (at, text) = starts(&(para(r#"marL="914400" indent="-457200""#, &words) + &para(r#"marL="914400" indent="-457200""#, &"A".repeat(200)) + &para(r#"marL="914400" indent="457200""#, &words) + &para(r#"marL="914400" indent="-457200""#, "short")));
+        for (p, first) in at.iter().zip([48.0, 48.0, 144.0, 48.0]) {
+            assert!((p[0] - first).abs() < 1.0, "{at:?}");
+            assert!(p[1..].iter().all(|x| (x - 96.0).abs() < 1.0), "{at:?}");
+        }
+        assert!(at[..3].iter().all(|p| p.len() > 2) && at[3].len() == 1, "{at:?}");
+        assert!(text.starts_with("hanging words hanging"));
+    }
+
+    #[test]
+    fn tabs_go_to_the_stops_a_paragraph_sets_and_its_indents_edge() {
+        let para = |props: &str, stops: &str, t: &str| format!(r#"<a:p><a:pPr {props}><a:buNone/>{stops}</a:pPr><a:r><a:t>{t}</a:t></a:r></a:p>"#);
+        let x = |props: &str, stops: &str, n: usize| {
+            let s = model::tests::slide(&format!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6667500" cy="952500"/></a:xfrm></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>{}</p:txBody></p:sp>"#,
+                para(props, stops, &format!("[1]\t{}", "meaning ".repeat(n)))
+            ));
+            let t = page_text(&open_bytes(model::tests::package(&[s], &[])).unwrap(), 0).unwrap();
+            assert!(t.text(0, t.len()).starts_with("[1]\tmeaning"));
+            t.chars[4].l
+        };
+        let hang = r#"marL="1371600" indent="-1371600""#;
+        for n in [1, 40] {
+            for (props, stops, to) in [
+                (hang, "", 144.0),
+                (hang, r#"<a:tabLst><a:tab pos="914400" algn="l"/></a:tabLst>"#, 96.0),
+                (hang, r#"<a:tabLst><a:tab pos="2743200" algn="l"/></a:tabLst>"#, 144.0),
+                ("", r#"<a:tabLst><a:tab pos="2743200" algn="l"/></a:tabLst>"#, 288.0),
+                ("", "", 96.0),
+                (r#"defTabSz="1828800""#, "", 192.0),
+            ] {
+                let at = x(props, stops, n);
+                assert!((at - to).abs() < 1.0, "{n} {props} {stops}: {at}, not {to}");
+            }
+        }
     }
 
     #[test]

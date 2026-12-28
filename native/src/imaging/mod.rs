@@ -23,6 +23,7 @@ pub mod sheet;
 mod raster;
 pub mod raw;
 pub mod svg;
+mod tabs;
 mod text;
 pub use text::{ansi as text_ansi, to_ansi};
 pub use gainmap::carry as carry_extras;

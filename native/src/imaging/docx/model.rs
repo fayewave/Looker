@@ -10,6 +10,8 @@ use std::io::{Cursor, Read};
 
 use roxmltree::{Document as Xml, Node};
 
+pub use crate::imaging::tabs::{Tab, TabKind};
+
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -130,27 +132,12 @@ pub struct ParaProps {
     pub border_bottom: Option<Option<Border>>,
     /// (numId, level); numId 0 = numbering turned off.
     pub num: Option<(u32, usize)>,
-    /// Custom tab stops: (position, right aligned?, leader dots?).
+    /// Custom tab stops.
     pub tabs: Option<Vec<Tab>>,
     /// Lines snap to the section's document grid (on unless a paragraph says otherwise).
     pub snap: Option<bool>,
     /// Right to left: it starts at the right, and its left indent is from there.
     pub rtl: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tab {
-    pub pos: f32,
-    pub kind: TabKind,
-    pub dots: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabKind {
-    Left,
-    Center,
-    Right,
-    Clear,
 }
 
 impl ParaProps {
