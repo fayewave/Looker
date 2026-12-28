@@ -56,6 +56,20 @@ pub struct Spec {
     ps: bool,
     /// C and C++: names ending in _t are types, ' separates digits.
     c: bool,
+    /// C#: raw strings, three quotes or more (with $s before them).
+    cs: bool,
+    /// Lua: [[ ]] and [==[ ]==] strings, and --[[ ]] comments.
+    lua: bool,
+    /// Ruby: regexes, %w() and the like, heredocs, =begin comments.
+    ruby: bool,
+    /// PHP: ?> ends the code; heredocs.
+    php: bool,
+    /// Shells: heredocs.
+    shell: bool,
+    /// SQL: [names in brackets].
+    sql: bool,
+    /// Outside strings, what makes the character after it plain (a shell's \', PowerShell's `").
+    bare_esc: Option<u8>,
 }
 
 // --- The languages ------------------------------------------------------------------------------------
@@ -98,7 +112,7 @@ pub static SHADER: Spec = Spec { line: &["//"], block: Some(("/*", "*/")), quote
 pub static CSHARP: Spec = Spec {
     line: &["//"],
     block: Some(("/*", "*/")),
-    quotes: &[q("\"\"\"", "\"\"\"", true, None, false), q("$@\"", "\"", true, None, true), q("@$\"", "\"", true, None, true), q("@\"", "\"", true, None, true), q("$\"", "\"", false, BS, false), q("\"", "\"", false, BS, false), q("'", "'", false, BS, false)],
+    quotes: &[q("$@\"", "\"", true, None, true), q("@$\"", "\"", true, None, true), q("@\"", "\"", true, None, true), q("$\"", "\"", false, BS, false), q("\"", "\"", false, BS, false), q("'", "'", false, BS, false)],
     keywords: &[
         "abstract", "as", "async", "await", "break", "case", "catch", "checked", "class", "const", "continue", "default", "delegate", "do", "else", "enum", "event", "explicit", "extern", "finally",
         "fixed", "for", "foreach", "get", "goto", "if", "implicit", "in", "init", "interface", "internal", "is", "lock", "namespace", "new", "operator", "out", "override", "params", "partial", "private",
@@ -107,6 +121,7 @@ pub static CSHARP: Spec = Spec {
     ],
     types: &["bool", "byte", "sbyte", "char", "decimal", "double", "float", "int", "uint", "nint", "nuint", "long", "ulong", "short", "ushort", "object", "string", "void"],
     lits: &["true", "false", "null", "this", "base"],
+    cs: true,
     preproc: true,
     upper_types: true,
     ..SPEC
@@ -261,6 +276,7 @@ pub static PHP: Spec = Spec {
     ],
     types: &["int", "float", "string", "bool", "array", "object", "mixed", "void", "never", "iterable"],
     lits: &["true", "false", "null", "TRUE", "FALSE", "NULL"],
+    php: true,
     dollar: true,
     upper_types: true,
     ..SPEC
@@ -268,8 +284,8 @@ pub static PHP: Spec = Spec {
 
 pub static LUA: Spec = Spec {
     line: &["--"],
-    block: Some(("--[[", "]]")),
-    quotes: &[q("[[", "]]", true, None, false), q("\"", "\"", false, BS, false), q("'", "'", false, BS, false)],
+    lua: true,
+    quotes: &[q("\"", "\"", false, BS, false), q("'", "'", false, BS, false)],
     keywords: &["and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if", "in", "local", "not", "or", "repeat", "return", "then", "until", "while"],
     lits: &["true", "false", "nil", "self"],
     ..SPEC
@@ -283,6 +299,7 @@ pub static RUBY: Spec = Spec {
         "return", "super", "then", "undef", "unless", "until", "when", "while", "yield", "require", "require_relative", "attr_reader", "attr_writer", "attr_accessor", "private", "protected", "public",
     ],
     lits: &["true", "false", "nil", "self"],
+    ruby: true,
     at: true,
     upper_types: true,
     ..SPEC
@@ -290,7 +307,9 @@ pub static RUBY: Spec = Spec {
 
 pub static SHELL: Spec = Spec {
     line: &["#"],
-    quotes: &[q("\"", "\"", true, BS, false), q("'", "'", true, None, false), q("`", "`", true, BS, false)],
+    quotes: &[q("$'", "'", true, BS, false), q("\"", "\"", true, BS, false), q("'", "'", true, None, false), q("`", "`", true, BS, false)],
+    shell: true,
+    bare_esc: BS,
     keywords: &[
         "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "return", "local", "export", "readonly", "declare", "unset", "shift",
         "break", "continue", "exit", "source", "alias", "eval", "exec", "set", "trap",
@@ -317,12 +336,19 @@ pub static POWERSHELL: Spec = Spec {
     dollar: true,
     dash: true,
     ps: true,
+    bare_esc: Some(b'`'),
     ..SPEC
 };
 
-pub static SQL: Spec = Spec {
+pub static SQL: Spec = SQL_SPEC;
+
+/// SQL whose strings take \' (MySQL's); the standard's don't.
+pub static SQL_ESCAPED: Spec = Spec { quotes: &[q("'", "'", true, BS, true), q("\"", "\"", true, BS, true), q("`", "`", true, None, false)], ..SQL_SPEC };
+
+const SQL_SPEC: Spec = Spec {
     line: &["--"],
     block: Some(("/*", "*/")),
+    sql: true,
     quotes: &[q("'", "'", true, None, true), q("\"", "\"", true, None, true), q("`", "`", true, None, false)],
     keywords: &[
         "add", "all", "alter", "and", "any", "as", "asc", "begin", "between", "by", "case", "cascade", "check", "column", "commit", "constraint", "create", "cross", "database", "default", "delete",
@@ -361,6 +387,13 @@ const SPEC: Spec = Spec {
     js: false,
     ps: false,
     c: false,
+    cs: false,
+    lua: false,
+    ruby: false,
+    php: false,
+    shell: false,
+    sql: false,
+    bare_esc: None,
 };
 
 // --- Helpers ------------------------------------------------------------------------------------------
@@ -418,6 +451,117 @@ const K_TPL: State = 4;
 /// Inside a C++ raw string, R"delim( ... )delim": the delimiter's length from bit 8 (it isn't kept: any `)`, that
 /// many characters and a `"` end it).
 const K_CPP_RAW: State = 5;
+/// Inside an #if 0: how many #ifs deep from bit 8.
+const K_SKIP: State = 6;
+/// Inside a C# raw string: how many quotes end it, from bit 8.
+const K_CS_RAW: State = 7;
+/// Inside a comment in a template string's ${...}: the rest as `K_TPL`.
+const K_TPL_COMMENT: State = 8;
+/// Inside Lua's long brackets: bit 4 for a comment (else a string), how many =s from bit 8.
+const K_LUA: State = 9;
+/// Inside a heredoc: bit 4 when its end may have tabs before it (<<-), the end word's hash from bit 5.
+const K_HEREDOC: State = 10;
+/// Inside Ruby's =begin ... =end.
+const K_RB_DOC: State = 11;
+
+/// Past Lua's long opening bracket at `i` ([[, [=[, [==[), and how many =s it has.
+fn lua_open(u: &[u16], i: usize) -> Option<(usize, usize)> {
+    if !at(u, i, b'[') {
+        return None;
+    }
+    let eq = u[i + 1..].iter().take_while(|&&c| c == b'=' as u16).count();
+    at(u, i + 1 + eq, b'[').then_some((i + 2 + eq, eq))
+}
+
+fn lua_close(u: &[u16], from: usize, eq: usize) -> Option<usize> {
+    (from..u.len()).find(|&j| at(u, j, b']') && at(u, j + 1 + eq, b']') && u[j + 1..j + 1 + eq].iter().all(|&c| c == b'=' as u16)).map(|j| j + 2 + eq)
+}
+
+/// Past the end of a C# raw string of `quotes` quotes.
+fn cs_raw_end(u: &[u16], from: usize, quotes: usize) -> Option<usize> {
+    let mut j = from;
+    while j < u.len() {
+        let run = u[j..].iter().take_while(|&&c| c == b'"' as u16).count();
+        if run >= quotes {
+            return Some(j + run);
+        }
+        j += run.max(1);
+    }
+    None
+}
+
+/// A heredoc's end word, as much as a state holds.
+fn word_hash(w: &[u16]) -> State {
+    w.iter().fold(0x811C_9DC5u32, |h, &c| (h ^ c as u32).wrapping_mul(0x0100_0193)) & 0xF_FFFF
+}
+
+/// The heredoc that `<<` at `i` starts: past its word, and the state its lines are in.
+fn heredoc(s: &Spec, u: &[u16], i: usize) -> Option<(usize, State)> {
+    let mut p = i + 2;
+    let mut tabs = false;
+    if s.php {
+        if !at(u, p, b'<') {
+            return None;
+        }
+        p = skip_ws(u, p + 1);
+    } else if at(u, p, b'<') {
+        return None;
+    } else if s.shell {
+        // (1 << n) shifts.
+        let last = |pat: &str| (0..i).rev().find(|&j| starts(u, j, pat));
+        if last("((").is_some_and(|a| last("))").is_none_or(|b| b < a)) {
+            return None;
+        }
+        if at(u, p, b'-') {
+            tabs = true;
+            p += 1;
+        }
+        p = skip_ws(u, p);
+        if at(u, p, b'\\') {
+            p += 1;
+        }
+    } else if at(u, p, b'~') || at(u, p, b'-') {
+        p += 1;
+    } else if !(u.get(p).is_some_and(|&c| (b'A' as u16..=b'Z' as u16).contains(&c)) && (i == 0 || ws(u[i - 1]) || b"(=,".iter().any(|&x| u[i - 1] == x as u16))) {
+        // (a << b appends.)
+        return None;
+    }
+    let first = *u.get(p)?;
+    let (a, b, e) = if first == b'"' as u16 || first == b'\'' as u16 {
+        let b = (p + 1..u.len()).find(|&j| u[j] == first)?;
+        (p + 1, b, b + 1)
+    } else {
+        let len = u[p..].iter().take_while(|&&c| word_char(c) || (s.shell && (c == b'-' as u16 || c == b'.' as u16))).count();
+        (p, p + len, p + len)
+    };
+    (b > a && !digit(u[a])).then(|| (e, K_HEREDOC | ((tabs as State) << 4) | (word_hash(&u[a..b]) << 5)))
+}
+
+/// A heredoc's line that ends it: where its word is.
+fn heredoc_end(s: &Spec, u: &[u16], st: State) -> Option<(usize, usize)> {
+    let a = if s.shell {
+        if st & 0x10 != 0 { u.iter().take_while(|&&c| c == b'\t' as u16).count() } else { 0 }
+    } else {
+        skip_ws(u, 0)
+    };
+    let e = if s.shell { u.len() } else { a + u[a..].iter().take_while(|&&c| word_char(c)).count() };
+    (e > a && word_hash(&u[a..e]) == st >> 5).then_some((a, e))
+}
+
+/// The word before `i` (past spaces) is a name.
+fn after_name(u: &[u16], i: usize) -> bool {
+    let e = u[..i].iter().rposition(|&c| !ws(c)).map_or(0, |k| k + 1);
+    let a = u[..e].iter().rposition(|&c| !word_char(c)).map_or(0, |k| k + 1);
+    a < e && !digit(u[a])
+}
+
+/// A C# or C condition that's never true: `0` or `false` alone.
+fn never(u: &[u16], from: usize) -> bool {
+    let a = skip_ws(u, from);
+    let e = a + u[a..].iter().take_while(|&&c| word_char(c)).count();
+    let rest = skip_ws(u, e);
+    (word_eq(&u[a..e], "0", false) || word_eq(&u[a..e], "false", false)) && (rest == u.len() || starts(u, rest, "//") || starts(u, rest, "/*"))
+}
 
 /// Past a C++ raw string's end from `from`: `)`, `delim` characters, `"`.
 fn cpp_raw_end(u: &[u16], from: usize, delim: usize) -> Option<usize> {
@@ -435,8 +579,9 @@ fn tpl_state(in_text: bool, tpl: &[u8]) -> State {
 /// Why a state is open at a file's end: a comment or a string (for the check's message).
 pub fn open_kind(st: State) -> Option<&'static str> {
     match st & 0xF {
-        K_COMMENT => Some("comment"),
-        K_STR | K_RAW | K_TPL | K_CPP_RAW => Some("string"),
+        K_COMMENT | K_TPL_COMMENT | K_RB_DOC => Some("comment"),
+        K_LUA if st & 0x10 != 0 => Some("comment"),
+        K_STR | K_RAW | K_TPL | K_CPP_RAW | K_CS_RAW | K_LUA | K_HEREDOC => Some("string"),
         _ => None,
     }
 }
@@ -540,7 +685,12 @@ fn screaming(w: &[u16]) -> bool {
 // --- The lexer ----------------------------------------------------------------------------------------
 
 /// One line of code. `issues` gets strings left open where the language doesn't let them run on.
-pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Option<&mut Vec<(usize, &'static str)>>) -> State {
+pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, issues: Option<&mut Vec<(usize, &'static str)>>) -> State {
+    lex_to(s, u, st, out, issues).0
+}
+
+/// `lex`, and where PHP's code stopped before the line did: past its `?>`.
+fn lex_to(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Option<&mut Vec<(usize, &'static str)>>) -> (State, Option<usize>) {
     let n = u.len();
     let mut i = 0;
     match st & 0xF {
@@ -553,12 +703,12 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                 }
                 Err(d) => {
                     push(out, 0, n, Tok::Comment);
-                    return K_COMMENT | (d << 8);
+                    return (K_COMMENT | (d << 8), None);
                 }
             }
         }
         K_STR => {
-            let Some(qt) = s.quotes.get(((st >> 4) & 0xF) as usize) else { return 0 };
+            let Some(qt) = s.quotes.get(((st >> 4) & 0xF) as usize) else { return (0, None) };
             match close_of(u, 0, qt) {
                 Some(e) => {
                     push(out, 0, e, Tok::Str);
@@ -566,7 +716,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                 }
                 None => {
                     push(out, 0, n, Tok::Str);
-                    return st;
+                    return (st, None);
                 }
             }
         }
@@ -577,7 +727,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
             }
             None => {
                 push(out, 0, n, Tok::Str);
-                return st;
+                return (st, None);
             }
         },
         K_RAW => match raw_end(u, 0, st >> 8) {
@@ -587,13 +737,85 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
             }
             None => {
                 push(out, 0, n, Tok::Str);
-                return st;
+                return (st, None);
             }
         },
+        K_SKIP => {
+            let mut depth = st >> 8;
+            let k = skip_ws(u, 0);
+            let w0 = skip_ws(u, k + 1).min(n);
+            let word = &u[w0..w0 + u[w0..].iter().take_while(|&&c| alpha(c)).count()];
+            let mut over = false;
+            if at(u, k, b'#') {
+                if word.starts_with(&[b'i' as u16, b'f' as u16]) {
+                    depth += 1;
+                } else if word_eq(word, "endif", false) {
+                    depth = depth.saturating_sub(1);
+                    over = depth == 0;
+                } else if word.starts_with(&[b'e' as u16, b'l' as u16]) {
+                    over = depth == 1;
+                }
+            }
+            if !over {
+                push(out, 0, n, Tok::Comment);
+                return (K_SKIP | (depth << 8), None);
+            }
+        }
+        K_CS_RAW => match cs_raw_end(u, 0, (st >> 8) as usize) {
+            Some(e) => {
+                push(out, 0, e, Tok::Str);
+                i = e;
+            }
+            None => {
+                push(out, 0, n, Tok::Str);
+                return (st, None);
+            }
+        },
+        K_TPL_COMMENT => match (0..n).find(|&j| starts(u, j, "*/")) {
+            Some(e) => {
+                push(out, 0, e + 2, Tok::Comment);
+                i = e + 2;
+            }
+            None => {
+                push(out, 0, n, Tok::Comment);
+                return (st, None);
+            }
+        },
+        K_LUA => {
+            let tok = if st & 0x10 != 0 { Tok::Comment } else { Tok::Str };
+            match lua_close(u, 0, (st >> 8) as usize) {
+                Some(e) => {
+                    push(out, 0, e, tok);
+                    i = e;
+                }
+                None => {
+                    push(out, 0, n, tok);
+                    return (st, None);
+                }
+            }
+        }
+        K_HEREDOC => match heredoc_end(s, u, st) {
+            Some((a, e)) => {
+                push(out, a, e, Tok::Tag);
+                i = e;
+            }
+            None => {
+                push(out, 0, n, Tok::Str);
+                return (st, None);
+            }
+        },
+        K_RB_DOC => {
+            push(out, 0, n, Tok::Comment);
+            return (if starts(u, 0, "=end") { 0 } else { st }, None);
+        }
         _ => {}
     }
+    if s.ruby && st == 0 && starts(u, 0, "=begin") {
+        push(out, 0, n, Tok::Comment);
+        return (K_RB_DOC, None);
+    }
     // JavaScript's template strings: in one's text, and the ${...} open around here (their brace depths).
-    let (mut in_text, mut tpl): (bool, Vec<u8>) = if st & 0xF == K_TPL {
+    let (mut in_text, mut tpl): (bool, Vec<u8>) = if matches!(st & 0xF, K_TPL | K_TPL_COMMENT) {
         let k = ((st >> 5) & 7) as usize;
         (st & 0x10 != 0, (0..k).map(|j| ((st >> (8 + 4 * j)) & 0xF) as u8).collect())
     } else {
@@ -618,11 +840,22 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                         i = c + 1;
                     }
                 }
+            } else if listed(&["error", "warning", "region", "endregion"], &u[w0..e], false) || (word_eq(&u[w0..e], "pragma", false) && starts(u, skip_ws(u, e), "region")) {
+                // Words to the line's end, not code: an apostrophe opens nothing.
+                push(out, skip_ws(u, e), n, Tok::Str);
+                return (0, None);
+            } else if word_eq(&u[w0..e], "if", false) && never(u, e) {
+                push(out, skip_ws(u, e), n, Tok::Comment);
+                return (K_SKIP | (1 << 8), None);
             }
         }
     }
     // The last token was a value (a / after it divides; else it starts a regex).
     let mut operand = false;
+    // JavaScript's open ( on this line: whether each is an if's or a loop's (a / after its ) starts a regex).
+    let mut parens: Vec<bool> = Vec::new();
+    // The heredoc whose lines follow this one.
+    let mut doc = None;
     while i < n {
         if in_text {
             // A template's text: to its closing ` or a ${.
@@ -686,6 +919,64 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                 }
             }
         }
+        if s.php && starts(u, i, "?>") {
+            push(out, i, i + 2, Tok::Tag);
+            return (0, Some(i + 2));
+        }
+        if s.bare_esc.is_some_and(|e| c == e as u16) {
+            i += 2;
+            operand = true;
+            continue;
+        }
+        if s.lua {
+            let comment = starts(u, i, "--");
+            if let Some((from, eq)) = lua_open(u, if comment { i + 2 } else { i }) {
+                let tok = if comment { Tok::Comment } else { Tok::Str };
+                match lua_close(u, from, eq) {
+                    Some(e) => {
+                        push(out, i, e, tok);
+                        i = e;
+                        continue;
+                    }
+                    None => {
+                        push(out, i, n, tok);
+                        return (K_LUA | ((comment as State) << 4) | ((eq as State) << 8), None);
+                    }
+                }
+            }
+        }
+        if s.cs {
+            let d = u[i..].iter().take_while(|&&c| c == b'$' as u16).count();
+            let quotes = u[i + d..].iter().take_while(|&&c| c == b'"' as u16).count();
+            if quotes >= 3 {
+                match cs_raw_end(u, i + d + quotes, quotes) {
+                    Some(e) => {
+                        push(out, i, e, Tok::Str);
+                        i = e;
+                        operand = true;
+                        continue;
+                    }
+                    None => {
+                        push(out, i, n, Tok::Str);
+                        return (K_CS_RAW | ((quotes as State) << 8), None);
+                    }
+                }
+            }
+        }
+        if (s.shell || s.ruby || s.php) && starts(u, i, "<<") {
+            let skip = match heredoc(s, u, i) {
+                Some((e, st)) if doc.is_none() => {
+                    push(out, i, e, Tok::Tag);
+                    doc = Some(st);
+                    e
+                }
+                _ if at(u, i + 2, b'<') => i + 3,
+                _ => i + 2,
+            };
+            i = skip;
+            operand = false;
+            continue;
+        }
         if let Some((o, cl)) = s.block {
             if starts(u, i, o) {
                 match block_end(u, i + o.len(), o, cl, s.nest, 1) {
@@ -696,18 +987,27 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                     }
                     Err(d) => {
                         push(out, i, n, Tok::Comment);
-                        return K_COMMENT | (d << 8);
+                        if !tpl.is_empty() {
+                            return ((tpl_state(false, &tpl) & !0xF) | K_TPL_COMMENT, None);
+                        }
+                        return (K_COMMENT | (d << 8), None);
                     }
                 }
             }
         }
         if s.line.iter().any(|l| starts(u, i, l)) && !(s.hash_space && c == b'#' as u16 && i > 0 && !ws(u[i - 1]) && !at(u, i - 1, b';')) {
+            // PHP's code ends in the middle of a comment too.
+            if let Some(e) = (i..n).find(|&j| s.php && starts(u, j, "?>")) {
+                push(out, i, e, Tok::Comment);
+                i = e;
+                continue;
+            }
             push(out, i, n, Tok::Comment);
             break;
         }
         if s.rust {
-            // Raw strings: r"..", r#".."#, br#".."#.
-            let p = if at(u, i, b'r') { i + 1 } else if at(u, i, b'b') && at(u, i + 1, b'r') { i + 2 } else { usize::MAX };
+            // Raw strings: r"..", r#".."#, br#".."#, cr#".."#.
+            let p = if at(u, i, b'r') { i + 1 } else if (at(u, i, b'b') || at(u, i, b'c')) && at(u, i + 1, b'r') { i + 2 } else { usize::MAX };
             if p != usize::MAX && (i == 0 || !word_char(u[i - 1])) {
                 let mut h = p;
                 while at(u, h, b'#') {
@@ -724,7 +1024,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                         }
                         None => {
                             push(out, i, n, Tok::Str);
-                            return K_RAW | (hashes << 8);
+                            return (K_RAW | (hashes << 8), None);
                         }
                     }
                 }
@@ -778,11 +1078,56 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                     operand = true;
                     continue;
                 }
-                Err(st) => return st,
+                Err(st) => return (st, None),
+            }
+        }
+        // SQL's [names], which can hold anything.
+        if s.sql && c == b'[' as u16 && (i == 0 || !(word_char(u[i - 1]) || at(u, i - 1, b']') || at(u, i - 1, b')'))) && u.get(i + 1).is_some_and(|&c| alpha(c) || c == b'_' as u16) {
+            if let Some(e) = (i + 1..n).find(|&j| at(u, j, b']')) {
+                push(out, i, i + 1, Tok::Punct);
+                push(out, e, e + 1, Tok::Punct);
+                i = e + 1;
+                continue;
+            }
+        }
+        // JSX's <tags>, where a value is expected.
+        if s.js && c == b'<' as u16 && !operand {
+            let a = if at(u, i + 1, b'/') { i + 2 } else { i + 1 };
+            if u.get(a).is_some_and(|&c| alpha(c) || c == b'>' as u16) {
+                let e = a + u[a..].iter().take_while(|&&c| word_char(c) || c == b'.' as u16).count();
+                push(out, i, if e == a { a + 1 } else { e }, Tok::Tag);
+                i = if e == a { a + 1 } else { e };
+                operand = true;
+                continue;
+            }
+        }
+        // After a name in Ruby, `puts /x/` is a regex and `a / b` divides.
+        let argument = s.ruby && operand && i > 0 && ws(u[i - 1]) && u.get(i + 1).is_some_and(|&c| !ws(c) && c != b'=' as u16) && after_name(u, i);
+        // Ruby's %w(a b), %r{x}, %(text).
+        if s.ruby && c == b'%' as u16 && (!operand || argument) {
+            let kind = u.get(i + 1).is_some_and(|&c| b"rwWqQiIsx".iter().any(|&x| c == x as u16));
+            let o = i + 1 + kind as usize;
+            if let Some(&open) = u.get(o).filter(|&&c| c < 128 && !word_char(c) && !ws(c) && (kind || b"([{<|!".contains(&(c as u8)))) {
+                let close = BRACKET_PAIRS.iter().find(|b| b.0 as u16 == open).map_or(open, |b| b.1 as u16);
+                let (mut j, mut depth) = (o + 1, 1);
+                while j < n && depth > 0 {
+                    if u[j] == b'\\' as u16 {
+                        j += 1;
+                    } else if u[j] == close {
+                        depth -= 1;
+                    } else if u[j] == open {
+                        depth += 1;
+                    }
+                    j += 1;
+                }
+                push(out, i, j.min(n), Tok::Str);
+                i = j;
+                operand = true;
+                continue;
             }
         }
         // A regex literal where a value is expected.
-        if s.js && c == b'/' as u16 && !operand {
+        if (s.js || s.ruby) && c == b'/' as u16 && (!operand || argument) {
             let mut j = i + 1;
             let mut class = false;
             let mut end = None;
@@ -877,7 +1222,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
             while i < n {
                 let d = u[i];
                 let exp = !hex && i > s0 && (u[i - 1] | 0x20) == b'e' as u16;
-                if word_char(d) || (d == b'.' as u16 && i + 1 < n && digit(u[i + 1])) || ((d == b'+' as u16 || d == b'-' as u16) && exp) || (s.c && d == b'\'' as u16 && i + 1 < n && digit(u[i + 1])) {
+                if word_char(d) || (d == b'.' as u16 && i + 1 < n && digit(u[i + 1])) || ((d == b'+' as u16 || d == b'-' as u16) && exp) || (s.c && d == b'\'' as u16 && i + 1 < n && (digit(u[i + 1]) || (hex && alpha(u[i + 1])))) {
                     i += 1;
                 } else {
                     break;
@@ -907,7 +1252,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                         }
                         None => {
                             push(out, s0, n, Tok::Str);
-                            return K_CPP_RAW | ((delim as State) << 8);
+                            return (K_CPP_RAW | ((delim as State) << 8), None);
                         }
                     }
                 }
@@ -921,7 +1266,7 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
                             operand = true;
                             continue;
                         }
-                        Err(st) => return st,
+                        Err(st) => return (st, None),
                     }
                 }
             }
@@ -950,8 +1295,11 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
             continue;
         }
         if c < 128 && b"()[]{}".contains(&(c as u8)) {
+            if s.js && c == b'(' as u16 {
+                parens.push(out.last().is_some_and(|k| k.tok == Tok::Keyword && skip_ws(u, k.b) == i && listed(&["if", "while", "for", "with"], &u[k.a..k.b], false)));
+            }
             push(out, i, i + 1, Tok::Punct);
-            operand = c == b')' as u16 || c == b']' as u16 || c == b'}' as u16;
+            operand = (c == b')' as u16 && !(s.js && parens.pop().unwrap_or(false))) || c == b']' as u16 || c == b'}' as u16;
             i += 1;
             continue;
         }
@@ -959,10 +1307,64 @@ pub fn lex(s: &Spec, u: &[u16], st: State, out: &mut Vec<Span>, mut issues: Opti
         i += 1;
     }
     if in_text || !tpl.is_empty() {
-        return tpl_state(in_text, &tpl);
+        return (tpl_state(in_text, &tpl), None);
     }
-    0
+    (doc.unwrap_or(0), None)
 }
+
+/// The brackets Ruby's %() can use.
+const BRACKET_PAIRS: [(u8, u8); 4] = [(b'(', b')'), (b'[', b']'), (b'{', b'}'), (b'<', b'>')];
+
+// --- PHP ----------------------------------------------------------------------------------------------
+
+/// In PHP's code, whose state is the low bits; else in the page around it, whose own (`syntax::xml`) is from bit 27.
+const P_CODE: State = 1 << 31;
+
+/// The state PHP code without its <?php starts in (a Markdown fence).
+pub const PHP_CODE: State = P_CODE;
+
+/// PHP: HTML, with code from <?php or <?= to ?>.
+pub fn php(u: &[u16], st: State, out: &mut Vec<Span>) -> State {
+    let n = u.len();
+    let mut i = 0;
+    let mut html = (st >> 27) & 0xF;
+    let mut code = (st & P_CODE != 0).then_some(st & 0x7FF_FFFF);
+    loop {
+        let base = out.len();
+        let mut done = None;
+        if let Some(c) = code {
+            let (next, end) = lex_to(&PHP, &u[i..], c, out, None);
+            match end {
+                Some(e) => {
+                    out[base..].iter_mut().for_each(|s| (s.a, s.b) = (s.a + i, s.b + i));
+                    i += e;
+                    code = None;
+                    continue;
+                }
+                None => done = Some(P_CODE | (html << 27) | (next & 0x7FF_FFFF)),
+            }
+        } else {
+            let open = (i..n).find(|&j| starts(u, j, "<?") && (at(u, j + 2, b'=') || starts_fold(u, j + 2, "php") || j + 2 == n || ws(u[j + 2])));
+            html = crate::syntax::html(&u[i..open.unwrap_or(n)], html, out);
+            match open {
+                Some(o) => {
+                    out[base..].iter_mut().for_each(|s| (s.a, s.b) = (s.a + i, s.b + i));
+                    let e = if at(u, o + 2, b'=') { o + 3 } else if starts_fold(u, o + 2, "php") { o + 5 } else { o + 2 };
+                    push(out, o, e, Tok::Tag);
+                    i = e;
+                    code = Some(0);
+                    continue;
+                }
+                None => done = Some(html << 27).or(done),
+            }
+        }
+        out[base..].iter_mut().for_each(|s| (s.a, s.b) = (s.a + i, s.b + i));
+        if let Some(st) = done {
+            return st;
+        }
+    }
+}
+
 
 /// A string from `start` (its prefix, if any) whose quote `k` opens at `i`: Ok(past it), or the state to leave
 /// when it runs on past the line.
@@ -1069,9 +1471,16 @@ pub fn batch(u: &[u16], out: &mut Vec<Span>) -> State {
 // --- CSS ----------------------------------------------------------------------------------------------
 
 const CSS_COMMENT: State = 1;
+/// In a property's value, which runs on to the next line.
+const CSS_VALUE: State = 2;
+
+/// Whether a { comes before the next ; from `from` (a rule, not a value). SCSS's #{...} isn't one.
+fn css_rule(u: &[u16], from: usize) -> bool {
+    (from..u.len()).take_while(|&j| !at(u, j, b';')).any(|j| at(u, j, b'{') && !(j > 0 && at(u, j - 1, b'#')))
+}
 
 /// CSS (and SCSS/LESS, `line_comments`): selectors, at-rules, properties and their values. The state keeps the
-/// brace depth (bits 8 up) and whether a comment is open.
+/// brace depth (bits 8 up), whether a comment is open and whether a value is.
 pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> State {
     let n = u.len();
     let mut depth = st >> 8;
@@ -1089,7 +1498,9 @@ pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> St
         }
     }
     // After a property's colon, until ; or }.
-    let mut value = false;
+    let mut value = st & CSS_VALUE != 0 && !css_rule(u, i);
+    // url(...) without quotes, which can hold anything (//, ;).
+    let url = |i: usize| starts_fold(u, i, "url(") && (i == 0 || !(word_char(u[i - 1]) || at(u, i - 1, b'-'))) && !matches!(u.get(skip_ws(u, i + 4)).map(|&c| c as u8), Some(b'"' | b'\'') | None);
     while i < n {
         let c = u[i];
         if ws(c) {
@@ -1102,12 +1513,23 @@ pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> St
                 }
                 None => {
                     push(out, i, n, Tok::Comment);
-                    return CSS_COMMENT | (depth << 8);
+                    return CSS_COMMENT | if value { CSS_VALUE } else { 0 } | (depth << 8);
                 }
             }
-        } else if line_comments && starts(u, i, "//") && (i == 0 || !at(u, i - 1, b':')) {
+        } else if line_comments && starts(u, i, "//") {
             push(out, i, n, Tok::Comment);
             break;
+        } else if url(i) {
+            push(out, i, i + 3, Tok::Func);
+            push(out, i + 3, i + 4, Tok::Punct);
+            let e = (i + 4..n).find(|&j| at(u, j, b')')).unwrap_or(n);
+            push(out, i + 4, e, Tok::Str);
+            push(out, e, (e + 1).min(n), Tok::Punct);
+            i = e + 1;
+        } else if line_comments && starts(u, i, "#{") && (i + 2..n).any(|j| at(u, j, b'}')) {
+            let e = (i + 2..n).find(|&j| at(u, j, b'}')).map_or(n, |j| j + 1);
+            push(out, i, e, Tok::Key);
+            i = e;
         } else if c == b'"' as u16 || c == b'\'' as u16 {
             let mut e = i + 1;
             while e < n && u[e] != c {
@@ -1186,8 +1608,7 @@ pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> St
                     e += 1;
                 }
                 let colon = skip_ws(u, e);
-                let rest_has_brace = (colon..n).take_while(|&j| !at(u, j, b';')).any(|j| at(u, j, b'{'));
-                if (depth > 0 || c == b'$' as u16) && at(u, colon, b':') && !rest_has_brace {
+                if (depth > 0 || c == b'$' as u16) && at(u, colon, b':') && !css_rule(u, colon) {
                     push(out, i, e, Tok::Key);
                     push(out, colon, colon + 1, Tok::Punct);
                     i = colon + 1;
@@ -1206,7 +1627,8 @@ pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> St
                 push(out, a, e, Tok::Tag);
             };
             let mut s0 = i;
-            while i < n && !b"{},;".iter().any(|&x| u[i] == x as u16) && !starts(u, i, "/*") && !(line_comments && starts(u, i, "//")) {
+            let from = i;
+            while i < n && !b"{},;\"'".iter().any(|&x| u[i] == x as u16) && !starts(u, i, "/*") && !(line_comments && (starts(u, i, "//") || starts(u, i, "#{"))) && !url(i) {
                 if b"()[]".iter().any(|&x| u[i] == x as u16) {
                     tag(out, s0, i);
                     push(out, i, i + 1, Tok::Punct);
@@ -1215,12 +1637,12 @@ pub fn css(u: &[u16], st: State, line_comments: bool, out: &mut Vec<Span>) -> St
                 i += 1;
             }
             tag(out, s0, i);
-            if at(u, i, b',') || at(u, i, b';') {
+            if at(u, i, b',') || at(u, i, b';') || i == from {
                 i += 1;
             }
         }
     }
-    depth << 8
+    (if value { CSS_VALUE } else { 0 }) | (depth << 8)
 }
 
 #[cfg(test)]
@@ -1393,6 +1815,78 @@ mod tests {
         assert!(has(&all[3], "\"x.png\"", Tok::Str));
         assert!(has(&all[4], "  */", Tok::Comment));
         assert_eq!(st, 0);
+    }
+
+    fn sheet(lines: &[&str]) -> Vec<Vec<(String, Tok)>> {
+        let mut st = 0;
+        lines
+            .iter()
+            .map(|l| {
+                let u: Vec<u16> = l.encode_utf16().collect();
+                let mut out = Vec::new();
+                st = css(&u, st, true, &mut out);
+                out.iter().map(|s| (String::from_utf16_lossy(&u[s.a..s.b]), s.tok)).collect()
+            })
+            .collect()
+    }
+
+    /// A url() without quotes holding // hung the lexer after an @import.
+    #[test]
+    fn css_urls_and_values_over_lines() {
+        let v = sheet(&["@import url(http://x.com/css?family=Inter);", "a {", "  background:", "    url(//x.com/a.png) no-repeat;", "  color: red; // note", "}", ".b { width: calc(#{$w} + 1px); }", "li:hover,", "li:focus { top: 0 }"]);
+        assert!(has(&v[0], "http://x.com/css?family=Inter", Tok::Str), "{:?}", v[0]);
+        assert!(has(&v[3], "//x.com/a.png", Tok::Str) && has(&v[3], "no-repeat", Tok::Lit), "{:?}", v[3]);
+        assert!(has(&v[4], "color", Tok::Key) && has(&v[4], "// note", Tok::Comment), "{:?}", v[4]);
+        assert!(has(&v[6], ".b", Tok::Tag) && has(&v[6], "#{$w}", Tok::Key) && has(&v[6], "1px", Tok::Num), "{:?}", v[6]);
+        assert!(has(&v[8], "li:focus", Tok::Tag) && has(&v[8], "top", Tok::Key), "{:?}", v[8]);
+        // A nested list of selectors isn't a value either.
+        let v = sheet(&["ul {", "  a:hover,", "  a:focus { top: 0 }", "}"]);
+        assert!(has(&v[2], "a:focus", Tok::Tag), "{:?}", v[2]);
+    }
+
+    /// What ends a string or comment in each language, so the lines after it aren't coloured as one.
+    #[test]
+    fn what_follows_is_code() {
+        let v = spans(&SHELL, &["echo 'it'\\''s'; ls", "cat <<EOF | grep 'x'", "Don't", "EOF", "exit 1", "y=$((1 << 2)); exit", "exit", "x=$'it\\'s'; exit"]);
+        assert!(has(&v[1], "<<EOF", Tok::Tag) && has(&v[1], "'x'", Tok::Str), "{:?}", v[1]);
+        assert!(has(&v[2], "Don't", Tok::Str) && has(&v[3], "EOF", Tok::Tag));
+        for k in [4, 5, 6, 7] {
+            assert!(has(&v[k], "exit", Tok::Keyword), "{k}: {:?}", v[k]);
+        }
+        let v = spans(&RUBY, &["x = /it's/", "puts /\"/, a / b", "s = %w(it's) + %(don't)", "t = <<~EOS", "  don't", "  EOS", "=begin", "don't", "=end", "end"]);
+        assert!(has(&v[0], "/it's/", Tok::Lit) && has(&v[1], "/\"/", Tok::Lit), "{v:?}");
+        assert!(has(&v[2], "%w(it's)", Tok::Str) && has(&v[2], "%(don't)", Tok::Str), "{:?}", v[2]);
+        assert!(has(&v[4], "  don't", Tok::Str) && has(&v[7], "don't", Tok::Comment));
+        assert!(has(&v[9], "end", Tok::Keyword), "{:?}", v[9]);
+        let v = spans(&LUA, &["--[==[", "Don't ]]", "]==] local s = [=[it's]=]", "return a[b[1]]"]);
+        assert!(has(&v[1], "Don't ]]", Tok::Comment) && has(&v[2], "local", Tok::Keyword) && has(&v[2], "[=[it's]=]", Tok::Str), "{v:?}");
+        assert!(has(&v[3], "return", Tok::Keyword));
+        let v = spans(&CSHARP, &["var s = $$\"\"\"", "  \"it's\"", "  \"\"\";", "return;"]);
+        assert!(has(&v[1], "  \"it's\"", Tok::Str) && has(&v[3], "return", Tok::Keyword), "{v:?}");
+        let v = spans(&C, &["#if 0", "it doesn't", "#if X", "#endif", "#else", "return;", "#endif", "#error Don't", "return;"]);
+        assert!(has(&v[1], "it doesn't", Tok::Comment) && has(&v[3], "#endif", Tok::Comment), "{v:?}");
+        assert!(has(&v[5], "return", Tok::Keyword) && has(&v[8], "return", Tok::Keyword), "{v:?}");
+        let v = spans(&JAVASCRIPT, &["x = `a ${ /* c", " d */ y} it's`; return 1"]);
+        assert!(has(&v[1], " it's`", Tok::Str) && has(&v[1], "return", Tok::Keyword), "{v:?}");
+        let v = spans(&JAVASCRIPT, &["if (x) /it's/.test(s); y = (a) / b"]);
+        assert!(has(&v[0], "/it's/", Tok::Lit), "{v:?}");
+    }
+
+    #[test]
+    fn php_in_a_page() {
+        let mut st = 0;
+        let mut v = Vec::new();
+        for l in ["<p>Don't</p>", "<a href=\"<?= $x ?>\" id=\"b\">it's</a>", "<?php // it ?>", "<b>x</b> <?php", "echo <<<EOT", "  don't", "  EOT;", "return 'a'; ?>", "it's <i>"] {
+            let u: Vec<u16> = l.encode_utf16().collect();
+            let mut out = Vec::new();
+            st = php(&u, st, &mut out);
+            v.push(out.iter().map(|s| (String::from_utf16_lossy(&u[s.a..s.b]), s.tok)).collect::<Vec<_>>());
+        }
+        assert!(has(&v[0], "p", Tok::Tag) && !v[0].iter().any(|x| x.1 == Tok::Str), "{:?}", v[0]);
+        assert!(has(&v[1], "$x", Tok::Key) && has(&v[1], "id", Tok::Attr), "{:?}", v[1]);
+        assert!(has(&v[2], "// it ", Tok::Comment) && has(&v[3], "b", Tok::Tag), "{v:?}");
+        assert!(has(&v[5], "  don't", Tok::Str) && has(&v[7], "return", Tok::Keyword), "{v:?}");
+        assert!(has(&v[8], "i", Tok::Tag), "{v:?}");
     }
 
     #[test]

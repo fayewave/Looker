@@ -125,7 +125,6 @@ impl Lang {
             Lang::Kotlin => &KOTLIN,
             Lang::Swift => &SWIFT,
             Lang::Go => &GO,
-            Lang::Php => &PHP,
             Lang::Lua => &LUA,
             Lang::Ruby => &RUBY,
             Lang::Shell => &SHELL,
@@ -218,13 +217,17 @@ pub fn lex(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>) -> State {
 
 /// `lex`, noting strings code leaves open where its language doesn't let them run on.
 pub fn lex_checked(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>, issues: Option<&mut Vec<(usize, &'static str)>>) -> State {
+    if lang == Lang::Sql && st & S_ESCAPES != 0 {
+        return S_ESCAPES | crate::code::lex(&crate::code::SQL_ESCAPED, u, st & !S_ESCAPES, out, issues);
+    }
     if let Some(spec) = lang.spec() {
         return crate::code::lex(spec, u, st, out, issues);
     }
     match lang {
         Lang::Json | Lang::Jsonc => json(u, st, out),
         Lang::Xml => xml(u, st, false, out),
-        Lang::Html => xml(u, st, true, out),
+        Lang::Html => html(u, st, out),
+        Lang::Php => crate::code::php(u, st, out),
         Lang::Css => crate::code::css(u, st, false, out),
         Lang::Scss => crate::code::css(u, st, true, out),
         Lang::Batch => crate::code::batch(u, out),
@@ -232,8 +235,8 @@ pub fn lex_checked(lang: Lang, u: &[u16], st: State, out: &mut Vec<Span>, issues
         Lang::Toml => toml_line(u, st, out),
         Lang::Ini => ini(u, out),
         Lang::KeyValues => keyvalues(u, out),
-        Lang::Csv => csv(u, st, b',', out),
-        Lang::Tsv => csv(u, st, b'\t', out),
+        Lang::Csv => csv(u, st, true, out),
+        Lang::Tsv => csv(u, st, false, out),
         _ => 0,
     }
 }
@@ -458,6 +461,10 @@ const X_RAW_STYLE: State = 9;
 
 fn xml_name(c: u16) -> bool {
     !ws(c) && !b"<>/=?!\"'".iter().any(|&x| c == x as u16)
+}
+
+pub fn html(u: &[u16], st: State, out: &mut Vec<Span>) -> State {
+    xml(u, st, true, out)
 }
 
 fn xml(u: &[u16], mut st: State, html: bool, out: &mut Vec<Span>) -> State {
@@ -769,9 +776,20 @@ fn yaml_value(u: &[u16], mut i: usize, key_col: usize, out: &mut Vec<Span>) -> S
 const T_BASIC: State = 1;
 const T_LITERAL: State = 2;
 
+/// A line in an array that's a [section] after all (the array was never closed): bare names can't be values.
+fn toml_header(u: &[u16]) -> bool {
+    let t = lower(u);
+    let t = t.split('#').next().unwrap_or("").trim();
+    let Some(name) = t.strip_prefix('[').and_then(|t| t.strip_suffix(']')) else { return false };
+    let name = name.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(name).trim();
+    name.starts_with(|c: char| c.is_alphabetic() || c == '_') && !matches!(name, "true" | "false" | "inf" | "nan") && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\'' | ' '))
+}
+
+/// The state is the string open in the low bits, and how many brackets are from bit 8.
 fn toml_line(u: &[u16], st: State, out: &mut Vec<Span>) -> State {
     let n = u.len();
     let mut i = 0;
+    let (st, mut depth) = (st & 0xFF, st >> 8);
     if st == T_BASIC || st == T_LITERAL {
         let close: &[u8] = if st == T_BASIC { b"\"\"\"" } else { b"'''" };
         match toml_ml_end(u, 0, close, st == T_BASIC) {
@@ -781,10 +799,16 @@ fn toml_line(u: &[u16], st: State, out: &mut Vec<Span>) -> State {
             }
             None => {
                 push(out, 0, n, Tok::Str);
-                return st;
+                return st | (depth << 8);
             }
         }
-        return toml_value(u, i, out);
+        return toml_value(u, i, depth, out);
+    }
+    if depth > 0 && toml_header(u) {
+        depth = 0;
+    }
+    if depth > 0 {
+        return toml_value(u, 0, depth, out);
     }
     i = skip_ws(u, i);
     if at(u, i, b'#') {
@@ -829,7 +853,7 @@ fn toml_line(u: &[u16], st: State, out: &mut Vec<Span>) -> State {
         push(out, eq, eq + 1, Tok::Punct);
         i = eq + 1;
     }
-    toml_value(u, i, out)
+    toml_value(u, i, 0, out)
 }
 
 /// Where a key (bare, quoted, dotted) ends at its '=', if the line has one outside quotes.
@@ -877,7 +901,7 @@ fn toml_ml_end(u: &[u16], from: usize, close: &[u8], escapes: bool) -> Option<us
     None
 }
 
-fn toml_value(u: &[u16], mut i: usize, out: &mut Vec<Span>) -> State {
+fn toml_value(u: &[u16], mut i: usize, mut depth: State, out: &mut Vec<Span>) -> State {
     let n = u.len();
     while i < n {
         let c = u[i];
@@ -896,7 +920,7 @@ fn toml_value(u: &[u16], mut i: usize, out: &mut Vec<Span>) -> State {
                 }
                 None => {
                     push(out, i, n, Tok::Str);
-                    return if basic { T_BASIC } else { T_LITERAL };
+                    return if basic { T_BASIC } else { T_LITERAL } | (depth << 8);
                 }
             }
         } else if c == b'"' as u16 || c == b'\'' as u16 {
@@ -906,6 +930,11 @@ fn toml_value(u: &[u16], mut i: usize, out: &mut Vec<Span>) -> State {
             i = e;
         } else if c < 128 && b"[]{},=".contains(&(c as u8)) {
             push(out, i, i + 1, Tok::Punct);
+            if c == b'[' as u16 || c == b'{' as u16 {
+                depth += 1;
+            } else if c == b']' as u16 || c == b'}' as u16 {
+                depth = depth.saturating_sub(1);
+            }
             i += 1;
         } else if word_char(c) || c == b'+' as u16 || c == b'-' as u16 || c == b'.' as u16 {
             let s = i;
@@ -933,7 +962,7 @@ fn toml_value(u: &[u16], mut i: usize, out: &mut Vec<Span>) -> State {
             i += 1;
         }
     }
-    0
+    depth.min(0xFFFF) << 8
 }
 
 // --- INI / CFG ----------------------------------------------------------------------------------------
@@ -1062,13 +1091,65 @@ const C_QUOTE: State = 1 << 31;
 /// The header row: the first line, until its record ends.
 const C_HEAD: State = 1 << 30;
 const C_COLS: State = 0xFFFF;
+/// The separator (its place in `SEPS`), from bit 16.
+const C_SEP: u32 = 16;
+/// What separates a CSV's columns: a comma, or a semicolon where the comma is the decimal point, and what else
+/// programs write.
+const SEPS: [u8; 4] = [b',', b';', b'\t', b'|'];
 
-/// The state the first line of a CSV starts in.
-pub fn first_state(lang: Lang) -> State {
+/// SQL whose strings take \' (MySQL's), all through the text.
+const S_ESCAPES: State = 1 << 31;
+
+/// Excel's first line saying which: `sep=;`.
+fn sep_line(line: &[u16]) -> Option<u8> {
+    let line = &line[..line.len() - line.iter().rev().take_while(|&&c| c == b'\r' as u16).count()];
+    (line.len() == 5 && lower(&line[..4]) == "sep=").then(|| line[4]).filter(|&c| c < 128).map(|c| c as u8)
+}
+
+/// A CSV's separator, as its place in `SEPS`: the one in the header that the most of the rows after it have as many of.
+fn csv_sep(text: &[u16]) -> usize {
+    let lines: Vec<&[u16]> = text[..text.len().min(1 << 16)].split(|&c| c == b'\n' as u16).filter(|l| !l.iter().all(|&c| ws(c))).take(10).collect();
+    let Some(head) = lines.first() else { return 0 };
+    if let Some(k) = sep_line(head).and_then(|c| SEPS.iter().position(|&s| s == c)) {
+        return k;
+    }
+    let count = |l: &[u16], sep: u8| {
+        let mut q = false;
+        l.iter().filter(|&&c| {
+            q ^= c == b'"' as u16;
+            !q && c == sep as u16
+        }).count()
+    };
+    let score = |k: usize| {
+        let n = count(head, SEPS[k]);
+        (n > 0).then(|| (lines.iter().filter(|l| count(l, SEPS[k]) == n).count(), n))
+    };
+    let mut best = (0, (0, 0));
+    for k in 0..SEPS.len() {
+        if let Some(sc) = score(k).filter(|sc| *sc > best.1) {
+            best = (k, sc);
+        }
+    }
+    best.0
+}
+
+/// The state the first line of a file starts in: what the lexer has to know of the whole text (`text`, or its start).
+pub fn first_state(lang: Lang, text: &[u16]) -> State {
     match lang {
-        Lang::Csv | Lang::Tsv => C_HEAD,
+        Lang::Csv => C_HEAD | ((csv_sep(text) as State) << C_SEP),
+        Lang::Tsv => C_HEAD | (2 << C_SEP),
+        // A \' in the middle of a word is an apostrophe; before a comma or a bracket it's a path's end.
+        // (The start is enough to tell, and this is asked at every edit.)
+        Lang::Sql if text[..text.len().min(1 << 20)].windows(3).any(|w| w[0] == b'\\' as u16 && w[1] == b'\'' as u16 && word_char(w[2])) => S_ESCAPES,
         _ => 0,
     }
+}
+
+/// `first_state` for the lines after a Markdown fence.
+pub fn fence_state(lang: Lang, text: &[u16]) -> State {
+    let text = &text[..text.len().min(4096)];
+    // PHP in a fence mostly leaves out its <?php.
+    if lang == Lang::Php && find(text, 0, b"<?").is_none() { crate::code::PHP_CODE } else { first_state(lang, text) }
 }
 
 /// Where a quoted field that opened before `from` closes: the index past its quote.
@@ -1087,9 +1168,15 @@ fn csv_close(u: &[u16], from: usize) -> Option<usize> {
     None
 }
 
-fn csv(u: &[u16], st: State, sep: u8, out: &mut Vec<Span>) -> State {
+fn csv(u: &[u16], st: State, quotes: bool, out: &mut Vec<Span>) -> State {
     let n = u.len();
     let head = st & C_HEAD != 0;
+    let which = st & (3 << C_SEP);
+    let sep = SEPS[(which >> C_SEP) as usize];
+    if head && quotes && sep_line(u).is_some() {
+        push(out, 0, n, Tok::Comment);
+        return st;
+    }
     let mut col = (st & C_COLS) as usize;
     let tok = |c: usize| if head { Tok::Head((c % 6) as u8) } else { Tok::Col((c % 6) as u8) };
     let mut i = 0;
@@ -1105,12 +1192,12 @@ fn csv(u: &[u16], st: State, sep: u8, out: &mut Vec<Span>) -> State {
     }
     loop {
         // A field from `field`; a quote at its start runs to the closing quote first (commas inside are text).
-        if i == field && sep == b',' && at(u, i, b'"') {
+        if i == field && quotes && at(u, i, b'"') {
             match csv_close(u, i + 1) {
                 Some(e) => i = e,
                 None => {
                     push(out, field, n, tok(col));
-                    return C_QUOTE | (st & C_HEAD) | col.min(C_COLS as usize) as State;
+                    return C_QUOTE | (st & C_HEAD) | which | col.min(C_COLS as usize) as State;
                 }
             }
         }
@@ -1124,7 +1211,7 @@ fn csv(u: &[u16], st: State, sep: u8, out: &mut Vec<Span>) -> State {
         i = e + 1;
         field = i;
     }
-    0
+    which
 }
 
 // --- The checks ---------------------------------------------------------------------------------------
@@ -1140,9 +1227,15 @@ pub struct Problem {
 }
 
 /// The mistakes in `text` (line breaks as \n), first first; empty when it's fine. Blank text is fine.
+#[cfg(test)]
 pub fn check(lang: Lang, text: &str) -> Vec<Problem> {
+    try_check(lang, text).unwrap_or_default()
+}
+
+/// `check`, or None for a file that can't be: JavaScript with JSX in it, whose text can hold an apostrophe or a bracket.
+fn try_check(lang: Lang, text: &str) -> Option<Vec<Problem>> {
     if text.trim().is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut v = match lang {
         Lang::Json => check_json(text).into_iter().collect(),
@@ -1151,14 +1244,13 @@ pub fn check(lang: Lang, text: &str) -> Vec<Problem> {
         Lang::Yaml => check_yaml(text).into_iter().collect(),
         Lang::KeyValues => check_keyvalues(text),
         Lang::Ini => check_ini(text),
-        Lang::Csv => check_csv(text, b','),
-        Lang::Tsv => check_csv(text, b'\t'),
+        Lang::Csv | Lang::Tsv => check_csv(text, lang == Lang::Csv),
         Lang::Jsonc => check_jsonc(text).into_iter().collect(),
-        l if l.checked() => check_code(l, text),
+        l if l.checked() => check_code(l, text)?,
         _ => Vec::new(),
     };
     v.sort_by_key(|p| p.a);
-    v
+    Some(v)
 }
 
 /// A message as a sentence: its first letter capitalised.
@@ -1229,7 +1321,7 @@ fn check_json(text: &str) -> Option<Problem> {
     let byte = (s + e.column().saturating_sub(1)).min(eol);
     let message = match msg {
         m if e.is_eof() => format!("The file ends {}", m.replace("EOF while parsing", "inside")),
-        "expected value" if text[byte.min(text.len())..].starts_with('/') => "Comments aren't allowed in JSON".into(),
+        _ if text[byte..].starts_with("//") || text[byte..].starts_with("/*") => "Comments aren't allowed in JSON".into(),
         // A comma before a list's ] reads as a missing value.
         "expected value" if text[byte..].starts_with([']', '}']) && text[..byte].trim_end().ends_with(',') => {
             return Some(problem_at(text, text[..byte].trim_end().len() - 1, "Trailing comma".into()));
@@ -1320,12 +1412,12 @@ fn check_jsonc(text: &str) -> Option<Problem> {
 }
 
 /// Code: brackets that don't pair up, and strings and comments left open.
-fn check_code(lang: Lang, text: &str) -> Vec<Problem> {
+fn check_code(lang: Lang, text: &str) -> Option<Vec<Problem>> {
     let u: Vec<u16> = text.encode_utf16().collect();
     let mut probs = Vec::new();
     let mut stack: Vec<(usize, u16, usize)> = Vec::new();
     let mut bracket_error = false;
-    let (mut st, mut start, mut out, mut issues) = (first_state(lang), 0, Vec::new(), Vec::new());
+    let (mut st, mut start, mut out, mut issues) = (first_state(lang, &u), 0, Vec::new(), Vec::new());
     // Where the comment or string still open began.
     let mut opened_at = None;
     // C's #if branches: brackets after an #else or #elif (to its #endif) don't count, each branch opening the same
@@ -1353,6 +1445,9 @@ fn check_code(lang: Lang, text: &str) -> Vec<Problem> {
         let skipping = branches.iter().any(|&b| b);
         let before = crate::code::open_kind(st);
         let next = lex_checked(lang, line, st, &mut out, Some(&mut issues));
+        if lang == Lang::JavaScript && out.iter().any(|s| s.tok == Tok::Tag && at(line, s.a, b'<')) {
+            return None;
+        }
         for &(p, msg) in &issues {
             if probs.len() < 50 {
                 probs.push(Problem { a: start + p, b: start + line.len(), message: msg.into(), warning: false });
@@ -1402,7 +1497,7 @@ fn check_code(lang: Lang, text: &str) -> Vec<Problem> {
             probs.push(Problem { a, b: a + 1, message: format!("This {open} is never closed"), warning: preproc });
         }
     }
-    probs
+    Some(probs)
 }
 
 fn check_xml(text: &str) -> Option<Problem> {
@@ -1439,7 +1534,39 @@ impl yaml_rust2::parser::MarkedEventReceiver for Sink {
     fn on_event(&mut self, _: yaml_rust2::Event, _: yaml_rust2::scanner::Marker) {}
 }
 
+/// The parser calls itself for each level, and ran out of stack on a few thousand.
+const YAML_DEEPEST: usize = 5000;
+
+/// The line where `text` nests deeper than `YAML_DEEPEST` columns (each level starts further right than the one it's in).
+fn yaml_too_deep(text: &str) -> Option<usize> {
+    let mut open: Vec<usize> = Vec::new();
+    for (li, line) in text.split('\n').enumerate() {
+        let b = line.as_bytes();
+        let mut col = b.iter().take_while(|&&c| c == b' ').count();
+        if col == b.len() {
+            continue;
+        }
+        while open.last().is_some_and(|&c| c >= col) {
+            open.pop();
+        }
+        open.push(col);
+        while matches!(b.get(col), Some(b'-' | b'?' | b':')) && matches!(b.get(col + 1), Some(b' ' | b'\t')) {
+            col += 1 + b[col + 1..].iter().take_while(|&&c| c == b' ' || c == b'\t').count();
+            open.push(col);
+        }
+        if open.len() > YAML_DEEPEST {
+            return Some(li);
+        }
+    }
+    None
+}
+
 fn check_yaml(text: &str) -> Option<Problem> {
+    if let Some(line) = yaml_too_deep(text) {
+        let mut p = problem_at(text, line_start(text, line + 1), "This is nested too deeply to check".into());
+        p.warning = true;
+        return Some(p);
+    }
     let mut parser = yaml_rust2::parser::Parser::new_from_str(text);
     let e = parser.load(&mut Sink, true).err()?;
     let m = e.marker();
@@ -1498,7 +1625,7 @@ fn check_ini(text: &str) -> Vec<Problem> {
         } else if !(at(&u, i, b';') || at(&u, i, b'#') || starts(&u, i, b"//")) {
             let mut k = i;
             while k < u.len() {
-                if starts(&u, k, b"//") {
+                if starts(&u, k, b"//") || ((at(&u, k, b';') || at(&u, k, b'#')) && k > i && ws(u[k - 1])) {
                     break;
                 }
                 if at(&u, k, b'"') {
@@ -1521,10 +1648,10 @@ fn check_ini(text: &str) -> Vec<Problem> {
 }
 
 /// Every row as wide as the header; a quote left open.
-fn check_csv(text: &str, sep: u8) -> Vec<Problem> {
+fn check_csv(text: &str, quotes: bool) -> Vec<Problem> {
     let u: Vec<u16> = text.encode_utf16().collect();
     let n = u.len();
-    let (sep, nl, q) = (sep as u16, b'\n' as u16, b'"' as u16);
+    let (sep, nl, q) = (if quotes { SEPS[csv_sep(&u)] } else { b'\t' } as u16, b'\n' as u16, b'"' as u16);
     let mut out = Vec::new();
     let mut header = None;
     let mut i = 0;
@@ -1535,7 +1662,7 @@ fn check_csv(text: &str, sep: u8) -> Vec<Problem> {
         let mut end = n;
         while i < n {
             let c = u[i];
-            if field_start && c == q && sep == b',' as u16 {
+            if field_start && c == q && quotes {
                 match csv_close(&u, i + 1) {
                     Some(e) => {
                         i = e;
@@ -1560,8 +1687,8 @@ fn check_csv(text: &str, sep: u8) -> Vec<Problem> {
             i += 1;
         }
         let end = end.min(n);
-        // Blank lines aren't rows.
-        if u[rec..end].iter().all(|&c| ws(c)) {
+        // Blank lines aren't rows, nor is Excel's `sep=;`.
+        if u[rec..end].iter().all(|&c| ws(c)) || (header.is_none() && quotes && sep_line(&u[rec..end]).is_some()) {
             continue;
         }
         match header {
@@ -1595,7 +1722,8 @@ pub struct Job {
 pub struct Done {
     pub doc: u64,
     pub version: u64,
-    pub problems: Vec<Problem>,
+    /// None: a file that can't be checked.
+    pub problems: Option<Vec<Problem>>,
 }
 
 #[derive(Default)]
@@ -1618,7 +1746,8 @@ impl Checker {
         let shared = std::sync::Arc::new((std::sync::Mutex::new(Shared::default()), std::sync::Condvar::new()));
         let s = shared.clone();
         let hwnd = hwnd.0 as usize;
-        let _ = std::thread::Builder::new().name("syntax check".into()).spawn(move || {
+        // (Deep nesting needs the stack; only what's used of it takes memory.)
+        let _ = std::thread::Builder::new().name("syntax check".into()).stack_size(64 << 20).spawn(move || {
             let (lock, cv) = &*s;
             loop {
                 let job = {
@@ -1647,7 +1776,7 @@ impl Checker {
                     }
                     job
                 };
-                let problems = check(job.lang, &job.text);
+                let problems = try_check(job.lang, &job.text);
                 let post = {
                     let mut g = lock.lock().unwrap();
                     g.done.retain(|d| d.doc != job.doc);
@@ -1691,7 +1820,7 @@ mod tests {
     use super::*;
 
     fn spans(lang: Lang, lines: &[&str]) -> Vec<Vec<(String, Tok)>> {
-        let mut st = first_state(lang);
+        let mut st = first_state(lang, &lines.join("\n").encode_utf16().collect::<Vec<u16>>());
         lines
             .iter()
             .map(|l| {
@@ -1857,7 +1986,7 @@ mod tests {
         let (line, at, msg) = one(Lang::Json, "[1,\n 2,\n]");
         assert_eq!((line, at.as_str(), msg.as_str()), (2, ",", "Trailing comma"));
         let (_, _, msg) = one(Lang::Json, "{\n  // note\n  \"a\": 1\n}");
-        assert!(msg.contains("Comments") || msg.contains("Key must"), "{msg}");
+        assert_eq!(msg, "Comments aren't allowed in JSON");
         let (line, at, msg) = one(Lang::Json, "{\"a\": [1, 2\n");
         assert_eq!((line, at.as_str()), (1, "2"));
         assert!(msg.starts_with("The file ends inside"), "{msg}");
@@ -1982,5 +2111,128 @@ mod tests {
         assert_eq!((line, msg.as_str()), (2, "This quote is never closed"));
         assert!(check(Lang::Tsv, "a\tb\n1\t2\n").is_empty());
         assert_eq!(check(Lang::Tsv, "a\tb\n1\n").len(), 1);
+    }
+
+    /// Correct files that were marked as wrong.
+    #[test]
+    fn correct_files_have_no_problems() {
+        for (l, s) in [
+            (Lang::C, "#error Don't use this\nint x;\n"),
+            (Lang::Cpp, "auto x = 0xFFFF'FFFF;\n"),
+            (Lang::Cpp, "#if 0\nit doesn't (matter\n#endif\n"),
+            (Lang::Cpp, "#if 0 // off\nit doesn't\n#else\nint x;\n#endif\n"),
+            (Lang::CSharp, "#region Don't touch\n#endregion\n"),
+            (Lang::CSharp, "var s = $\"\"\"\n  {x} \"it's\" (\n  \"\"\";\n"),
+            (Lang::CSharp, "var s = \"\"\"\"a \"\"\" b\"\"\"\"; var t = \"\" + $\"{x}\";\n"),
+            (Lang::JavaScript, "export default () => (\n  <p>Don't stop (</p>\n);\n"),
+            (Lang::JavaScript, "if (x) /it's/.test(s);\nif (/['\"]/.test(s)) go();\n"),
+            (Lang::JavaScript, "i++ / 2; j = (3) / k; l = a < b;\n"),
+            (Lang::JavaScript, "const x = `a ${ /* c\n d */ y} it's`;\n"),
+            (Lang::Lua, "--[==[\nDon't (\n]==]\nlocal s = [==[\nit's (\n]==]\nlocal t = a[b[1]] -- it's\n"),
+            (Lang::Scss, "@import url(//fonts.example.com/css);\na { background: url(//x.com/a.png); }\n"),
+            (Lang::Css, "a { background: url(data:image/svg+xml;utf8,<svg xmlns='x'/>); }\n"),
+            (Lang::PowerShell, "Write-Host `\"hi\n$a -match '\\['\n"),
+            (Lang::Sql, "SELECT [O'Brien], a[1] FROM t;\n"),
+            (Lang::Sql, "SELECT 'it\\'s';\nSELECT 'a' (b);\n"),
+            (Lang::Sql, "SELECT 'C:\\dir\\', ('b');\n"),
+            (Lang::Rust, "let a = cr#\"a\"b\"#; let c = '\"'; let d = r#type;\n"),
+            (Lang::Csv, "a;b;c\n1,5;2,3;4\n7;8;9,1\n"),
+            (Lang::Csv, "sep=;\na;b\n\"1;2\";3\n"),
+            (Lang::Csv, "a|b\n1,5|2\n"),
+            (Lang::Ini, "size = 6 ; six inches is 6\" long\n"),
+        ] {
+            assert_eq!(check(l, s), vec![], "{l:?} {s}");
+        }
+        // JavaScript with JSX isn't said to be right either.
+        assert_eq!(try_check(Lang::JavaScript, "x = <a>it's</a>;"), None);
+        // Still found.
+        assert_eq!(check(Lang::Csv, "a;b\n1\n").len(), 1);
+        assert_eq!(check(Lang::Sql, "SELECT 'it;\n").len(), 1);
+        assert_eq!(check(Lang::Lua, "x = [[a\n").len(), 1);
+        assert_eq!(check(Lang::Ini, "a = \"b ; c\n").len(), 1);
+        assert_eq!(check(Lang::JavaScript, "if (x) { y = 'a;\n").len(), 2);
+    }
+
+    #[test]
+    fn lines_of_arrays_and_separators() {
+        let v = spans(Lang::Toml, &["a = [", "  [1, 2],", "  [\"x\"]", "]", "[b] # c", "c = [", "[d.e]", "f = 1"]);
+        assert!(has(&v[1], "1", Tok::Num) && has(&v[1], "[", Tok::Punct), "{v:?}");
+        assert!(has(&v[2], "\"x\"", Tok::Str) && has(&v[4], "[b]", Tok::Section), "{v:?}");
+        assert!(has(&v[6], "[d.e]", Tok::Section) && has(&v[7], "f", Tok::Key), "{v:?}");
+        let v = spans(Lang::Csv, &["sep=;", "a;b", "1,5;\"x;y\""]);
+        assert!(has(&v[1], "b", Tok::Head(1)) && has(&v[2], "1,5", Tok::Col(0)) && has(&v[2], "\"x;y\"", Tok::Col(1)), "{v:?}");
+    }
+
+    /// Thousands of levels ended the program: the parser ran out of stack.
+    #[test]
+    fn deep_yaml_is_answered() {
+        let at = |n: usize| {
+            let s = "- ".repeat(n) + "a";
+            std::thread::Builder::new().stack_size(64 << 20).spawn(move || check(Lang::Yaml, &s)).unwrap().join().unwrap()
+        };
+        assert!(at(4_000).is_empty());
+        let p = at(100_000);
+        assert!(p.len() == 1 && p[0].warning, "{p:?}");
+        let steps: String = (0..3000).map(|k| " ".repeat(k) + "a:\n").collect();
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || assert!(check(Lang::Yaml, &steps).is_empty())).unwrap().join().unwrap();
+    }
+
+    /// Any text at all, in every language: no panic, no hang, spans in order and problems inside the text.
+    #[test]
+    fn any_text_is_read() {
+        const LANGS: [Lang; 34] = [
+            Lang::Json, Lang::Xml, Lang::Yaml, Lang::Toml, Lang::Ini, Lang::KeyValues, Lang::Csv, Lang::Tsv, Lang::Jsonc, Lang::Html, Lang::Css, Lang::Scss, Lang::Rust, Lang::Python, Lang::JavaScript,
+            Lang::Jsx, Lang::TypeScript, Lang::Tsx, Lang::C, Lang::Cpp, Lang::CSharp, Lang::Java, Lang::Kotlin, Lang::Swift, Lang::Go, Lang::Php, Lang::Lua, Lang::Ruby, Lang::Shell, Lang::PowerShell,
+            Lang::Batch, Lang::Sql, Lang::Shader, Lang::Css,
+        ];
+        let toks = [
+            "\"", "'", "`", "\\", "\n", "\n", " ", "  ", "\t", "/", "//", "/*", "*/", "#", "<", ">", "<!--", "-->", "<![CDATA[", "]]>", "</script", "<script>", "{", "}", "[", "]", "(", ")", ":", ";", ",", "=", "-", "--",
+            "---", "...", "|", ">-", "&a", "*a", "!t", "?", "%", "@", "$", "${", "a", "key", "1", "0x", "1e", "R\"", "r#", "u8R\"x(", "\"\"\"", "'''", "[[", "]]", "--[[", "<#", "#>", "@\"", "\"@", "é", "\u{1F600}", "\u{2028}", "url(",
+            "https:", "b'", ".", "_", "::", "#if", "#if 0", "#else", "#endif", "#region", "rem ", "<?xml ", "<?php ", "<?=", "?>", "<!DOCTYPE a [", "%YAML 1.2", "~", "\u{0}", "\u{FEFF}", "\r", "<<EOF", "EOF", "<<<EOT", "<<~A", "=begin",
+            "=end", "%w(", "[=[", "]=]", "--[=[", "$\"\"\"", "#{", "if (", "sep=;", "$'", "\\'s",
+        ];
+        let start = std::time::Instant::now();
+        let watch = std::sync::Arc::new(std::sync::Mutex::new((String::new(), std::time::Instant::now(), false)));
+        let w = watch.clone();
+        let run = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let mut seed = 0x1234_5678_9abc_def1u64;
+            let mut rnd = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            for round in 0..60_000 {
+                let l = LANGS[round % LANGS.len()];
+                let s: String = (0..rnd() % 24 + 1).map(|_| toks[(rnd() % toks.len() as u64) as usize]).collect();
+                *w.lock().unwrap() = (format!("{l:?} {s:?}"), std::time::Instant::now(), false);
+                let all: Vec<u16> = s.encode_utf16().collect();
+                let mut st = if round % 3 == 0 { fence_state(l, &all) } else { first_state(l, &all) };
+                for u in all.split(|&c| c == b'\n' as u16) {
+                    let mut out = Vec::new();
+                    st = lex(l, u, st, &mut out);
+                    let mut last = 0;
+                    for sp in &out {
+                        assert!(sp.a >= last && sp.b > sp.a && sp.b <= u.len(), "{l:?} {s:?}: {sp:?} after {last} of {}", u.len());
+                        last = sp.b;
+                    }
+                }
+                for p in check(l, &s) {
+                    assert!(p.a <= p.b && p.a <= all.len(), "{l:?} {s:?}: {p:?}");
+                }
+            }
+            println!("{seed:x} after 60,000 in {:?}", start.elapsed());
+            w.lock().unwrap().2 = true;
+        }).unwrap();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if run.is_finished() {
+                run.join().unwrap();
+                break;
+            }
+            let g = watch.lock().unwrap();
+            assert!(g.2 || g.1.elapsed().as_secs() < 5, "never answered: {}", g.0);
+            assert!(start.elapsed().as_secs() < 120, "slow: {}", g.0);
+        }
     }
 }

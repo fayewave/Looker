@@ -6,12 +6,14 @@
 //!
 //! Only the lines on screen are laid out (each line of the file its own DirectWrite layout, made as it comes into
 //! view): a file of any length scrolls and edits as quickly as a short one. Lines not laid out yet count as many
-//! rows as their length fills at Consolas's fixed width, so the scrollbar is right before they're seen.
+//! rows as their length fills at Consolas's fixed width, so the scrollbar is right before they're seen. A line too
+//! long to lay out quickly (minified code) is laid out in pieces, each starting a row of its own (`cut_pieces`).
 //!
 //! A click puts the caret in and gives it the keyboard (Escape or a click elsewhere hands it back to the viewer's
 //! keys). Ctrl+S saves in the file's own encoding and line endings; Save As (Ctrl+Shift+S) picks others. Moving to
-//! another file or closing Looker saves unsaved edits. A file changed on disk reloads when it has no edits here;
-//! with edits, the foot says so and Ctrl+S asks twice before overwriting it.
+//! another file or closing Looker saves unsaved edits. A file changed on disk reloads when it has no edits here
+//! (what's added to the end of a log goes at the end, everything else staying as it was); with edits, the foot says
+//! so and Ctrl+S asks twice before overwriting it. Mixed line endings are kept, line by line (`match_eols`).
 //!
 //! The decode pool still draws the first page of it (`imaging/text.rs`) for thumbnails; that still isn't drawn here.
 
@@ -34,11 +36,19 @@ const FOOT_H: f32 = 28.0;
 const FOOT_BOX: f32 = FOOT_H + 16.0;
 const BAR_ROW: f32 = 40.0;
 const SIZE_MIN: f32 = 8.0;
-const SIZE_MAX: f32 = 48.0;
+/// (The largest font on the menu, 72 pt, is 96 before any zoom.)
+const SIZE_MAX: f32 = 144.0;
 /// Past this the file opens read-only, its start only.
 const EDIT_MAX_BYTES: usize = 64 << 20;
-/// Most find results counted and highlighted.
+/// Most find results counted (`TextView::more_matches`: the ones after are still found).
 const MATCH_MAX: usize = 100_000;
+/// A line longer than this is laid out in pieces (`TextView::pieces`): DirectWrite takes longer and longer over one
+/// layout (a line of 400,000 characters: 13 s).
+const LONG_LINE: usize = 20_000;
+/// About how long a piece is.
+const PIECE: usize = 5_000;
+/// A line longer than this isn't coloured: that reads the whole line at each edit.
+const COLOUR_MAX: usize = 4 << 20;
 /// Checking the file for changes made elsewhere.
 pub(super) const TIMER_TEXT: usize = 14;
 
@@ -177,10 +187,34 @@ struct Bar {
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     Select,
+    /// After a double-click on the word `a..b`: by whole words.
+    Words { a: usize, b: usize },
     /// Pressed on the selection at `pos`; `to` once it has moved far enough to be a drag of the text.
     Move { pos: usize, x: f32, y: f32, to: Option<usize> },
     Thumb,
     HThumb,
+}
+
+/// What's under a point: the position nearest it, whether that's the end of the row it's on rather than the start of
+/// the next (one position in the text), and the character it's on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Spot {
+    pos: usize,
+    tail: bool,
+    on: usize,
+}
+
+/// What looking at the file on disk again came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Poll {
+    Same,
+    /// Changed by something else, under edits here.
+    Changed,
+    /// Only added to: the new text is at the end.
+    Appended,
+    Reloaded,
+    /// Read at last, when it couldn't be before.
+    Opened,
 }
 
 struct Line {
@@ -214,8 +248,10 @@ pub(super) struct TextView {
     syn_states: Vec<crate::syntax::State>,
     syn_version: u64,
     syn_lang: Option<Lang>,
-    /// The colours as brushes (`syn_index`), made for the theme in the key (`syn_key`).
-    syn_brushes: Option<(u64, Vec<windows::core::IUnknown>)>,
+    /// The colours as brushes (`syn_index`), made for the theme in the key.
+    syn_brushes: Option<([u32; 5], Vec<windows::core::IUnknown>)>,
+    /// Long lines' coloured spans by line, for the version in front (each piece needs them).
+    long_spans: (u64, HashMap<usize, std::rc::Rc<Vec<crate::syntax::Span>>>),
     /// The checker's problems and what they're of (version, language); what was last sent to it.
     problems: Vec<Problem>,
     problems_key: (u64, Option<Lang>),
@@ -224,7 +260,20 @@ pub(super) struct TextView {
     brackets: Option<((u64, usize), Option<(usize, usize)>)>,
     edit: TextEdit,
     pub(super) encoding: Encoding,
+    /// The file is in this encoding without the mark at its start that says so: saved without one again.
+    no_bom: Option<Encoding>,
+    /// The line endings: the most common one, which new lines get.
     pub(super) eol: Eol,
+    /// A file with more than one kind: each line's (a hash of it) as it was read or saved, so saving leaves the lines
+    /// that weren't edited as they are.
+    mixed: Option<Vec<(u32, Eol)>>,
+    /// Some of its bytes were no character in its encoding, and saving would change them; whether Ctrl+S has said so.
+    lossy: bool,
+    lossy_armed: bool,
+    /// The length and hash of what was read of the file (or written), to tell when it has only grown.
+    raw: (u64, u64),
+    /// When it was last reloaded, so a file that keeps changing says so once.
+    reloaded_at: Option<Instant>,
     pub(super) read_only: bool,
     /// The text's hash as saved (or loaded), and now; the encoding or line endings picked since.
     saved_hash: u64,
@@ -237,20 +286,31 @@ pub(super) struct TextView {
     /// Where on a scrollbar thumb the pointer took it (DIPs from its start), while it's dragged.
     thumb_grab: Option<f32>,
     size: f32,
+    /// `size` before rounding, so the small steps of a touchpad's Ctrl+wheel add up.
+    size_raw: f32,
     focus: Focus,
     pub(super) caret_on: bool,
     /// Up/Down keep to this x across short lines.
     goal_x: Option<f32>,
+    /// The caret at this position is drawn at the end of the row before it, not the start of the row it begins
+    /// (End, or a click past a wrapped row's end).
+    tail: Option<usize>,
+    /// Where the caret was after the last edit: the word at it may not be finished, so it isn't marked misspelt.
+    typed: Option<usize>,
+    /// How many characters are selected, for (version, start, end).
+    sel_chars: Option<((u64, usize, usize), usize)>,
     version: u64,
     /// Where each line starts, for `lines_version`.
     starts: Vec<usize>,
     lines_version: u64,
+    /// Where each piece starts, when some line is longer than `LONG_LINE`; else empty, and the lines are the pieces.
+    segs: Vec<usize>,
     /// The lines and characters for ersion (	ext_facts: the status row asks every frame).
     facts: std::cell::Cell<Option<(u64, usize, usize)>>,
-    /// Laid-out lines by index, for `cache_key` (width, size, wrap); edits drop them from their line on (`follow`).
+    /// Laid-out lines (pieces) by index, for `cache_key` (width, size, wrap); edits drop them from their line on (`follow`).
     cache: HashMap<usize, Line>,
     cache_key: (u32, u32, bool),
-    /// Every line's height for `cache_key` (laid out, or estimated), and their running tops, kept between frames
+    /// Every piece's height for `cache_key` (laid out, or estimated), and their running tops, kept between frames
     /// (adding up a long file's lines afresh several times a frame made scrolling lag); the tops
     /// are made again only when a height changes.
     heights: Vec<f32>,
@@ -267,6 +327,8 @@ pub(super) struct TextView {
     last_double: Option<(Instant, f32, f32)>,
     bar: Option<Bar>,
     matches: Vec<(usize, usize)>,
+    /// There are more after the last of `matches`.
+    more_matches: bool,
     matches_key: Option<(u64, Vec<u16>, bool)>,
     /// The file on disk as last read or written (write time, length); whether it has changed since under edits,
     /// and whether Ctrl+S has warned about it once.
@@ -366,36 +428,233 @@ fn fit_text(g: &Gfx, s: &str, fmt: &IDWriteTextFormat, w: f32) -> String {
     chars[..lo].iter().collect::<String>().trim_end().to_string() + "\u{2026}"
 }
 
-/// `cut`: only the start of a longer file, which may end inside a character.
-fn decode_text(b: &[u8], cut: bool) -> (String, Encoding) {
-    if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
-        return (String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()), Encoding::Utf16Le);
-    }
-    if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
-        return (String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()), Encoding::Utf16Be);
-    }
-    if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom);
-    }
-    match std::str::from_utf8(b) {
-        Ok(s) => (s.to_string(), Encoding::Utf8),
-        Err(e) if cut && e.error_len().is_none() => (String::from_utf8_lossy(b).into_owned(), Encoding::Utf8),
-        Err(_) => (crate::imaging::text_ansi(b), Encoding::Ansi),
+/// A file's bytes as text.
+#[derive(Debug)]
+struct Decoded {
+    text: String,
+    encoding: Encoding,
+    /// Without the mark at its start its encoding should have.
+    no_bom: bool,
+    /// Some of it was no character in its encoding.
+    lossy: bool,
+}
+
+/// UTF-16 without its mark: hardly any text has zero bytes otherwise, and UTF-16's Latin letters have one each, always
+/// on the same side.
+fn bare_utf16(b: &[u8]) -> Option<Encoding> {
+    let b = &b[..b.len().min(4096) & !1];
+    let zeros = |at: usize| b.iter().skip(at).step_by(2).filter(|&&c| c == 0).count();
+    let (first, second) = (zeros(0), zeros(1));
+    let most = |n: usize| n > 0 && n * 4 >= b.len();
+    if first == 0 && most(second) {
+        Some(Encoding::Utf16Le)
+    } else if second == 0 && most(first) {
+        Some(Encoding::Utf16Be)
+    } else {
+        None
     }
 }
 
-fn encode_text(s: &str, e: Encoding) -> Vec<u8> {
-    match e {
+/// `cut`: only the start of a longer file, which may end inside a character.
+fn decode_text(b: &[u8], cut: bool) -> Decoded {
+    let wide = |b: &[u8], encoding: Encoding, no_bom: bool| {
+        let u: Vec<u16> = b.chunks_exact(2).map(|c| if encoding == Encoding::Utf16Le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+        let (text, lossy) = match String::from_utf16(&u) {
+            Ok(s) => (s, false),
+            Err(_) => (String::from_utf16_lossy(&u), true),
+        };
+        Decoded { text, encoding, no_bom, lossy: !cut && (lossy || b.len() % 2 == 1) }
+    };
+    if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
+        return wide(rest, Encoding::Utf16Le, false);
+    }
+    if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
+        return wide(rest, Encoding::Utf16Be, false);
+    }
+    let of = |text: String, encoding: Encoding, lossy: bool| Decoded { text, encoding, no_bom: false, lossy };
+    if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return match std::str::from_utf8(rest) {
+            Ok(s) => of(s.to_string(), Encoding::Utf8Bom, false),
+            Err(_) => of(String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom, !cut),
+        };
+    }
+    if let Some(e) = bare_utf16(b) {
+        return wide(b, e, true);
+    }
+    match std::str::from_utf8(b) {
+        Ok(s) => of(s.to_string(), Encoding::Utf8, false),
+        Err(e) if cut && e.error_len().is_none() => of(String::from_utf8_lossy(b).into_owned(), Encoding::Utf8, false),
+        Err(_) => of(crate::imaging::text_ansi(b), Encoding::Ansi, false),
+    }
+}
+
+/// The text's bytes, and the encoding they're in: ANSI that can't hold it is UTF-8 instead (else some of it would be
+/// lost).
+fn encode_text(s: &str, e: Encoding, no_bom: bool) -> (Vec<u8>, Encoding) {
+    let mark = |m: [u8; 2]| if no_bom { Vec::new() } else { m.to_vec() };
+    let b = match e {
         Encoding::Utf8 => s.as_bytes().to_vec(),
         Encoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], s.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
-        Encoding::Utf16Be => [0xFE, 0xFF].into_iter().chain(s.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
-        // Back to Windows-1252 where it can; anything else would be lost, so that saves as UTF-8 instead.
+        Encoding::Utf16Le => mark([0xFF, 0xFE]).into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
+        Encoding::Utf16Be => mark([0xFE, 0xFF]).into_iter().chain(s.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
         Encoding::Ansi => match crate::imaging::to_ansi(s) {
             Some(b) => b,
-            None => s.as_bytes().to_vec(),
+            None => return (s.as_bytes().to_vec(), Encoding::Utf8),
         },
+    };
+    (b, e)
+}
+
+/// The file's bytes, up to `EDIT_MAX_BYTES` of them, and whether there are more.
+fn read_start(p: &Path) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(p)?.take(EDIT_MAX_BYTES as u64 + 1).read_to_end(&mut b)?;
+    let more = b.len() > EDIT_MAX_BYTES;
+    b.truncate(EDIT_MAX_BYTES);
+    Ok((b, more))
+}
+
+/// How many of each line ending (as `Eol::ALL`).
+fn count_eols(s: &str) -> [usize; 3] {
+    let (mut n, mut cr) = ([0; 3], false);
+    for &c in s.as_bytes() {
+        if c == b'\n' {
+            n[if cr { 0 } else { 1 }] += 1;
+        } else if cr {
+            n[2] += 1;
+        }
+        cr = c == b'\r';
     }
+    n[2] += cr as usize;
+    n
+}
+
+/// Every line ending, in order.
+fn list_eols(s: &str) -> Vec<Eol> {
+    let b = s.as_bytes();
+    let mut v = Vec::new();
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'\r' if b.get(i + 1) != Some(&b'\n') => v.push(Eol::Cr),
+            b'\n' => v.push(if i > 0 && b[i - 1] == b'\r' { Eol::CrLf } else { Eol::Lf }),
+            _ => {}
+        }
+    }
+    v
+}
+
+fn most_common(n: [usize; 3]) -> Eol {
+    let k = (0..3).rev().max_by_key(|&k| n[k]).unwrap_or(0);
+    Eol::ALL[k]
+}
+
+fn line_hash(u: &[u16]) -> u32 {
+    let h = hash(u);
+    (h ^ (h >> 32)) as u32 // (the low half alone misses half the characters)
+}
+
+/// Each line's hash beside the ending it had; None when they're all the same.
+fn mixed_eols(u: &[u16], eols: &[Eol]) -> Option<Vec<(u32, Eol)>> {
+    if eols.windows(2).all(|w| w[0] == w[1]) {
+        return None;
+    }
+    Some(u.split(|&c| c == NL).zip(eols).map(|(l, &e)| (line_hash(l), e)).collect())
+}
+
+/// The endings for the text `u` as it is now, a file of mixed ones having had `old`: each line keeps its own, edited
+/// or not, and a new one gets `new`.
+fn match_eols(u: &[u16], old: &[(u32, Eol)], new: Eol) -> Vec<Eol> {
+    /// How many lines edited, added or taken out in one place are looked past.
+    const AHEAD: usize = 200;
+    let mut now: Vec<u32> = u.split(|&c| c == NL).map(line_hash).collect();
+    now.pop(); // the last line has no ending
+    let mut out = Vec::with_capacity(now.len());
+    let (mut i, mut j) = (0, 0);
+    // Two lines the same (blank ones are everywhere), or the last.
+    let same = |i: usize, j: usize| i < old.len() && j < now.len() && old[i].0 == now[j] && (i + 1 >= old.len() || j + 1 >= now.len() || old[i + 1].0 == now[j + 1]);
+    while j < now.len() {
+        if i >= old.len() {
+            out.push(new);
+            j += 1;
+            continue;
+        }
+        if old[i].0 != now[j] {
+            for d in 1..=AHEAD {
+                if same(i + d, j + d) {
+                    break; // edited in place
+                }
+                if same(i + d, j) {
+                    i += d;
+                    break;
+                }
+                if same(i, j + d) {
+                    out.extend(std::iter::repeat_n(new, d));
+                    j += d;
+                    break;
+                }
+            }
+        }
+        out.push(old[i].1);
+        i += 1;
+        j += 1;
+    }
+    out
+}
+
+fn hash_bytes(b: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for c in b.chunks(8) {
+        let mut v = [0u8; 8];
+        v[..c.len()].copy_from_slice(c);
+        h = (h ^ u64::from_le_bytes(v)).wrapping_mul(0x100000001b3).rotate_left(29);
+    }
+    h
+}
+
+/// Where the search text `q` (folded unless `case`) is next in `t`, from `from` on.
+fn find_from(t: &[u16], q: &[u16], case: bool, from: usize) -> Option<usize> {
+    let f = |u: u16| if case { u } else { fold(u) };
+    let last = t.len().checked_sub(q.len())?;
+    (from..=last).find(|&i| f(t[i]) == q[0] && is_at(t, q, case, i))
+}
+
+/// The last one ending at `to` or before.
+fn find_back(t: &[u16], q: &[u16], case: bool, to: usize) -> Option<usize> {
+    let last = to.min(t.len()).checked_sub(q.len())?;
+    (0..=last).rev().find(|&i| is_at(t, q, case, i))
+}
+
+fn is_at(t: &[u16], q: &[u16], case: bool, i: usize) -> bool {
+    t.get(i..i + q.len()).is_some_and(|w| w.iter().zip(q).all(|(&a, &b)| (if case { a } else { fold(a) }) == b))
+}
+
+/// Where the lines (`starts`) are cut to be laid out: at their starts, and a line longer than `LONG_LINE` every `PIECE`
+/// or so too, after a space or a comma where there is one. Empty when none is that long.
+fn cut_pieces(u: &[u16], starts: &[usize]) -> Vec<usize> {
+    let end = |i: usize| starts.get(i + 1).map_or(u.len(), |s| s - 1);
+    if !(0..starts.len()).any(|i| end(i) - starts[i] > LONG_LINE) {
+        return Vec::new();
+    }
+    let mut v = Vec::with_capacity(starts.len() + u.len() / PIECE);
+    for (i, &a) in starts.iter().enumerate() {
+        v.push(a);
+        let b = end(i);
+        if b - a <= LONG_LINE {
+            continue;
+        }
+        let mut at = a;
+        while b - at > PIECE {
+            let to = at + PIECE;
+            at = u[to - 200..to].iter().rposition(|&c| c == b' ' as u16 || c == b',' as u16).map_or(to, |k| to - 199 + k);
+            // Never between a pair's halves.
+            if (0xDC00..0xE000).contains(&u[at]) && (0xD800..0xDC00).contains(&u[at - 1]) {
+                at -= 1;
+            }
+            v.push(at);
+        }
+    }
+    v
 }
 
 fn hash(u: &[u16]) -> u64 {
@@ -416,6 +675,9 @@ fn disk_stamp(p: &Path) -> (u64, u64) {
 
 /// A UTF-16 unit, case-folded for a search that ignores case.
 fn fold(u: u16) -> u16 {
+    if u < 0x80 {
+        return (u as u8).to_ascii_lowercase() as u16;
+    }
     match char::from_u32(u as u32) {
         Some(c) => {
             let mut l = c.to_lowercase();
@@ -430,27 +692,37 @@ fn fold(u: u16) -> u16 {
 
 const NL: u16 = b'\n' as u16;
 
+/// How Save all left a file.
+pub(super) enum Saved {
+    Done,
+    /// Something else changed it since it was opened: not overwritten.
+    Left,
+    Failed(String),
+}
+
+fn saved_note(name: &str, utf8: bool) -> String {
+    if utf8 { format!("Saved {name} as UTF-8, because ANSI can't hold all of its characters") } else { format!("Saved {name}") }
+}
+
 impl TextView {
+    fn read_only_note(&self) -> String {
+        if self.error.is_some() { format!("{} couldn't be read, so it can't be saved", self.title()) } else { format!("{} is read only: too large to edit", self.title()) }
+    }
+
     pub(super) fn open(path: PathBuf, id: u64, font: &FontSpec) -> TextView {
         let disk = disk_stamp(&path);
-        let (text, encoding, eol, read_only, error) = match std::fs::read(&path) {
-            Ok(b) => {
-                let big = b.len() > EDIT_MAX_BYTES;
-                let (s, e) = decode_text(&b[..b.len().min(EDIT_MAX_BYTES)], big);
-                let eol = if s.contains("\r\n") {
-                    Eol::CrLf
-                } else if s.contains('\n') {
-                    Eol::Lf
-                } else if s.contains('\r') {
-                    Eol::Cr
-                } else {
-                    Eol::CrLf
-                };
-                (s.replace("\r\n", "\n").replace('\r', "\n"), e, eol, big, None)
-            }
-            Err(e) => (String::new(), Encoding::Utf8, Eol::CrLf, true, Some(e.to_string())),
+        let (b, big, error) = match read_start(&path) {
+            Ok((b, big)) => (b, big, None),
+            Err(e) => (Vec::new(), true, Some(e.to_string())),
         };
-        let mut edit = TextEdit::new(&text);
+        let raw = (b.len() as u64, hash_bytes(&b));
+        let Decoded { text, encoding, no_bom, lossy } = decode_text(&b, big);
+        drop(b);
+        let eols = count_eols(&text);
+        let listed = (!big && eols.iter().filter(|&&n| n > 0).count() > 1).then(|| list_eols(&text));
+        let mut edit = TextEdit::new(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        drop(text);
+        let mixed = listed.and_then(|l| mixed_eols(edit.units(), &l));
         edit.select(0, 0);
         edit.take_splices(); // edits from here on are followed (`TextView::follow`)
         let h = hash(edit.units());
@@ -471,14 +743,21 @@ impl TextView {
             syn_version: u64::MAX,
             syn_lang: None,
             syn_brushes: None,
+            long_spans: (u64::MAX, HashMap::new()),
             problems: Vec::new(),
             problems_key: (u64::MAX, None),
             check_sent: (u64::MAX, None),
             brackets: None,
             edit,
             encoding,
-            eol,
-            read_only,
+            no_bom: no_bom.then_some(encoding),
+            eol: most_common(eols),
+            mixed,
+            lossy,
+            lossy_armed: false,
+            raw,
+            reloaded_at: None,
+            read_only: big,
             saved_hash: h,
             hash: h,
             meta_dirty: false,
@@ -487,12 +766,17 @@ impl TextView {
             scroll_x: 0.0,
             thumb_grab: None,
             size: font.px,
+            size_raw: font.px,
             focus: Focus::None,
             caret_on: true,
             goal_x: None,
+            tail: None,
+            typed: None,
+            sel_chars: None,
             version: 0,
             starts: Vec::new(),
             lines_version: u64::MAX,
+            segs: Vec::new(),
             facts: std::cell::Cell::new(None),
             cache: HashMap::new(),
             cache_key: (u32::MAX, 0, false),
@@ -507,6 +791,7 @@ impl TextView {
             last_double: None,
             bar: None,
             matches: Vec::new(),
+            more_matches: false,
             matches_key: None,
             disk,
             disk_changed: false,
@@ -572,6 +857,32 @@ impl TextView {
         self.disk_changed = self.untitled == 0 && stamp != self.disk;
     }
 
+    /// For the session: the encoding and the line endings, as their places in the lists (past the end of theirs: mixed).
+    pub(super) fn saved_as(&self) -> (usize, usize) {
+        let eol = if self.mixed.is_some() { Eol::ALL.len() } else { Eol::ALL.iter().position(|e| *e == self.eol).unwrap_or(0) };
+        (Encoding::ALL.iter().position(|e| *e == self.encoding).unwrap_or(0), eol)
+    }
+
+    /// `saved_as` from the session: another encoding or ending than the file's was picked before.
+    pub(super) fn set_saved_as(&mut self, encoding: usize, eol: usize) {
+        if let Some(&e) = Encoding::ALL.get(encoding).filter(|e| **e != self.encoding) {
+            self.encoding = e;
+            self.meta_dirty = true;
+        }
+        if let Some(&e) = Eol::ALL.get(eol) {
+            self.set_eol(e);
+        }
+    }
+
+    /// Every line ends in `e` from now on.
+    fn set_eol(&mut self, e: Eol) {
+        if e != self.eol || self.mixed.is_some() {
+            self.eol = e;
+            self.mixed = None;
+            self.meta_dirty = true;
+        }
+    }
+
     pub(super) fn set_caret(&mut self, pos: usize) {
         let p = pos.min(self.edit.units().len());
         self.edit.select(p, p);
@@ -606,6 +917,7 @@ impl TextView {
         let zoom = self.size / self.font.px.max(1.0);
         self.font = f.clone();
         self.size = (f.px * zoom).clamp(SIZE_MIN, SIZE_MAX);
+        self.size_raw = self.size;
         self.format = None;
         self.drop_layouts();
         self.max_w = 0.0;
@@ -635,17 +947,25 @@ impl TextView {
             if from != usize::MAX {
                 let l = self.line_of(from.min(self.edit.units().len()));
                 self.syn_states.truncate(l + 1);
+                // What the first line starts in comes from the whole text (a CSV's separator).
+                if self.syn_states.first().is_some_and(|&s| s != crate::syntax::first_state(lang, self.edit.units())) {
+                    self.syn_states.clear();
+                }
             }
             self.syn_version = self.version;
         }
         if self.syn_states.is_empty() {
-            self.syn_states.push(crate::syntax::first_state(lang));
+            self.syn_states.push(crate::syntax::first_state(lang, self.edit.units()));
         }
         let mut out = Vec::new();
         while self.syn_states.len() <= i {
             let k = self.syn_states.len() - 1;
             let (a, b) = self.line_range(k);
             let st = self.syn_states[k];
+            if b - a > COLOUR_MAX {
+                self.syn_states.push(st);
+                continue;
+            }
             out.clear();
             let next = crate::syntax::lex(lang, &self.edit.units()[a..b], st, &mut out);
             self.syn_states.push(next);
@@ -654,24 +974,61 @@ impl TextView {
     }
 
     /// Line `i`'s coloured spans (from its start).
-    fn syn_spans(&mut self, i: usize, lang: Lang) -> Vec<crate::syntax::Span> {
+    fn syn_spans(&mut self, i: usize, lang: Lang) -> std::rc::Rc<Vec<crate::syntax::Span>> {
         let st = self.syn_state(i, lang);
+        self.spans_from(i, lang, st)
+    }
+
+    /// Line `i` coloured from the state it starts in; a long line's are kept, for each of its pieces to use.
+    fn spans_from(&mut self, i: usize, lang: Lang, st: crate::syntax::State) -> std::rc::Rc<Vec<crate::syntax::Span>> {
         let (a, b) = self.line_range(i);
+        let long = b - a > LONG_LINE;
+        if self.long_spans.0 != self.version {
+            self.long_spans = (self.version, HashMap::new());
+        }
+        if let Some(v) = self.long_spans.1.get(&i).filter(|_| long) {
+            return v.clone();
+        }
         let mut out = Vec::new();
-        crate::syntax::lex(lang, &self.edit.units()[a..b], st, &mut out);
+        if b - a <= COLOUR_MAX {
+            crate::syntax::lex(lang, &self.edit.units()[a..b], st, &mut out);
+        }
+        let out = std::rc::Rc::new(out);
+        if long {
+            if self.long_spans.1.len() >= 8 {
+                self.long_spans.1.clear();
+            }
+            self.long_spans.1.insert(i, out.clone());
+        }
         out
+    }
+
+    /// Code's colours on the piece `a..b` (from its line's start) of the long line `i`.
+    fn style_piece(&mut self, l: &IDWriteTextLayout, i: usize, a: usize, b: usize) {
+        let from = if self.md_view {
+            self.fences();
+            self.fence_code.get(i).copied().flatten()
+        } else {
+            self.lang().map(|l| (l, self.syn_state(i, l)))
+        };
+        let (Some((lang, st)), Some((_, brushes))) = (from, self.syn_brushes.clone()) else { return };
+        let all = self.spans_from(i, lang, st);
+        let first = all.partition_point(|s| s.b <= a);
+        let mine: Vec<_> = all[first..].iter().take_while(|s| s.a < b).map(|s| crate::syntax::Span { a: s.a.max(a) - a, b: s.b.min(b) - a, tok: s.tok }).collect();
+        apply_spans(l, &mine, &brushes);
     }
 
     /// The brushes for the theme in use, made again (and the lines laid out again) when it changes.
     fn syn_palette(&mut self, g: &Gfx) {
         let t = theme::t();
-        let key = ((t.text as u64) << 1) | t.dark as u64 | ((t.sidebar as u64) << 32);
+        let key = [t.text, t.dark as u32, t.sidebar, t.accent, t.label];
         if self.syn_brushes.as_ref().is_some_and(|b| b.0 == key) {
             return;
         }
         let v: Vec<windows::core::IUnknown> = syn_colours(t).iter().filter_map(|c| unsafe { g.dev.dc.CreateSolidColorBrush(c, None).ok().and_then(|b| b.cast().ok()) }).collect();
         if v.len() == SYN_COLOURS {
             self.syn_brushes = Some((key, v));
+            self.md_brushes = None;
             self.drop_layouts();
         }
     }
@@ -755,7 +1112,6 @@ impl TextView {
         if self.problems_key == (self.version, self.lang()) { &self.problems } else { &[] }
     }
 
-    /// Which lines are inside a ``` fence (worked out again when the text changes).
     /// Which lines are inside a ``` fence, and for a fence naming its language the state each of its lines starts
     /// in (worked out again when the text changes: the code is lexed through once).
     fn fences(&mut self) -> &[bool] {
@@ -776,10 +1132,13 @@ impl TextView {
                 if fence {
                     inside = !inside;
                     lang = if inside { crate::syntax::fence_lang(&u[lead + 3..]) } else { None };
-                    st = lang.map_or(0, crate::syntax::first_state);
+                    st = lang.map_or(0, |l| crate::syntax::fence_state(l, self.edit.units().get(b + 1..).unwrap_or(&[])));
                     code.push(None);
                 } else if let Some(l) = lang.filter(|_| inside) {
                     code.push(Some((l, st)));
+                    if b - a > COLOUR_MAX {
+                        continue;
+                    }
                     out.clear();
                     st = crate::syntax::lex(l, u, st, &mut out);
                 } else {
@@ -946,30 +1305,194 @@ impl TextView {
             self.lines_version = self.version;
         }
         self.hash = hash(self.edit.units());
+        self.typed = Some(self.edit.caret());
+        self.tail = None;
         self.goal_x = None;
         self.reveal = true;
         self.caret_on = true;
     }
 
-    /// Writes the file in its encoding and line endings (to `to`, or its own path).
-    fn save_to(&mut self, to: &Path) -> Result<(), String> {
+    /// Writes the file in its encoding and line endings (to `to`, or its own path). True when it's in UTF-8 from now on,
+    /// ANSI having no place for some of its characters.
+    fn save_to(&mut self, to: &Path) -> Result<bool, String> {
         // Only its first part was read (or none of it): the rest would be lost.
         if self.read_only {
             return Err("it's read only here".into());
         }
         let mut s = self.edit.text();
-        if self.eol != Eol::Lf {
+        let mut kept = None;
+        if let Some(old) = &self.mixed {
+            let eols = match_eols(self.edit.units(), old, self.eol);
+            let mut out = String::with_capacity(s.len() + eols.len());
+            for (k, l) in s.split('\n').enumerate() {
+                out.push_str(l);
+                out.push_str(eols.get(k).map_or("", |e| e.text()));
+            }
+            s = out;
+            kept = Some(eols);
+        } else if self.eol != Eol::Lf {
             s = s.replace('\n', self.eol.text());
         }
-        crate::fileops::write_whole(to, &encode_text(&s, self.encoding))?;
+        let (bytes, encoding) = encode_text(&s, self.encoding, self.no_bom == Some(self.encoding));
+        crate::fileops::write_whole(to, &bytes)?;
+        let changed = encoding != self.encoding;
         if to == self.path {
+            self.encoding = encoding;
+            if let Some(eols) = kept {
+                self.eol = eols.first().copied().filter(|e| eols.iter().all(|x| x == e)).unwrap_or(self.eol);
+                self.mixed = mixed_eols(self.edit.units(), &eols);
+            }
             self.saved_hash = self.hash;
             self.meta_dirty = false;
+            self.lossy = false;
+            self.raw = (bytes.len() as u64, hash_bytes(&bytes));
             self.disk = disk_stamp(to);
             self.disk_changed = false;
             self.overwrite_armed = false;
         }
-        Ok(())
+        Ok(changed)
+    }
+
+    /// The file has other contents than what was read (or written) here; one only touched, or copied over itself,
+    /// hasn't. One that can't be looked into counts as changed.
+    fn differs(&self) -> bool {
+        read_start(&self.path).map_or(true, |(b, _)| (b.len() as u64, hash_bytes(&b)) != self.raw)
+    }
+
+    /// Just before saving: whether something else has changed the file since it was read (the check every second may
+    /// not have come round yet).
+    fn check_overwrite(&mut self) -> bool {
+        let now = disk_stamp(&self.path);
+        if now != self.disk && now != (0, 0) {
+            if self.differs() {
+                self.disk_changed = true;
+                self.overwrite_armed = false;
+            }
+            self.disk = now;
+        }
+        self.disk_changed
+    }
+
+    /// Looks at the file on disk again: with no edits here what's new in it is read, the caret, the selection and the
+    /// scrolling kept as near as they can be; with edits it's noted (`disk_changed`).
+    fn poll(&mut self) -> Poll {
+        if self.untitled > 0 {
+            return Poll::Same;
+        }
+        let now = disk_stamp(&self.path);
+        if now == (0, 0) {
+            return Poll::Same;
+        }
+        if self.error.is_some() {
+            let fresh = TextView::open(self.path.clone(), self.id, &self.font.clone());
+            if fresh.error.is_some() {
+                return Poll::Same;
+            }
+            if !self.dirty() {
+                self.take_over(fresh);
+                return Poll::Opened;
+            }
+            // The edits kept for it stay; now they can be saved.
+            self.disk_changed |= fresh.disk != self.disk;
+            (self.error, self.read_only, self.lossy) = (None, fresh.read_only, fresh.lossy);
+            (self.saved_hash, self.disk, self.raw) = (fresh.saved_hash, fresh.disk, fresh.raw);
+            return Poll::Opened;
+        }
+        if self.dirty() {
+            if now == self.disk {
+                return Poll::Same;
+            }
+            let Ok((b, _)) = read_start(&self.path) else { return Poll::Same };
+            self.disk = now;
+            if (b.len() as u64, hash_bytes(&b)) == self.raw {
+                return Poll::Same;
+            }
+            self.disk_changed = true;
+            self.overwrite_armed = false;
+            return Poll::Changed;
+        }
+        // (Changed under edits that have been undone since: read now.)
+        if now == self.disk && !self.disk_changed {
+            return Poll::Same;
+        }
+        // Too large to edit: only its start is shown, and a log that grows still starts the same.
+        if self.read_only && now.1 >= self.disk.1 {
+            self.disk = now;
+            return Poll::Same;
+        }
+        // (Locked by what's writing it: next time.)
+        let Ok((b, big)) = read_start(&self.path) else { return Poll::Same };
+        if (b.len() as u64, hash_bytes(&b)) == self.raw {
+            self.disk = now;
+            self.disk_changed = false;
+            return Poll::Same;
+        }
+        if !big && self.append(&b) {
+            self.disk = now;
+            self.disk_changed = false;
+            return Poll::Appended;
+        }
+        drop(b);
+        let fresh = TextView::open(self.path.clone(), self.id, &self.font.clone());
+        if fresh.error.is_some() {
+            return Poll::Same;
+        }
+        self.take_over(fresh);
+        Poll::Reloaded
+    }
+
+    /// The file read afresh in this one's place.
+    fn take_over(&mut self, mut fresh: TextView) {
+        let n = fresh.edit.units().len();
+        fresh.edit.select(self.edit.anchor().min(n), self.edit.caret().min(n));
+        (fresh.scroll, fresh.scroll_x, fresh.size, fresh.size_raw, fresh.focus, fresh.bar) = (self.scroll, self.scroll_x, self.size, self.size_raw, self.focus, self.bar.take());
+        fresh.reloaded_at = self.reloaded_at;
+        *self = fresh;
+    }
+
+    /// The file's bytes now are what was read before and more: the new text goes at the end, everything else (undo, the
+    /// caret, what's laid out) as it was. False when it isn't as simple as that, and the file is read again.
+    fn append(&mut self, b: &[u8]) -> bool {
+        let old = self.raw.0 as usize;
+        if self.lossy || self.mixed.is_some() || old < 4 || b.len() <= old || hash_bytes(&b[..old]) != self.raw.1 {
+            return false;
+        }
+        let more = &b[old..];
+        let (text, used) = match self.encoding {
+            Encoding::Utf8 | Encoding::Utf8Bom => match std::str::from_utf8(more) {
+                Ok(s) => (s.to_string(), more.len()),
+                // The end of what's written so far can be inside a character.
+                Err(e) if e.error_len().is_none() => (String::from_utf8_lossy(&more[..e.valid_up_to()]).into_owned(), e.valid_up_to()),
+                Err(_) => return false,
+            },
+            Encoding::Ansi => (crate::imaging::text_ansi(more), more.len()),
+            Encoding::Utf16Le | Encoding::Utf16Be => {
+                if old % 2 == 1 {
+                    return false;
+                }
+                let u: Vec<u16> = more.chunks_exact(2).map(|c| if self.encoding == Encoding::Utf16Le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+                let whole = u.len() - u.last().is_some_and(|c| (0xD800..0xDC00).contains(c)) as usize;
+                match String::from_utf16(&u[..whole]) {
+                    Ok(s) => (s, whole * 2),
+                    Err(_) => return false,
+                }
+            }
+        };
+        // The same line endings only, and none cut in two.
+        let n = count_eols(&text);
+        let own = Eol::ALL.iter().position(|e| *e == self.eol).unwrap_or(0);
+        let had = self.edit.units().contains(&NL);
+        if text.ends_with('\r') || (self.eol == Eol::Cr && had) || n.iter().enumerate().any(|(k, &c)| c > 0 && (k != own || !had)) {
+            return false;
+        }
+        let units: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();
+        self.edit.append(&units);
+        let was = (self.reveal, self.caret_on, self.goal_x, self.tail, self.typed);
+        self.changed();
+        (self.reveal, self.caret_on, self.goal_x, self.tail, self.typed) = was;
+        self.saved_hash = self.hash;
+        self.raw = ((old + used) as u64, hash_bytes(&b[..old + used]));
+        true
     }
 
     fn lines(&mut self) -> &[usize] {
@@ -978,6 +1501,7 @@ impl TextView {
             let mut s = Vec::with_capacity(u.len() / 40 + 1);
             s.push(0);
             s.extend(u.iter().enumerate().filter(|(_, c)| **c == NL).map(|(i, _)| i + 1));
+            self.segs = cut_pieces(u, &s);
             self.starts = s;
             self.lines_version = self.version;
         }
@@ -992,7 +1516,8 @@ impl TextView {
         if self.lines_version != self.version {
             return false;
         }
-        let heights = self.heights.len() == self.starts.len();
+        let heights = self.segs.is_empty() && self.heights.len() == self.starts.len();
+        let from = splices.iter().map(|s| s.at).min().unwrap_or(usize::MAX);
         let mut facts = self.facts.get().filter(|f| f.0 == self.version);
         let mut first = usize::MAX;
         for s in splices {
@@ -1015,6 +1540,18 @@ impl TextView {
             first = first.min(k);
         }
         self.facts.set(facts.map(|(_, l, c)| (self.version + 1, l, c)));
+        let segs = cut_pieces(self.edit.units(), &self.starts);
+        if !segs.is_empty() || !self.segs.is_empty() {
+            // The pieces before the edit are as they were, but the last of them could end somewhere else now.
+            let old = std::mem::take(&mut self.segs);
+            let (was, now) = (if old.is_empty() { &[][..] } else { &old[..] }, if segs.is_empty() { &self.starts } else { &segs });
+            let same = was.iter().zip(now).take_while(|(a, b)| a == b && **a <= from).count();
+            self.cache.retain(|&i, _| i + 2 < same);
+            self.heights.clear();
+            self.segs = segs;
+            self.tops_stale = true;
+            return true;
+        }
         self.cache.retain(|&i, _| i < first);
         if heights {
             let (width, wrap) = (self.cache_key.0 as f32, self.cache_key.2);
@@ -1044,6 +1581,30 @@ impl TextView {
     fn line_of(&mut self, pos: usize) -> usize {
         let starts = self.lines();
         starts.partition_point(|&s| s <= pos).saturating_sub(1)
+    }
+
+    /// Where each piece laid out starts: the lines, but a very long one is several.
+    fn pieces(&mut self) -> &[usize] {
+        self.lines();
+        if self.segs.is_empty() { &self.starts } else { &self.segs }
+    }
+
+    fn piece_of(&mut self, pos: usize) -> usize {
+        self.pieces().partition_point(|&s| s <= pos).saturating_sub(1)
+    }
+
+    /// Piece `i`'s range, without its line's break.
+    fn piece_range(&mut self, i: usize) -> (usize, usize) {
+        if self.segs.is_empty() || self.lines_version != self.version {
+            self.lines();
+            if self.segs.is_empty() {
+                return self.line_range(i);
+            }
+        }
+        let u = self.edit.units();
+        let a = self.segs[i];
+        let b = self.segs.get(i + 1).map_or(u.len(), |&s| if u[s - 1] == NL { s - 1 } else { s });
+        (a, b)
     }
 
     fn format(&mut self, g: &Gfx, wrap: bool) -> Option<IDWriteTextFormat> {
@@ -1093,16 +1654,20 @@ impl TextView {
         }
     }
 
-    /// Line `i` laid out (made now if it isn't yet).
+    /// Piece `i` laid out (made now if it isn't yet).
     fn line(&mut self, g: &Gfx, i: usize, width: f32, wrap: bool) -> Option<&Line> {
         if !self.cache.contains_key(&i) {
             let fmt = self.format(g, wrap)?;
-            let (a, b) = self.line_range(i);
+            let (a, b) = self.piece_range(i);
+            let li = if self.segs.is_empty() { i } else { self.line_of(a) };
+            let (la, lb) = self.line_range(li);
             let l = unsafe { g.text.dwrite.CreateTextLayout(&self.edit.units()[a..b], &fmt, if wrap { width.max(1.0) } else { 1.0e6 }, 1.0e6).ok()? };
-            if self.md_view {
-                self.style_markdown(g, &l, i);
+            if lb - la > LONG_LINE {
+                self.style_piece(&l, li, a - la, b - la);
+            } else if self.md_view {
+                self.style_markdown(g, &l, li);
             } else if let Some(lang) = self.lang() {
-                self.style_code(&l, i, lang);
+                self.style_code(&l, li, lang);
             }
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe {
@@ -1121,7 +1686,7 @@ impl TextView {
         self.cache.get(&i)
     }
 
-    /// Line `i`'s height: laid out, or as many rows as its characters fill at the fixed width.
+    /// Piece `i`'s height: laid out, or as many rows as its characters fill at the fixed width.
     fn height_of(&self, i: usize, width: f32, wrap: bool) -> f32 {
         if let Some(l) = self.cache.get(&i) {
             return l.height;
@@ -1130,8 +1695,9 @@ impl TextView {
         if !wrap {
             return row;
         }
-        let a = self.starts[i];
-        let b = self.starts.get(i + 1).map_or(self.edit.units().len(), |s| s - 1);
+        let starts = if self.segs.is_empty() { &self.starts } else { &self.segs };
+        let a = starts[i];
+        let b = starts.get(i + 1).map_or(self.edit.units().len(), |s| (s - 1).max(a));
         let cols: usize = self.edit.units()[a..b].iter().map(|&c| if c == b'\t' as u16 { 4 } else { 1 }).sum();
         let per_row = ((width / self.metrics.1.max(1.0)).floor() as usize).max(1);
         cols.div_ceil(per_row).max(1) as f32 * row
@@ -1144,12 +1710,12 @@ impl TextView {
         self.tops_stale = true;
     }
 
-    /// Every line's top (and the total height last), laying out the lines `view` shows on the way. Kept between
+    /// Every piece's top (and the total height last), laying out the ones `view` shows on the way. Kept between
     /// calls: only the heights that change (a line laid out for the first time) make them again.
     fn tops(&mut self, g: &Gfx, width: f32, wrap: bool, view: Option<(f32, f32)>) -> std::rc::Rc<[f32]> {
         self.format(g, wrap);
         self.check_cache(width, wrap);
-        let n = self.line_count();
+        let n = self.pieces().len();
         if self.heights.len() != n {
             let h: Vec<f32> = (0..n).map(|i| self.height_of(i, width, wrap)).collect();
             self.heights = h;
@@ -1185,45 +1751,63 @@ impl TextView {
         }
     }
 
+    /// The piece the caret at `pos` is drawn in, and whether it's after the character before it (`tail`).
+    fn caret_piece(&mut self, pos: usize) -> (usize, bool) {
+        let i = self.piece_of(pos);
+        let tail = self.tail == Some(pos) && pos > 0 && self.edit.units()[pos - 1] != NL;
+        if tail && self.piece_range(i).0 == pos { (i - 1, true) } else { (i, tail) }
+    }
+
     /// Where the caret sits before `pos`: (x, top, height) in the text's own space (0, 0 at its start).
     fn caret_xy(&mut self, g: &Gfx, tops: &[f32], pos: usize, width: f32, wrap: bool) -> (f32, f32, f32) {
-        let i = self.line_of(pos);
-        let start = self.starts[i];
+        let (i, tail) = self.caret_piece(pos);
+        let start = self.piece_range(i).0;
         let row = self.row_h();
         let Some(l) = self.line(g, i, width, wrap) else { return (0.0, tops[i], row) };
         unsafe {
             let (mut x, mut y) = (0.0f32, 0.0f32);
             let mut m = DWRITE_HIT_TEST_METRICS::default();
-            if l.layout.HitTestTextPosition((pos - start) as u32, false, &mut x, &mut y, &mut m).is_ok() {
-                (x, tops[i] + m.top, m.height.max(1.0))
+            if l.layout.HitTestTextPosition((pos - start - tail as usize) as u32, tail, &mut x, &mut y, &mut m).is_ok() {
+                // (Spaces at a wrapped row's end hang past it.)
+                (if wrap && tail { x.min(width) } else { x }, tops[i] + m.top, m.height.max(1.0))
             } else {
                 (0.0, tops[i], row)
             }
         }
     }
 
-    /// The position nearest a point in the text's own space.
-    fn pos_at(&mut self, g: &Gfx, tops: &[f32], x: f32, y: f32, width: f32, wrap: bool) -> usize {
+    /// What's at (or nearest) a point in the text's own space.
+    fn pos_at(&mut self, g: &Gfx, tops: &[f32], x: f32, y: f32, width: f32, wrap: bool) -> Spot {
         let n = tops.len() - 1;
         let i = tops.partition_point(|&t| t <= y.max(0.0)).saturating_sub(1).min(n - 1);
-        let start = self.starts[i];
+        let (start, end) = self.piece_range(i);
         let ty = (y - tops[i]).max(0.0);
-        let Some(l) = self.line(g, i, width, wrap) else { return start };
-        unsafe {
+        let len = self.edit.units().len();
+        let at_start = Spot { pos: start, tail: false, on: start };
+        let Some(l) = self.line(g, i, width, wrap) else { return at_start };
+        let (m, trailing, moved) = unsafe {
             let mut trailing = windows::core::BOOL(0);
             let mut inside = windows::core::BOOL(0);
             let mut m = DWRITE_HIT_TEST_METRICS::default();
             if l.layout.HitTestPoint(x, ty.min(l.height - 1.0), &mut trailing, &mut inside, &mut m).is_err() {
-                return start;
+                return at_start;
             }
-            start + (m.textPosition + if trailing.as_bool() { m.length } else { 0 }) as usize
-        }
+            // After the last character of a wrapped row is also before the first of the next.
+            let (mut nx, mut ny) = (0.0f32, 0.0f32);
+            let mut next = DWRITE_HIT_TEST_METRICS::default();
+            let moved = trailing.as_bool() && l.layout.HitTestTextPosition(m.textPosition + m.length, false, &mut nx, &mut ny, &mut next).is_ok() && next.top > m.top + 0.5;
+            (m, trailing.as_bool(), moved)
+        };
+        let on = start + m.textPosition as usize;
+        let pos = on + if trailing { m.length as usize } else { 0 };
+        let cut = pos == end && pos > start && pos < len && self.edit.units()[pos] != NL;
+        Spot { pos, tail: trailing && (moved || cut), on }
     }
 
     /// The visual row holding `pos` (a wrapped line has several): its start and end, before any line break.
     fn row_range(&mut self, g: &Gfx, pos: usize, width: f32, wrap: bool) -> (usize, usize) {
-        let i = self.line_of(pos);
-        let (a, b) = self.line_range(i);
+        let (i, tail) = self.caret_piece(pos);
+        let (a, b) = self.piece_range(i);
         let Some(l) = self.line(g, i, width, wrap) else { return (a, b) };
         let metrics = unsafe {
             let mut n = 0u32;
@@ -1237,7 +1821,7 @@ impl TextView {
         let mut s = a;
         for (k, m) in metrics.iter().enumerate() {
             let e = s + m.length as usize;
-            if pos < e || k + 1 == metrics.len() {
+            if pos < e + tail as usize || k + 1 == metrics.len() {
                 return (s, (e - m.newlineLength as usize).min(b));
             }
             s = e;
@@ -1245,35 +1829,127 @@ impl TextView {
         (a, b)
     }
 
-    /// The find bar's results for its query (worked out again when the text or the query changes).
+    /// What the find bar looks for (folded unless it matches case) and whether it does; None when it's closed or empty.
+    fn query(&self) -> Option<(Vec<u16>, bool)> {
+        let bar = self.bar.as_ref()?;
+        let q: Vec<u16> = bar.find.edit.units().iter().map(|&u| if bar.case { u } else { fold(u) }).collect();
+        (!q.is_empty()).then_some((q, bar.case))
+    }
+
+    /// The find bar's results for its query (worked out again when the text or the query changes): the first
+    /// `MATCH_MAX`, and whether there are more.
     fn update_matches(&mut self) {
         let Some(bar) = &self.bar else {
             self.matches.clear();
+            self.more_matches = false;
             self.matches_key = None;
             return;
         };
-        let q: Vec<u16> = bar.find.edit.units().to_vec();
-        let key = (self.version, q.clone(), bar.case);
+        let key = (self.version, bar.find.edit.units().to_vec(), bar.case);
         if self.matches_key.as_ref() == Some(&key) {
             return;
         }
         self.matches.clear();
-        if !q.is_empty() {
-            let case = bar.case;
-            let f = |u: u16| if case { u } else { fold(u) };
-            let q: Vec<u16> = q.iter().map(|&u| f(u)).collect();
+        self.more_matches = false;
+        if let Some((q, case)) = self.query() {
             let t = self.edit.units();
             let mut i = 0;
-            while i + q.len() <= t.len() && self.matches.len() < MATCH_MAX {
-                if f(t[i]) == q[0] && t[i..i + q.len()].iter().zip(&q).all(|(&a, &b)| f(a) == b) {
-                    self.matches.push((i, i + q.len()));
-                    i += q.len();
-                } else {
-                    i += 1;
+            while let Some(k) = find_from(t, &q, case, i) {
+                if self.matches.len() == MATCH_MAX {
+                    self.more_matches = true;
+                    break;
                 }
+                i = k + q.len();
+                self.matches.push((k, i));
             }
         }
         self.matches_key = Some(key);
+    }
+
+    /// The find bar's results that reach into `a..b`.
+    fn matches_in(&self, a: usize, b: usize) -> Vec<(usize, usize)> {
+        let from = self.matches.partition_point(|m| m.1 <= a);
+        let mut v: Vec<(usize, usize)> = self.matches[from..].iter().take_while(|m| m.0 <= b).copied().collect();
+        if let Some((q, case)) = self.query().filter(|_| self.more_matches) {
+            let t = &self.edit.units()[..(b + q.len()).min(self.edit.units().len())];
+            let mut i = self.matches.last().map_or(0, |m| m.1).max(a.saturating_sub(q.len()));
+            while let Some(k) = find_from(t, &q, case, i).filter(|&k| k < b) {
+                i = k + q.len();
+                if i > a {
+                    v.push((k, i));
+                }
+            }
+        }
+        v
+    }
+
+    /// The next `q` after the selection (or the one before it), round the end of the text if `around`.
+    fn seek(&self, q: &[u16], case: bool, forward: bool, around: bool) -> Option<(usize, usize)> {
+        let t = self.edit.units();
+        let (a, b) = self.edit.selection();
+        let k = if forward {
+            find_from(t, q, case, b).or_else(|| if around { find_from(t, q, case, 0) } else { None })
+        } else {
+            find_back(t, q, case, a).or_else(|| if around { find_back(t, q, case, t.len()) } else { None })
+        }?;
+        Some((k, k + q.len()))
+    }
+
+    /// Every one of the find bar's results replaced by `with`, as one undo step: how many there were.
+    fn replace_every(&mut self, with: &str) -> usize {
+        self.update_matches();
+        let mut n = self.matches.len();
+        if n == 0 {
+            return 0;
+        }
+        if let Some((q, case)) = self.query().filter(|_| self.more_matches) {
+            // Past the ones counted: the text between the first and the last made in one pass.
+            let with: Vec<u16> = with.encode_utf16().collect();
+            let t = self.edit.units();
+            let first = self.matches[0].0;
+            let (mut out, mut last) = (Vec::with_capacity(t.len() - first), first);
+            n = 0;
+            while let Some(k) = find_from(t, &q, case, last) {
+                out.extend_from_slice(&t[last..k]);
+                out.extend_from_slice(&with);
+                last = k + q.len();
+                n += 1;
+            }
+            self.edit.replace_part(first, last, &out);
+        } else {
+            self.edit.replace_all(&self.matches.clone(), with);
+        }
+        self.changed();
+        n
+    }
+
+    /// The characters selected (a pair is one).
+    fn selected_chars(&mut self) -> usize {
+        let (a, b) = self.edit.selection();
+        let key = (self.version, a, b);
+        if let Some((_, n)) = self.sel_chars.filter(|(k, _)| *k == key) {
+            return n;
+        }
+        let u = &self.edit.units()[a..b];
+        let n = u.len() - u.windows(2).filter(|w| (0xD800..0xDC00).contains(&w[0]) && (0xDC00..0xE000).contains(&w[1])).count();
+        self.sel_chars = Some((key, n));
+        n
+    }
+
+    /// `pos` is in Markdown's code: a fence's lines, or after a ` that opens some in its own.
+    fn in_code(&mut self, pos: usize) -> bool {
+        if !self.is_markdown() {
+            return false;
+        }
+        let i = self.line_of(pos);
+        let a = self.starts[i];
+        self.fences().get(i).copied().unwrap_or(false) || self.edit.units()[a..pos].iter().filter(|&&c| c == b'`' as u16).count() % 2 == 1
+    }
+
+    /// The word at the caret isn't marked while it's being typed: it isn't finished yet.
+    fn typing(&self, a: usize, b: usize) -> bool {
+        let caret = self.edit.caret();
+        self.focus == Focus::Text && self.typed == Some(caret) && caret >= a && caret <= b
     }
 }
 
@@ -1388,7 +2064,7 @@ impl App {
         }
         // A drag held past the top or bottom keeps scrolling, as it does in Notepad.
         if let Some(tv) = self.text.cur_mut() {
-            if matches!(tv.drag, Some(Drag::Select | Drag::Move { to: Some(_), .. })) && pressed == Some(Hit::TextView) {
+            if matches!(tv.drag, Some(Drag::Select | Drag::Words { .. } | Drag::Move { to: Some(_), .. })) && pressed == Some(Hit::TextView) {
                 let over = if mouse.1 < r.text.top { mouse.1 - r.text.top } else if mouse.1 > r.text.bottom { mouse.1 - r.text.bottom } else { 0.0 };
                 let side = if !wrap && mouse.0 < r.text.left { mouse.0 - r.text.left } else if !wrap && mouse.0 > r.text.right { mouse.0 - r.text.right } else { 0.0 };
                 if over != 0.0 || side != 0.0 {
@@ -1490,7 +2166,11 @@ impl App {
             visible.push(i);
             i += 1;
         }
-        let match_first = tv.matches.partition_point(|m| m.1 <= tv.starts.get(first).copied().unwrap_or(0));
+        let shown = match (visible.first(), visible.last()) {
+            (Some(&a), Some(&b)) => (tv.piece_range(a).0, tv.piece_range(b).1),
+            _ => (0, 0),
+        };
+        let matches = tv.matches_in(shown.0, shown.1);
         let lang = tv.lang();
         let brackets = match lang {
             Some(l) if focused_text && !tv.edit.has_selection() => tv.bracket_pair(l),
@@ -1515,8 +2195,11 @@ impl App {
             }
         };
         for &i in &visible {
-            let (a, b) = tv.line_range(i);
-            let has_nl = i + 1 < n;
+            let (a, b) = tv.piece_range(i);
+            // (Not where a very long line is cut to be laid out.)
+            let ends = tv.edit.units().get(b).is_none_or(|&c| c == NL);
+            let has_nl = i + 1 < n && ends;
+            let number = tv.line_of(a);
             let y = oy + tops[i];
             let Some(line) = tv.line(g, i, width, wrap) else { continue };
             let l = line.layout.clone();
@@ -1533,15 +2216,15 @@ impl App {
                 }
             };
             // Find results on this line, then the selection over them.
-            let mut k = match_first;
-            while k < tv.matches.len() && tv.matches[k].0 < b + 1 {
-                let (ma, mb) = tv.matches[k];
+            for &(ma, mb) in &matches[matches.partition_point(|m| m.1 <= a)..] {
+                if ma > b {
+                    break;
+                }
                 if mb > a && ma < b {
                     for m in ranges(ma.max(a) - a, mb.min(b) - a) {
                         g.fill(rect(ox + m.left, y + m.top, m.width.max(2.0), m.height), gfx::rgba(t.accent, 0.22));
                     }
                 }
-                k += 1;
             }
             if sa < sb && sb > a && sa <= b {
                 let (la, lb) = (sa.max(a) - a, sb.min(b) - a);
@@ -1578,6 +2261,9 @@ impl App {
             // Spelling mistakes: a red squiggle under each.
             if spell_on {
                 for m in tv.spell.get(&i).cloned().unwrap_or_default() {
+                    if tv.typing(a + m.start, a + m.end) {
+                        continue;
+                    }
                     for h in ranges(m.start.min(b - a), m.end.min(b - a)) {
                         squiggle(ox + h.left, ox + h.left + h.width, y + h.top + h.height - 1.5, error_c);
                     }
@@ -1585,11 +2271,11 @@ impl App {
             }
             // Code's problems: red (errors) or amber (warnings) squiggles; a point one character wide.
             let from = problems.partition_point(|p| p.b.max(p.a + 1) <= a);
-            for p in problems[from..].iter().take_while(|p| p.a <= b) {
+            for p in problems[from..].iter().take_while(|p| p.a < b || (p.a == b && ends)) {
                 let c = if p.warning { warn_c } else { error_c };
                 match bad_lines.last_mut() {
-                    Some((li, w)) if *li == i => *w &= p.warning,
-                    _ => bad_lines.push((i, p.warning)),
+                    Some((li, w)) if *li == number => *w &= p.warning,
+                    _ => bad_lines.push((number, p.warning)),
                 }
                 let (pa, pb) = (p.a.max(a) - a, p.b.min(b).max(p.a.max(a)) - a);
                 if pa < pb {
@@ -1631,13 +2317,18 @@ impl App {
             let caret_line = tv.line_of(caret);
             g.push_clip(r.gutter);
             for &i in &visible {
+                let a = tv.piece_range(i).0;
+                let i_line = tv.line_of(a);
+                if tv.starts[i_line] != a {
+                    continue; // a very long line's further pieces
+                }
                 let nr = rect(r.gutter.left, oy + tops[i], r.gutter.right - r.gutter.left - 12.0, row);
-                let c = match bad_lines.iter().find(|b| b.0 == i) {
+                let c = match bad_lines.iter().find(|b| b.0 == i_line) {
                     Some((_, true)) => warn_c,
                     Some(_) => error_c,
-                    None => rgb(if i == caret_line { t.label } else { t.placeholder }),
+                    None => rgb(if i_line == caret_line { t.label } else { t.placeholder }),
                 };
-                g.text_tabular(&wide(&(i + 1).to_string()), fmt, nr, c, Align::Right);
+                g.text_tabular(&wide(&(i_line + 1).to_string()), fmt, nr, c, Align::Right);
             }
             g.pop_clip();
         }
@@ -1652,7 +2343,7 @@ impl App {
             // Where the problems are, marked on the track.
             let mut last_y = f32::MIN;
             for p in problems.iter().take(2000) {
-                let li = tv.line_of(p.a.min(tv.edit.units().len()));
+                let li = tv.piece_of(p.a.min(tv.edit.units().len()));
                 let my = (r.track.top + track_h * tops.get(li).copied().unwrap_or(0.0) / total_h.max(1.0)).round();
                 if my - last_y >= 2.0 {
                     g.fill(rect(r.track.left, my, ui::SCROLL_W, 2.0), if p.warning { warn_c } else { error_c });
@@ -1693,7 +2384,7 @@ impl App {
         let Some(bar) = tv.bar.as_ref() else { return };
         let mode = bar.mode;
         let (case, wrap_around) = (bar.case, bar.wrap_around);
-        let count = tv.matches.len();
+        let (count, more) = (tv.matches.len(), if tv.more_matches { "+" } else { "" });
         let (sa, sb) = tv.edit.selection();
         let current = tv.matches.iter().position(|&m| m == (sa, sb));
         let has_query = !bar.find.edit.units().is_empty();
@@ -1755,7 +2446,6 @@ impl App {
         } else if count == 0 {
             "No results".into()
         } else {
-            let more = if count >= MATCH_MAX { "+" } else { "" };
             match current {
                 Some(k) => format!("{} of {count}{more}", k + 1),
                 None => format!("{count}{more} results"),
@@ -1816,7 +2506,7 @@ impl App {
         let mut left = format!("Ln {}, Col {}", line + 1, col + 1);
         let (a, b) = tv.edit.selection();
         if a < b {
-            let chars = String::from_utf16_lossy(&tv.edit.units()[a..b]).chars().count();
+            let chars = tv.selected_chars();
             left.push_str(&format!("   {chars} selected"));
         }
         let ft = r.foot.top + 8.0;
@@ -1833,7 +2523,9 @@ impl App {
         } else {
             None
         };
-        let chips = [(2u8, if wrap { "Word wrap: on".to_string() } else { "Word wrap: off".to_string() }), (1, tv.eol.short().to_string()), (0, tv.encoding.label().to_string())];
+        let eol = if tv.mixed.is_some() { "Mixed" } else { tv.eol.short() };
+        let chips = [(2u8, if wrap { "Word wrap: on".to_string() } else { "Word wrap: off".to_string() }), (1, eol.to_string()), (0, tv.encoding.label().to_string())];
+        let ro = tv.read_only;
         let size = format!("{}%", (tv.size / tv.font.px.max(1.0) * 100.0).round());
         let mut x = fr.right;
         let sw = g.measure_tabular(&wide(&size), &g.fonts.caption).ceil() + 12.0;
@@ -1848,14 +2540,20 @@ impl App {
             }
             x -= w + 2.0;
             let cr = rect(x, ft + 3.0, w, FOOT_H - 6.0);
-            let hit = Hit::TextFoot(id);
-            self.hits.add(hit, cr);
-            let st = self.state(hit, true);
-            let fg = ui::quiet_frame(g, cr, ui::Kind::Standard, &st);
+            // (What it's saved in isn't picked for a file that can't be saved.)
+            let fg = if ro && id != 2 {
+                rgb(t.label)
+            } else {
+                let hit = Hit::TextFoot(id);
+                self.hits.add(hit, cr);
+                let st = self.state(hit, true);
+                ui::quiet_frame(g, cr, ui::Kind::Standard, &st)
+            };
             g.text(&wide(&label), &g.fonts.caption, cr, fg, Align::Center);
         }
         let mut note_left = x;
-        if let Some(note) = note {
+        if let Some(note) = note.filter(|_| x - left_end > 40.0) {
+            let note = fit_text(g, &note, &g.fonts.caption, x - left_end - 24.0);
             let w = g.measure(&wide(&note), &g.fonts.caption).ceil() + 12.0;
             note_left = x - w - 4.0;
             g.text(&wide(&note), &g.fonts.caption, rect(x - w - 4.0, ft, w, FOOT_H), rgb(if self.text.cur().is_some_and(|tv| tv.disk_changed) { t.warn } else { t.label }), Align::Center);
@@ -1902,8 +2600,9 @@ impl App {
         if let Some(c) = checker.as_ref() {
             for d in c.take() {
                 if let Some(tv) = docs.iter_mut().find(|t| t.id == d.doc) {
-                    tv.problems = d.problems;
-                    tv.problems_key = (d.version, tv.check_sent.1);
+                    // (A file that can't be checked has no note at the foot.)
+                    tv.problems_key = (d.version, tv.check_sent.1.filter(|_| d.problems.is_some()));
+                    tv.problems = d.problems.unwrap_or_default();
                 }
             }
         }
@@ -1946,17 +2645,20 @@ impl App {
         let triple = self.text.cur().and_then(|tv| tv.last_double).is_some_and(|(at, px, py)| {
             at.elapsed().as_millis() < unsafe { GetDoubleClickTime() } as u128 && (px - x).abs() < 4.0 && (py - y).abs() < 4.0
         });
-        let Some(pos) = self.with_text(false, |tv, g, r, tops, width, wrap| tv.pos_at(g, tops, x - r.text.left + tv.scroll_x, y - r.text.top + tv.scroll, width, wrap)) else { return };
+        let Some(at) = self.with_text(false, |tv, g, r, tops, width, wrap| tv.pos_at(g, tops, x - r.text.left + tv.scroll_x, y - r.text.top + tv.scroll, width, wrap)) else { return };
+        let pos = at.pos;
         let was = self.text.cur().map_or(Focus::None, |tv| tv.focus);
         let Some(tv) = self.text.cur_mut() else { return };
         tv.focus = Focus::Text;
         tv.goal_x = None;
         tv.caret_on = true;
+        tv.typed = None;
+        tv.tail = at.tail.then_some(pos).filter(|_| !double && !triple);
         if double {
             tv.last_double = Some((Instant::now(), x, y));
-            let (a, b) = tv.edit.word_at(pos);
+            let (a, b) = tv.edit.word_at(at.on);
             tv.edit.select(a, b);
-            tv.drag = Some(Drag::Select);
+            tv.drag = Some(Drag::Words { a, b });
         } else if triple {
             tv.last_double = None;
             let i = tv.line_of(pos);
@@ -1989,12 +2691,22 @@ impl App {
                 return;
             }
         }
-        let Some(pos) = self.with_text(false, |tv, g, r, tops, width, wrap| tv.pos_at(g, tops, x - r.text.left + tv.scroll_x, y - r.text.top + tv.scroll, width, wrap)) else { return };
+        let Some(at) = self.with_text(false, |tv, g, r, tops, width, wrap| tv.pos_at(g, tops, x - r.text.left + tv.scroll_x, y - r.text.top + tv.scroll, width, wrap)) else { return };
+        let pos = at.pos;
         let Some(tv) = self.text.cur_mut() else { return };
         match drag {
             Drag::Select => {
                 let anchor = tv.edit.anchor();
                 tv.edit.select(anchor, pos);
+                tv.tail = at.tail.then_some(pos);
+            }
+            Drag::Words { a, b } => {
+                let w = tv.edit.word_at(at.on);
+                if w.0 < a {
+                    tv.edit.select(b, w.0);
+                } else {
+                    tv.edit.select(a, w.1.max(b));
+                }
             }
             Drag::Move { pos: p0, x: px, y: py, .. } => tv.drag = Some(Drag::Move { pos: p0, x: px, y: py, to: Some(pos) }),
             _ => {}
@@ -2071,7 +2783,11 @@ impl App {
     pub(super) fn text_wheel(&mut self, delta: f32, ctrl: bool, shift: bool) {
         let Some(tv) = self.text.cur_mut() else { return };
         if ctrl {
-            tv.size = (tv.size * 1.1f32.powf(delta / 120.0)).clamp(SIZE_MIN, SIZE_MAX).round();
+            if tv.size_raw.round() != tv.size {
+                tv.size_raw = tv.size; // sized some other way since
+            }
+            tv.size_raw = (tv.size_raw * 1.1f32.powf(delta / 120.0)).clamp(SIZE_MIN, SIZE_MAX);
+            tv.size = tv.size_raw.round();
         } else if shift {
             tv.scroll_x = (tv.scroll_x - delta / 120.0 * tv.metrics.1 * 6.0).max(0.0);
         } else {
@@ -2191,7 +2907,7 @@ impl App {
                 let e: Vec<Entry<menus::Action>> = if i == 0 {
                     Encoding::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Encoding(k as u8)), e.label(), *e == tv.encoding)).collect()
                 } else {
-                    Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol)).collect()
+                    Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol && tv.mixed.is_none())).collect()
                 };
                 let Some(g) = self.gfx.as_ref() else { return };
                 let mut menu = ui::Menu::below(g, e, r, self.menu_bounds());
@@ -2211,7 +2927,7 @@ impl App {
         // A right-click off the selection moves the caret there first, as Notepad does.
         let pos = self.with_text(false, |tv, g, r, tops, width, wrap| tv.pos_at(g, tops, x - r.text.left + tv.scroll_x, y - r.text.top + tv.scroll, width, wrap));
         let Some(tv) = self.text.cur_mut() else { return };
-        if let Some(p) = pos {
+        if let Some(p) = pos.map(|s| s.pos) {
             let (a, b) = tv.edit.selection();
             if p < a || p > b || a == b {
                 tv.edit.select(p, p);
@@ -2376,7 +3092,7 @@ impl App {
                 self.text_save_as();
                 return;
             }
-            TextAct::Encoding(k) => {
+            TextAct::Encoding(k) if !ro => {
                 if let Some(&e) = Encoding::ALL.get(k as usize) {
                     if e != tv.encoding {
                         tv.encoding = e;
@@ -2384,12 +3100,9 @@ impl App {
                     }
                 }
             }
-            TextAct::Eol(k) => {
+            TextAct::Eol(k) if !ro => {
                 if let Some(&e) = Eol::ALL.get(k as usize) {
-                    if e != tv.eol {
-                        tv.eol = e;
-                        tv.meta_dirty = true;
-                    }
+                    tv.set_eol(e);
                 }
             }
             _ => {}
@@ -2403,17 +3116,18 @@ impl App {
     // --- The find bar -------------------------------------------------------------------------------
 
     fn text_open_bar(&mut self, mode: BarMode) {
+        let (last, case, around) = self.text.last_find.clone().unwrap_or((String::new(), false, true));
         let Some(tv) = self.text.cur_mut() else { return };
         // The selection, if it's on one line, is what's looked for.
         let (a, b) = tv.edit.selection();
         let seed = (a < b && b - a < 200 && !tv.edit.units()[a..b].contains(&NL)).then(|| tv.edit.selected());
         let bar = tv.bar.get_or_insert_with(|| Bar {
             mode,
-            find: TextField::new(TextEdit::new("")),
+            find: TextField::new(TextEdit::new(&last)),
             replace: TextField::new(TextEdit::new("")),
             goto: TextField::new(TextEdit::new("")),
-            case: false,
-            wrap_around: true,
+            case,
+            wrap_around: around,
         });
         bar.mode = mode;
         if mode == BarMode::GoTo {
@@ -2434,7 +3148,16 @@ impl App {
         self.invalidate();
     }
 
+    /// What the find bar looks for, kept for F3 with it closed and for the next time it opens.
+    fn text_keep_find(&mut self) {
+        let kept = self.text.cur().and_then(|tv| tv.bar.as_ref()).map(|b| (b.find.edit.text(), b.case, b.wrap_around)).filter(|k| !k.0.is_empty());
+        if kept.is_some() {
+            self.text.last_find = kept;
+        }
+    }
+
     fn text_close_bar(&mut self) {
+        self.text_keep_find();
         if let Some(tv) = self.text.cur_mut() {
             tv.bar = None;
             tv.matches.clear();
@@ -2445,31 +3168,31 @@ impl App {
         self.invalidate();
     }
 
-    /// F3 / Enter in the find box: the next result after the selection (or before it), wrapping if allowed.
+    /// F3 / Enter in the find box: the next result after the selection (or before it), wrapping if allowed. With the bar
+    /// closed, for what was looked for last.
     fn text_find(&mut self, forward: bool) {
+        self.text_keep_find();
+        let last = self.text.last_find.clone();
         let Some(tv) = self.text.cur_mut() else { return };
-        if tv.bar.is_none() {
-            return self.text_open_bar(BarMode::Find);
-        }
-        tv.update_matches();
-        let wrap_around = tv.bar.as_ref().is_some_and(|b| b.wrap_around);
-        let (a, b) = tv.edit.selection();
-        let m = &tv.matches;
-        let hit = if forward {
-            let k = m.partition_point(|x| x.0 < b.max(a + 1).min(b.max(a)) || (x.0 == a && x.1 == b));
-            let k = if k < m.len() && m[k] == (a, b) { k + 1 } else { k };
-            m.get(k).copied().or_else(|| if wrap_around { m.first().copied() } else { None })
-        } else {
-            let k = m.partition_point(|x| x.1 <= a);
-            if k > 0 { Some(m[k - 1]) } else if wrap_around { m.last().copied() } else { None }
+        let (q, case, around) = match (&tv.bar, last) {
+            (Some(b), _) => {
+                let around = b.wrap_around;
+                match tv.query() {
+                    Some((q, case)) => (q, case, around),
+                    None => return,
+                }
+            }
+            (None, Some((q, case, around))) => (q.encode_utf16().map(|u| if case { u } else { fold(u) }).collect(), case, around),
+            (None, None) => return self.text_open_bar(BarMode::Find),
         };
-        match hit {
+        match tv.seek(&q, case, forward, around) {
             Some((x, y)) => {
                 tv.edit.select(x, y);
+                tv.tail = None;
                 tv.reveal = true;
             }
             None => {
-                let none = tv.matches.is_empty();
+                let none = tv.seek(&q, case, forward, true).is_none();
                 self.show_toast(if none { "No results" } else if forward { "No more results below" } else { "No more results above" }, true);
             }
         }
@@ -2481,34 +3204,26 @@ impl App {
         if tv.read_only {
             return;
         }
-        tv.update_matches();
         let sel = tv.edit.selection();
         let with = tv.bar.as_ref().map(|b| b.replace.edit.text()).unwrap_or_default();
-        if tv.matches.binary_search(&sel).is_ok() {
+        if tv.query().is_some_and(|(q, case)| sel.1 - sel.0 == q.len() && is_at(tv.edit.units(), &q, case, sel.0)) {
             tv.edit.replace_range(sel.0, sel.1, &with);
             let end = tv.edit.selection().1;
             tv.edit.select(end, end);
             tv.changed();
-            tv.update_matches();
         }
         self.text_find(true);
     }
 
     fn text_replace_all(&mut self) {
+        self.text_keep_find();
         let Some(tv) = self.text.cur_mut() else { return };
         if tv.read_only {
             return;
         }
-        tv.update_matches();
-        let n = tv.matches.len();
-        if n == 0 {
-            return self.show_toast("No results", true);
-        }
         let with = tv.bar.as_ref().map(|b| b.replace.edit.text()).unwrap_or_default();
-        let ranges = tv.matches.clone();
-        tv.edit.replace_all(&ranges, &with);
-        tv.changed();
-        self.show_toast(format!("Replaced {n}"), true);
+        let n = tv.replace_every(&with);
+        self.show_toast(if n == 0 { "No results".into() } else { format!("Replaced {n}") }, true);
     }
 
     fn text_go_to(&mut self) {
@@ -2516,7 +3231,7 @@ impl App {
         let Some(n) = tv.bar.as_ref().and_then(|b| b.goto.edit.text().trim().parse::<usize>().ok()) else { return self.show_toast("Type a line number", true) };
         let count = tv.line_count();
         if n == 0 || n > count {
-            return self.show_toast(format!("The line number is beyond the {count} lines"), true);
+            return self.show_toast(if count == 1 { "This file has 1 line".into() } else { format!("This file has {count} lines") }, true);
         }
         let start = tv.starts[n - 1];
         tv.edit.select(start, start);
@@ -2528,13 +3243,13 @@ impl App {
 
     /// Save As: a file name, an encoding and line endings (the dialog's own drop-downs); the copy saved is the
     /// file Looker shows from then on.
-    fn text_save_as(&mut self) -> bool {
+    pub(super) fn text_save_as(&mut self) -> bool {
         let Some(tv) = self.text.cur() else { return false };
         if tv.read_only {
-            self.show_toast(format!("{} is read only: too large to edit", tv.title()), true);
+            self.show_toast(tv.read_only_note(), true);
             return false;
         }
-        let (enc, eol) = (tv.encoding, tv.eol);
+        let (enc, eol, mixed) = (tv.encoding, tv.eol, tv.mixed.is_some());
         // An untitled document starts in the viewer's folder, as "Untitled.txt".
         let path = if tv.untitled > 0 {
             self.current_path().and_then(|p| p.parent()).map(|d| d.join(format!("{}.txt", tv.title()))).unwrap_or_else(|| PathBuf::from(format!("{}.txt", tv.title())))
@@ -2545,13 +3260,20 @@ impl App {
             (|| -> Option<(PathBuf, u32, u32)> {
                 let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
                 let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "txt".into());
-                let filters = [
+                // The file's own type first.
+                let (own_name, own_spec) = (HSTRING::from(format!("{} files (*.{ext})", ext.to_uppercase())), HSTRING::from(format!("*.{ext}")));
+                let mut filters = vec![
                     COMDLG_FILTERSPEC { pszName: w!("Text documents (*.txt)"), pszSpec: w!("*.txt") },
                     COMDLG_FILTERSPEC { pszName: w!("Source materials (*.vmt)"), pszSpec: w!("*.vmt") },
                     COMDLG_FILTERSPEC { pszName: w!("All files (*.*)"), pszSpec: w!("*.*") },
                 ];
+                match ext.as_str() {
+                    "txt" => {}
+                    "vmt" => filters.swap(0, 1),
+                    _ => filters.insert(0, COMDLG_FILTERSPEC { pszName: PCWSTR(own_name.as_ptr()), pszSpec: PCWSTR(own_spec.as_ptr()) }),
+                }
                 let _ = dlg.SetFileTypes(&filters);
-                let _ = dlg.SetFileTypeIndex(if ext == "vmt" { 2 } else { 1 });
+                let _ = dlg.SetFileTypeIndex(1);
                 let _ = dlg.SetDefaultExtension(&HSTRING::from(ext.as_str()));
                 if let Some(name) = path.file_name() {
                     let _ = dlg.SetFileName(&HSTRING::from(name));
@@ -2574,7 +3296,10 @@ impl App {
                 for (k, e) in Eol::ALL.iter().enumerate() {
                     let _ = c.AddControlItem(103, k as u32, &HSTRING::from(e.label()));
                 }
-                let _ = c.SetSelectedControlItem(103, Eol::ALL.iter().position(|e| *e == eol).unwrap_or(0) as u32);
+                if mixed {
+                    let _ = c.AddControlItem(103, Eol::ALL.len() as u32, w!("Mixed (as they are)"));
+                }
+                let _ = c.SetSelectedControlItem(103, if mixed { Eol::ALL.len() } else { Eol::ALL.iter().position(|e| *e == eol).unwrap_or(0) } as u32);
                 let _ = c.EndVisualGroup();
                 dlg.Show(Some(self.hwnd)).ok()?;
                 let item = dlg.GetResult().ok()?;
@@ -2588,18 +3313,22 @@ impl App {
         let Some(tv) = self.text.cur_mut() else { return false };
         let (old_enc, old_eol, old_path, old_untitled) = (tv.encoding, tv.eol, tv.path.clone(), tv.untitled);
         tv.encoding = Encoding::ALL.get(e as usize).copied().unwrap_or(old_enc);
-        tv.eol = Eol::ALL.get(l as usize).copied().unwrap_or(old_eol);
+        let mut old_mixed = None;
+        if let Some(&e) = Eol::ALL.get(l as usize) {
+            tv.eol = e;
+            old_mixed = tv.mixed.take();
+        }
         let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // The document is the copy from now on (the original keeps what it had on disk), as in Notepad.
         tv.path = to.clone();
         tv.untitled = 0;
         match tv.save_to(&to) {
-            Ok(()) => {
+            Ok(utf8) => {
                 // Saved over a file that's open too: this is that file's document now.
                 let id = tv.id;
                 self.text.docs.retain(|d| d.id == id || d.path != to);
                 self.text.active = self.text.docs.iter().position(|d| d.id == id).unwrap_or(0);
-                self.show_toast(format!("Saved {name}"), true);
+                self.show_toast(saved_note(&name, utf8), true);
                 self.save_session(false);
                 if Some(&to) != self.current_path().map(Path::to_path_buf).as_ref() {
                     self.open(to);
@@ -2610,6 +3339,7 @@ impl App {
             Err(err) => {
                 tv.encoding = old_enc;
                 tv.eol = old_eol;
+                tv.mixed = old_mixed.or(tv.mixed.take());
                 tv.path = old_path;
                 tv.untitled = old_untitled;
                 self.show_toast(format!("Couldn't save {name}: {err}"), false);
@@ -2621,26 +3351,37 @@ impl App {
 
     /// Ctrl+S: saved (an untitled document asks where, as Save As). True once it's on disk.
     pub(super) fn text_save(&mut self) -> bool {
+        // Nothing edited here: what's on disk is read first if it has changed, not written over.
+        if self.text.cur().is_some_and(|tv| !tv.dirty()) {
+            self.text_poll();
+        }
         let Some(tv) = self.text.cur_mut() else { return false };
         if tv.untitled > 0 {
             return self.text_save_as();
         }
         let name = tv.title();
         if tv.read_only {
-            self.show_toast(format!("{name} is read only: too large to edit"), true);
+            let note = tv.read_only_note();
+            self.show_toast(note, true);
             return false;
         }
         // Changed on disk since it was read: the first Ctrl+S warns, the second overwrites.
-        if tv.disk_changed && !tv.overwrite_armed {
+        if tv.check_overwrite() && !tv.overwrite_armed {
             tv.overwrite_armed = true;
             self.show_toast(format!("{name} changed on disk since it was opened. Save again to overwrite it"), false);
+            self.invalidate();
+            return false;
+        }
+        if tv.lossy && !tv.lossy_armed {
+            tv.lossy_armed = true;
+            self.show_toast(format!("Some characters in {name} couldn't be read and will be replaced. Save again to go ahead"), false);
             return false;
         }
         let path = tv.path.clone();
         let ok = match tv.save_to(&path) {
-            Ok(()) => {
+            Ok(utf8) => {
                 self.viewer.forget(&path);
-                self.show_toast(format!("Saved {name}"), true);
+                self.show_toast(saved_note(&name, utf8), true);
                 true
             }
             Err(e) => {
@@ -2651,6 +3392,26 @@ impl App {
         self.save_session(false);
         self.invalidate();
         ok
+    }
+
+    /// Save all, for the file `i`: saved unless something else has changed it (or saving would lose some of it), which
+    /// Ctrl+S on it warns about first.
+    pub(super) fn text_save_quietly(&mut self, i: usize) -> Saved {
+        let Some(tv) = self.text.docs.get_mut(i) else { return Saved::Left };
+        if tv.check_overwrite() {
+            return Saved::Left;
+        }
+        if tv.lossy {
+            return Saved::Failed("some of its characters couldn't be read, so saving would replace them".into());
+        }
+        let path = tv.path.clone();
+        match tv.save_to(&path) {
+            Ok(_) => {
+                self.viewer.forget(&path);
+                Saved::Done
+            }
+            Err(e) => Saved::Failed(e),
+        }
     }
 
     /// Every second while a text file is up: changed on disk by something else? With no edits here it reloads
@@ -2664,25 +3425,19 @@ impl App {
             }
             return;
         };
-        let now = disk_stamp(&tv.path);
-        if now == tv.disk || now == (0, 0) {
-            return;
+        match tv.poll() {
+            Poll::Same => return,
+            Poll::Changed | Poll::Appended | Poll::Opened => {}
+            Poll::Reloaded => {
+                // A file that changes all the time says so once.
+                let again = tv.reloaded_at.replace(Instant::now()).is_some_and(|t| t.elapsed().as_secs() < 10);
+                let path = tv.path.clone();
+                self.viewer.forget(&path);
+                if !again {
+                    self.show_toast("Reloaded: the file changed on disk", true);
+                }
+            }
         }
-        tv.disk = now;
-        if tv.dirty() {
-            tv.disk_changed = true;
-            self.invalidate();
-            return;
-        }
-        let (caret, scroll, scroll_x, size, focus, bar) = (tv.edit.caret(), tv.scroll, tv.scroll_x, tv.size, tv.focus, tv.bar.take());
-        let mut fresh = TextView::open(tv.path.clone(), tv.id, &tv.font.clone());
-        let n = fresh.edit.units().len();
-        fresh.edit.select(caret.min(n), caret.min(n));
-        (fresh.scroll, fresh.scroll_x, fresh.size, fresh.focus, fresh.bar) = (scroll, scroll_x, size, focus, bar);
-        *tv = fresh;
-        let path = tv.path.clone();
-        self.viewer.forget(&path);
-        self.show_toast("Reloaded: the file changed on disk", true);
         self.invalidate();
     }
 
@@ -2690,6 +3445,11 @@ impl App {
 
     /// A character from WM_CHAR while the view (or a box of its find bar) has the keyboard.
     pub(super) fn text_char(&mut self, u: u16) {
+        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+        // Ctrl+I and Ctrl+M arrive as a tab and a line break, and Shift+Tab as a tab.
+        if u < 0x20 && ((held(VK_CONTROL) && !held(VK_MENU)) || (u == 0x09 && held(VK_SHIFT))) {
+            return;
+        }
         let Some(tv) = self.text.cur_mut() else { return };
         tv.caret_on = true;
         if std::mem::take(&mut tv.swallow_enter) && u == 0x0D {
@@ -2735,7 +3495,8 @@ impl App {
     /// A key while the view (or its find bar) has the keyboard. It keeps them all (a letter's character follows as
     /// WM_CHAR) but the function keys it doesn't use.
     pub(super) fn text_key(&mut self, k: Chord, vk: VIRTUAL_KEY, sys: bool) -> bool {
-        let (shift, ctrl) = (k.shift, k.ctrl);
+        // (AltGr is Ctrl+Alt: with it a key types, or does what it does alone.)
+        let (shift, ctrl) = (k.shift, k.ctrl && !k.alt);
         let focus = self.text.cur().map_or(Focus::None, |tv| tv.focus);
         // Everywhere in the view.
         match vk {
@@ -2788,6 +3549,7 @@ impl App {
         let mut moved = true;
         let mut vertical: Option<(f32, bool)> = None;
         let mut row_end: Option<bool> = None;
+        let mut tail = None;
         match vk {
             VK_LEFT => tv.edit.move_caret(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => tv.edit.move_caret(if ctrl { Move::WordRight } else { Move::Right }, shift),
@@ -2861,12 +3623,14 @@ impl App {
                 let gx = goal.unwrap_or(x);
                 let y = if by_page { top + h / 2.0 + dir * page } else { top + h / 2.0 + dir * h };
                 let total = tops.last().copied().unwrap_or(0.0);
-                let pos = if y < 0.0 { 0 } else if y >= total { tv.edit.units().len() } else { tv.pos_at(g, tops, gx, y, width, wrap) };
-                (gx, pos)
+                let end = |pos: usize| Spot { pos, tail: false, on: pos };
+                let to = if y < 0.0 { end(0) } else if y >= total { end(tv.edit.units().len()) } else { tv.pos_at(g, tops, gx, y, width, wrap) };
+                (gx, to)
             });
-            if let (Some((gx, pos)), Some(tv)) = (r, self.text.cur_mut()) {
-                let anchor = if shift { tv.edit.anchor() } else { pos };
-                tv.edit.select(anchor, pos);
+            if let (Some((gx, to)), Some(tv)) = (r, self.text.cur_mut()) {
+                let anchor = if shift { tv.edit.anchor() } else { to.pos };
+                tv.edit.select(anchor, to.pos);
+                tail = to.tail.then_some(to.pos);
                 tv.goal_x = Some(gx);
                 if by_page {
                     tv.glide = None;
@@ -2886,12 +3650,16 @@ impl App {
                 };
                 let anchor = if shift { tv.edit.anchor() } else { to };
                 tv.edit.select(anchor, to);
+                // (Before a line break the caret has one place anyway.)
+                tail = end.then_some(to).filter(|&p| tv.edit.units().get(p).is_some_and(|&c| c != NL));
             }
         }
         let Some(tv) = self.text.cur_mut() else { return true };
         if edited {
             tv.changed();
         } else if moved || vertical.is_some() || row_end.is_some() {
+            tv.tail = tail;
+            tv.typed = None;
             if vertical.is_none() {
                 tv.goal_x = None;
             }
@@ -2948,9 +3716,14 @@ impl App {
             VK_HOME | VK_UP => e.move_caret(Move::Home, shift),
             VK_END | VK_DOWN => e.move_caret(Move::End, shift),
             VK_BACK => e.backspace(ctrl),
+            VK_DELETE if shift && !ctrl => {
+                if let Some(s) = e.cut() {
+                    clipboard::set_text(hwnd, &s);
+                }
+            }
             VK_DELETE => e.delete(ctrl),
             VK_A if ctrl => e.select_all(),
-            VK_C if ctrl => {
+            VK_C | VK_INSERT if ctrl => {
                 if e.has_selection() {
                     clipboard::set_text(hwnd, &e.selected());
                 }
@@ -2960,7 +3733,7 @@ impl App {
                     clipboard::set_text(hwnd, &s);
                 }
             }
-            VK_V if ctrl => {
+            VK_V | VK_INSERT if ctrl || (shift && vk == VK_INSERT) => {
                 if let Some(s) = clipboard::get_text(hwnd) {
                     e.insert(&s);
                 }
@@ -2993,9 +3766,9 @@ mod tests {
             (vec![0xFE, 0xFF, 0, b'h', 0, 0xE9], Encoding::Utf16Be),
             (b"caf\xE9 \x93q\x94".to_vec(), Encoding::Ansi),
         ] {
-            let (s, got) = decode_text(&bytes, false);
-            assert!(got == e, "{}", e.label());
-            assert_eq!(encode_text(&s, got), bytes, "{}", e.label());
+            let d = decode_text(&bytes, false);
+            assert!(d.encoding == e && !d.no_bom && !d.lossy, "{d:?}");
+            assert_eq!(encode_text(&d.text, e, false), (bytes, e), "{}", e.label());
         }
     }
 
@@ -3056,11 +3829,10 @@ mod tests {
     /// An ANSI file whose last byte is its only accent isn't UTF-8 cut short.
     #[test]
     fn a_last_accent_is_read_as_ansi() {
-        let (s, e) = decode_text(b"Meet at the caf\xE9", false);
-        assert_eq!(s, "Meet at the caf\u{E9}");
-        assert!(e == Encoding::Ansi);
+        let d = decode_text(b"Meet at the caf\xE9", false);
+        assert_eq!((d.text.as_str(), d.encoding), ("Meet at the caf\u{E9}", Encoding::Ansi));
         // A long UTF-8 file's start, ending inside a character.
-        assert!(decode_text(b"Meet at the caf\xC3", true).1 == Encoding::Utf8);
+        assert!(decode_text(b"Meet at the caf\xC3", true).encoding == Encoding::Utf8);
     }
 
     fn scratch_file(name: &str) -> PathBuf {
@@ -3105,6 +3877,323 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(now, if r.is_ok() { "the new text" } else { "the old text" });
     }
+
+    fn opened(name: &str, bytes: &[u8]) -> (PathBuf, TextView) {
+        let path = scratch_file(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        tv.lines();
+        (path, tv)
+    }
+
+    /// The bytes on disk after saving, the file gone.
+    fn saved(path: &Path, tv: &mut TextView) -> Vec<u8> {
+        tv.save_to(path).unwrap();
+        let b = std::fs::read(path).unwrap();
+        let _ = std::fs::remove_file(path);
+        b
+    }
+
+    /// Only the lines edited change in a file of mixed line endings.
+    #[test]
+    fn mixed_line_endings_are_kept() {
+        let text = b"one\r\ntwo\nthree\r\n\r\nfour\rfive\n\r\nsix";
+        let (path, mut tv) = opened("mixed", text);
+        assert!(tv.mixed.is_some() && tv.eol == Eol::CrLf);
+        tv.edit.select(4, 7);
+        tv.edit.insert_multiline("TWO");
+        tv.changed();
+        assert_eq!(saved(&path, &mut tv), b"one\r\nTWO\nthree\r\n\r\nfour\rfive\n\r\nsix");
+        // Lines added get the usual ending, and taking some out leaves the rest theirs; more edits after a save too.
+        let end = tv.edit.units().len();
+        tv.edit.select(end, end);
+        tv.edit.insert_multiline("\nseven");
+        tv.edit.select(4, 4);
+        tv.edit.insert_multiline("new\nlines\n");
+        tv.changed();
+        assert_eq!(saved(&path, &mut tv), b"one\r\nnew\r\nlines\r\nTWO\nthree\r\n\r\nfour\rfive\n\r\nsix\r\nseven");
+        tv.edit.select(0, 18);
+        tv.edit.delete(false);
+        tv.changed();
+        assert_eq!(saved(&path, &mut tv), b"three\r\n\r\nfour\rfive\n\r\nsix\r\nseven");
+        // One picked: all of them.
+        tv.set_eol(Eol::Lf);
+        assert!(tv.dirty());
+        assert_eq!(saved(&path, &mut tv), b"three\n\nfour\nfive\n\nsix\nseven");
+    }
+
+    #[test]
+    fn mixed_line_endings_random_edits() {
+        let mut seed = 77u64;
+        let mut rnd = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..300 {
+            // Every line different, so the right answer is known: each line there before keeps its ending.
+            let n = 30 + rnd(60);
+            let mut old: Vec<(String, Eol)> = (0..n).map(|k| (format!("line {k}"), Eol::ALL[rnd(3)])).collect();
+            let raw: String = old.iter().map(|(l, e)| format!("{l}{}", e.text())).collect();
+            let eols = list_eols(&raw);
+            assert_eq!(eols, old.iter().map(|o| o.1).collect::<Vec<_>>());
+            let u: Vec<u16> = raw.replace("\r\n", "\n").replace('\r', "\n").encode_utf16().collect();
+            let Some(mixed) = mixed_eols(&u, &eols) else { continue };
+            let at = 5 + rnd(n - 15);
+            match rnd(3) {
+                0 => {
+                    let k = rnd(5);
+                    old.drain(at..at + k);
+                }
+                1 => (0..rnd(6)).for_each(|k| old.insert(at, (format!("new {k}"), Eol::Lf))),
+                _ => (0..rnd(6)).for_each(|k| old[at + k].0.push('!')),
+            }
+            let now: Vec<u16> = old.iter().flat_map(|(l, _)| format!("{l}\n").encode_utf16().collect::<Vec<_>>()).collect();
+            assert_eq!(match_eols(&now, &mixed, Eol::Lf), old.iter().map(|o| o.1).collect::<Vec<_>>());
+        }
+    }
+
+    /// Two lines swapped to every ending: a file saved without edits is the same bytes.
+    #[test]
+    fn saving_unedited_changes_nothing() {
+        for (k, b) in [
+            &b"a\r\nb\nc\rd"[..],
+            b"a\n\n\r\n\n\r\r\n",
+            b"\r\n\n",
+            b"plain",
+            b"",
+            b"\xEF\xBB\xBFa\nb",
+            b"\xFF\xFEh\0i\0\n\0",
+            b"h\0i\0\r\0\n\0t\0h\0e\0r\0e\0",
+            b"\0h\0i\0\n\0t\0h\0e\0r\0e",
+            b"caf\xE9\r\n\x81\x8D",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (path, mut tv) = opened(&format!("same{k}"), b);
+            assert!(!tv.lossy, "{k}");
+            assert_eq!(saved(&path, &mut tv), b, "{k}");
+        }
+    }
+
+    /// Bytes that are no character would be lost by saving: that's known, to warn about first.
+    #[test]
+    fn unreadable_characters_are_noticed() {
+        for (b, lossy) in [
+            (&b"\xEF\xBB\xBFok \xFF\xFE."[..], true),
+            (b"\xFF\xFEh\0i\0x", true),
+            (b"\xFF\xFE\x00\xD8h\0", true),
+            (b"\xEF\xBB\xBFok", false),
+            (b"ok \xFF\xFE.", false),
+        ] {
+            assert_eq!(decode_text(b, false).lossy, lossy, "{b:?}");
+        }
+        // Text with a stray zero byte isn't UTF-16.
+        assert_eq!(decode_text(b"some text with one \0 in it", false).encoding, Encoding::Utf8);
+    }
+
+    /// ANSI has no place for some characters: the file is UTF-8 from then on, and says so.
+    #[test]
+    fn ansi_that_cant_hold_the_text_becomes_utf8() {
+        let (path, mut tv) = opened("ansi", b"caf\xE9");
+        assert_eq!(tv.encoding, Encoding::Ansi);
+        tv.edit.insert_multiline("\u{4E2D}");
+        tv.changed();
+        assert_eq!(tv.save_to(&path), Ok(true));
+        assert_eq!((tv.encoding, tv.dirty()), (Encoding::Utf8, false));
+        assert_eq!(saved(&path, &mut tv), "\u{4E2D}caf\u{E9}".as_bytes());
+    }
+
+    /// Changed a moment before saving, when the check every second hasn't seen it yet.
+    #[test]
+    fn a_change_just_before_saving_is_seen() {
+        let (path, mut tv) = opened("race", b"old");
+        tv.set_text("mine");
+        assert!(!tv.check_overwrite());
+        std::fs::write(&path, "theirs, longer").unwrap();
+        assert!(tv.check_overwrite());
+        // Undone here instead: what's on disk is read.
+        assert_eq!(tv.poll(), Poll::Same);
+        tv.edit = TextEdit::new("old");
+        tv.changed();
+        assert_eq!(tv.poll(), Poll::Reloaded);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((tv.edit.text().as_str(), tv.disk_changed), ("theirs, longer", false));
+    }
+
+    /// The same contents written again aren't a change.
+    #[test]
+    fn a_touched_file_isnt_changed() {
+        let (path, mut tv) = opened("touched", b"same");
+        tv.set_text("mine");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, "same").unwrap();
+        assert_ne!(disk_stamp(&path), tv.disk);
+        assert_eq!(tv.poll(), Poll::Same);
+        assert!(!tv.disk_changed && !tv.check_overwrite());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A log being written: what's new goes at the end, everything else stays as it was.
+    #[test]
+    fn a_growing_file_is_added_to() {
+        use std::io::Write;
+        let (path, mut tv) = opened("log", b"one\r\ntwo\r\n");
+        let mut out = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        tv.edit.select(1, 5);
+        (tv.scroll, tv.reveal) = (12.0, false);
+        let mut add = |tv: &mut TextView, b: &[u8]| {
+            out.write_all(b).unwrap();
+            tv.poll()
+        };
+        assert_eq!(add(&mut tv, b"three\r\n"), Poll::Appended);
+        assert_eq!((tv.edit.text().as_str(), tv.edit.selection(), tv.scroll, tv.dirty(), tv.reveal), ("one\ntwo\nthree\n", (1, 5), 12.0, false, false));
+        assert_eq!(tv.starts, vec![0, 4, 8, 14]);
+        // Written in the middle of a character: the rest comes with the next.
+        assert_eq!(add(&mut tv, b"caf\xC3"), Poll::Appended);
+        assert_eq!(add(&mut tv, b"\xA9\r\n"), Poll::Appended);
+        assert!(tv.edit.text().ends_with("three\ncaf\u{E9}\n"));
+        // Another line ending: read again as a whole, the selection kept.
+        assert_eq!(add(&mut tv, b"four\n"), Poll::Reloaded);
+        assert!(tv.mixed.is_some() && tv.edit.selection() == (1, 5));
+        // Edits here, then more there.
+        tv.edit.insert_multiline("x");
+        tv.changed();
+        assert_eq!(add(&mut tv, b"five\r\n"), Poll::Changed);
+        assert!(tv.disk_changed && tv.edit.text().starts_with("ox"));
+        drop(out);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A file another program has locked is tried again, and one that can't be read later keeps what's shown.
+    #[test]
+    fn a_locked_file_is_read_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = scratch_file("held");
+        std::fs::write(&path, "the text").unwrap();
+        let lock = || std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).unwrap();
+        let hold = lock();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        assert!(tv.error.is_some() && tv.read_only && tv.poll() == Poll::Same);
+        // Edits kept from before come back over it, and stay.
+        let mut kept = TextView::open(path.clone(), 2, &font());
+        kept.set_text("my edits");
+        drop(hold);
+        assert_eq!(tv.poll(), Poll::Opened);
+        assert_eq!((tv.edit.text().as_str(), tv.read_only), ("the text", false));
+        assert_eq!(kept.poll(), Poll::Opened);
+        assert_eq!((kept.edit.text().as_str(), kept.read_only, kept.dirty(), kept.disk_changed), ("my edits", false, true, false));
+        std::fs::write(&path, "changed since").unwrap();
+        let hold = lock();
+        assert_eq!(tv.poll(), Poll::Same);
+        assert!(tv.edit.text() == "the text" && tv.error.is_none());
+        drop(hold);
+        assert_eq!(tv.poll(), Poll::Reloaded);
+        assert_eq!(tv.edit.text(), "changed since");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Very long lines are laid out in pieces, and edits keep them where a fresh cut has them.
+    #[test]
+    fn long_lines_are_cut_into_pieces() {
+        let long = "word \u{1F600}, ".repeat(6_000);
+        let text = format!("short\n{long}\nafter\n\n{}", "x".repeat(30_000));
+        let (path, mut tv) = opened("pieces", text.as_bytes());
+        let _ = std::fs::remove_file(&path);
+        let check = |tv: &mut TextView| {
+            let u = tv.edit.units().to_vec();
+            assert_eq!(tv.lines_version, tv.version);
+            assert_eq!(tv.segs, cut_pieces(&u, &tv.starts));
+            let mut all = Vec::new();
+            for i in 0..tv.pieces().len() {
+                let (a, b) = tv.piece_range(i);
+                assert!(b - a <= LONG_LINE);
+                assert!(!u[a..b].contains(&NL) && (a == b || !(0xDC00..0xE000).contains(&u[a])));
+                assert_eq!((tv.piece_of(a), tv.piece_of(b)), (i, if b < u.len() && u[b] != NL { i + 1 } else { i }));
+                all.extend_from_slice(&u[a..b]);
+            }
+            assert_eq!(all, u.iter().copied().filter(|&c| c != NL).collect::<Vec<_>>());
+        };
+        check(&mut tv);
+        assert!(tv.pieces().len() > 15);
+        for at in [3, 8_000, 40_000, 60_000] {
+            tv.edit.select(at, at);
+            tv.edit.insert_multiline("some more, ");
+            tv.changed();
+            check(&mut tv);
+            tv.edit.insert_multiline("\n");
+            tv.changed();
+            check(&mut tv);
+        }
+        // Every long line gone: the lines are the pieces again.
+        tv.edit.select(3, tv.edit.units().len());
+        tv.edit.delete(false);
+        tv.changed();
+        assert!(tv.segs.is_empty() && tv.pieces() == [0]);
+    }
+
+    /// A long line's pieces have the colours the whole line has.
+    #[test]
+    fn long_lines_are_coloured_once() {
+        let path = scratch_file("colour").with_extension("json");
+        std::fs::write(&path, format!("[{}1]", "{\"key\": \"value\", \"n\": 12},".repeat(3_000))).unwrap();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        let _ = std::fs::remove_file(&path);
+        let all = tv.syn_spans(0, Lang::Json);
+        assert!(all.len() > 30_000 && std::rc::Rc::ptr_eq(&all, &tv.syn_spans(0, Lang::Json)));
+        tv.edit.insert_multiline(" ");
+        tv.changed();
+        assert_eq!(tv.syn_spans(0, Lang::Json)[0].a, all[0].a + 1);
+    }
+
+    fn with_bar(text: &str, find: &str) -> TextView {
+        let mut tv = TextView::untitled(1, 1, &font());
+        tv.set_text(text);
+        let field = |s: &str| TextField::new(TextEdit::new(s));
+        tv.bar = Some(Bar { mode: BarMode::Replace, find: field(find), replace: field(""), goto: field(""), case: false, wrap_around: true });
+        tv.update_matches();
+        tv
+    }
+
+    /// Past the results counted, everything is still found, shown and replaced.
+    #[test]
+    fn find_goes_past_the_count() {
+        let mut tv = with_bar(&"Ab-".repeat(MATCH_MAX + 10), "aB");
+        assert!(tv.more_matches && tv.matches.len() == MATCH_MAX);
+        let last = (MATCH_MAX + 9) * 3;
+        let q: Vec<u16> = "ab".encode_utf16().collect();
+        tv.edit.select(MATCH_MAX * 3, MATCH_MAX * 3);
+        assert_eq!(tv.seek(&q, false, true, true), Some((MATCH_MAX * 3, MATCH_MAX * 3 + 2)));
+        assert_eq!(tv.seek(&q, false, false, true), Some((MATCH_MAX * 3 - 3, MATCH_MAX * 3 - 1)));
+        tv.edit.select(0, 2);
+        assert_eq!(tv.seek(&q, false, false, true), Some((last, last + 2)));
+        assert_eq!(tv.seek(&q, false, false, false), None);
+        assert_eq!(tv.matches_in(last - 4, last + 3), vec![(last - 3, last - 1), (last, last + 2)]);
+        assert_eq!(tv.matches_in(MATCH_MAX * 3 - 3, MATCH_MAX * 3 + 1).len(), 2);
+        assert_eq!(tv.replace_every("xyz"), MATCH_MAX + 10);
+        assert_eq!(tv.edit.text(), "xyz-".repeat(MATCH_MAX + 10));
+        assert!(tv.edit.undo() && tv.edit.text() == "Ab-".repeat(MATCH_MAX + 10));
+        let mut tv = with_bar("a cat, a cat", "cat");
+        assert_eq!((tv.more_matches, tv.replace_every("dog"), tv.edit.text().as_str()), (false, 2, "a dog, a dog"));
+    }
+
+    #[test]
+    fn code_in_markdown_isnt_corrected() {
+        let path = scratch_file("code").with_extension("md");
+        std::fs::write(&path, "teh `teh` x `teh\n```\nteh\n```\nteh").unwrap();
+        let mut tv = TextView::open(path.clone(), 1, &font());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!([0, 5, 10, 13, 21, 29].map(|p| tv.in_code(p)), [false, true, false, true, true, false]);
+    }
+
+    #[test]
+    fn selected_characters_are_counted() {
+        let mut tv = with_bar("a\u{1F600}b\nc", "");
+        tv.edit.select_all();
+        assert_eq!(tv.selected_chars(), 5);
+        tv.edit.select(3, 4);
+        assert_eq!(tv.selected_chars(), 1);
+    }
 }
 
 // --- Spelling, and printing -------------------------------------------------------------------------
@@ -3118,7 +4207,7 @@ impl App {
         self.text.spell.as_ref().and_then(|s| s.as_ref())
     }
 
-    /// The lines `first..last` of the document (those on screen) spell-checked: results the worker has come back
+    /// The lines (pieces) `first..last` of the document (those on screen) spell-checked: results the worker has come back
     /// with are filed, and the lines not checked since the text last changed are handed to it, on its own thread.
     fn text_spell_lines(&mut self, first: usize, last: usize) {
         if !self.settings.text_spell || !self.text.cur().is_some_and(|d| d.is_prose()) {
@@ -3133,11 +4222,11 @@ impl App {
                 tv.spell.clear();
                 tv.spell_version = tv.version;
             }
-            if d.version != tv.version || d.line >= tv.line_count() {
+            if d.version != tv.version || d.line >= tv.pieces().len() {
                 continue;
             }
             let mut misses = d.misses;
-            let (a, b) = tv.line_range(d.line);
+            let (a, b) = tv.piece_range(d.line);
             if tv.is_markdown() {
                 // Markdown's code in backticks isn't prose.
                 let u = &tv.edit.units()[a..b];
@@ -3145,9 +4234,6 @@ impl App {
                 let spans: Vec<(usize, usize)> = ticks.chunks_exact(2).map(|p| (p[0], p[1])).collect();
                 misses.retain(|m| !spans.iter().any(|&(s, e)| m.start >= s && m.end <= e + 1));
             }
-            // Not the word being typed: it isn't finished yet.
-            let caret = tv.edit.caret();
-            misses.retain(|m| !(caret >= a + m.start && caret <= a + m.end && tv.focus == Focus::Text));
             tv.spell.insert(d.line, misses);
         }
         let Some(tv) = docs.get_mut(*active) else { return };
@@ -3161,12 +4247,13 @@ impl App {
             if tv.spell.contains_key(&i) {
                 continue;
             }
+            let (a, b) = tv.piece_range(i);
             // Markdown's fenced code isn't prose.
-            if md && tv.fences().get(i).copied().unwrap_or(false) {
+            let line = tv.line_of(a);
+            if md && tv.fences().get(line).copied().unwrap_or(false) {
                 tv.spell.insert(i, Vec::new());
                 continue;
             }
-            let (a, b) = tv.line_range(i);
             if a == b {
                 tv.spell.insert(i, Vec::new());
                 continue;
@@ -3184,8 +4271,8 @@ impl App {
         self.spell_checker()?;
         let super::texttabs::TextDocs { docs, active, spell, .. } = &mut self.text;
         let (Some(tv), Some(Some(sp))) = (docs.get_mut(*active), spell.as_ref()) else { return None };
-        let i = tv.line_of(pos);
-        let (a, b) = tv.line_range(i);
+        let i = tv.piece_of(pos);
+        let (a, b) = tv.piece_range(i);
         let m = sp.check(&tv.edit.units()[a..b]).into_iter().find(|m| pos >= a + m.start && pos <= a + m.end)?;
         let range = (a + m.start, a + m.end);
         Some((range, String::from_utf16_lossy(&tv.edit.units()[range.0..range.1])))
@@ -3241,6 +4328,10 @@ impl App {
                         sp.ignore(&word);
                     }
                 }
+                // The lines are checked by another checker, on its own thread.
+                if let Some(w) = &self.text.spell_worker {
+                    w.ignore(&word);
+                }
                 // Every line is checked again.
                 for d in &mut self.text.docs {
                     d.spell_version = u64::MAX;
@@ -3254,7 +4345,7 @@ impl App {
     /// Autocorrect: the word just finished (before the character typed), when the checker knows its
     /// correction for sure ("teh" to "the").
     fn text_autocorrect(&mut self) {
-        let Some(tv) = self.text.cur() else { return };
+        let Some(tv) = self.text.cur_mut() else { return };
         if !tv.is_prose() {
             return;
         }
@@ -3265,9 +4356,10 @@ impl App {
         let u = tv.edit.units();
         let end = caret - 1;
         let start = u[..end].iter().rposition(|&c| !char::from_u32(c as u32).is_some_and(|ch| ch.is_alphanumeric() || ch == '\'')).map_or(0, |p| p + 1);
-        if end <= start {
+        if end <= start || tv.in_code(start) {
             return;
         }
+        let u = tv.edit.units();
         let word: Vec<u16> = u[start..end].to_vec();
         let Some(sp) = self.spell_checker() else { return };
         let Some(fix) = sp.check(&word).into_iter().find(|m| m.start == 0 && m.end == word.len()).and_then(|m| m.replace) else { return };

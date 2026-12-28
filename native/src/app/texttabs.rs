@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::textview::{Eol, Encoding, TextAct, TextView};
+use super::textview::{Saved, TextAct, TextView};
 use super::*;
 use super::actions::{Choice, DialogKind};
 use crate::ui::{Entry, MenuItem};
@@ -24,6 +24,18 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Every document with unsaved edits, whichever window has it (None: not read from disk yet).
 static STASH: Mutex<Option<Vec<Stash>>> = Mutex::new(None);
+
+/// What's in a session's folder that couldn't be read (locked by a virus scanner, say): written back as it was until it
+/// can be.
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+struct Kept {
+    dir: PathBuf,
+    /// Its line in `session.txt`; None for the list itself.
+    line: Option<String>,
+    /// Read since, as of this write (`SESSION_GEN`): the later ones have it.
+    since: Option<u64>,
+}
 
 /// One document's unsaved edits.
 #[derive(Clone)]
@@ -55,12 +67,7 @@ impl Stash {
             TextView::untitled(if self.untitled > 0 { self.untitled } else { untitled }, self.id, font)
         };
         d.set_text(&String::from_utf16_lossy(&self.text));
-        if let Some(e) = Encoding::ALL.get(self.encoding) {
-            d.encoding = *e;
-        }
-        if let Some(e) = Eol::ALL.get(self.eol) {
-            d.eol = *e;
-        }
+        d.set_saved_as(self.encoding, self.eol);
         d.set_caret(self.caret);
         if let Some(stamp) = self.disk {
             d.set_edited_from(stamp);
@@ -77,39 +84,98 @@ pub(super) fn doc_title(path: &Path, untitled: u32) -> String {
     }
 }
 
-/// Runs `f` on the stash, read from disk the first time.
+/// Runs `f` on the stash, read from disk the first time (and what couldn't be read then, once it can).
 fn with_stash<R>(f: impl FnOnce(&mut Vec<Stash>) -> R) -> R {
     let mut s = STASH.lock().unwrap_or_else(|e| e.into_inner());
-    f(s.get_or_insert_with(|| session_dir().map(|d| read_stash(&d)).unwrap_or_default()))
+    match (s.as_mut(), session_dir()) {
+        (Some(all), Some(d)) => all.extend(read_kept(&d)),
+        (Some(_), None) => {}
+        (None, d) => *s = Some(d.map(|d| read_stash(&d)).unwrap_or_default()),
+    }
+    f(s.get_or_insert_default())
+}
+
+/// A buffer's id, from its file's name.
+fn buffer_id(name: &str) -> Option<u64> {
+    name.strip_prefix("buffer-")?.strip_suffix(".txt")?.parse().ok()
 }
 
 /// `session.txt`: a `tab=` line per document (path, untitled, buffer file, encoding, line endings, caret, and the
 /// file's write time and length when the edits were made). Older
 /// versions listed tabs without edits too (no buffer): skipped.
 fn read_stash(dir: &Path) -> Vec<Stash> {
-    let Ok(s) = std::fs::read_to_string(dir.join("session.txt")) else { return Vec::new() };
+    // No new document takes the name of a buffer that's there.
+    let used = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| buffer_id(&e.file_name().to_string_lossy())).max();
+    NEXT_ID.fetch_max(used.map_or(0, |n| n + 1), Ordering::Relaxed);
+    let s = match std::fs::read(dir.join("session.txt")) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            keep(dir, None);
+            return Vec::new();
+        }
+    };
     let mut out = Vec::new();
     for rest in s.lines().filter_map(|l| l.strip_prefix("tab=")) {
-        let f: Vec<&str> = rest.split('\t').collect();
-        if f.len() < 6 || f[2].is_empty() {
-            continue;
+        match read_line(dir, rest) {
+            Ok(s) => out.extend(s),
+            Err(()) => keep(dir, Some(rest.to_string())),
         }
-        let Ok(b) = std::fs::read(dir.join(f[2])) else { continue };
-        let untitled = f[1].parse().unwrap_or(0);
-        if untitled > 0 && b.is_empty() {
-            continue;
+    }
+    out
+}
+
+fn keep(dir: &Path, line: Option<String>) {
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !k.iter().any(|x| x.dir == dir && x.line == line) {
+        k.push(Kept { dir: dir.to_path_buf(), line, since: None });
+    }
+}
+
+/// One line's document (None: nothing to keep for it); an error when its buffer is there but can't be read now.
+fn read_line(dir: &Path, rest: &str) -> Result<Option<Stash>, ()> {
+    let f: Vec<&str> = rest.split('\t').collect();
+    if f.len() < 6 || f[2].is_empty() {
+        return Ok(None);
+    }
+    let b = match std::fs::read(dir.join(f[2])) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let untitled = f[1].parse().unwrap_or(0);
+    if untitled > 0 && b.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Stash {
+        owner: 0,
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        path: PathBuf::from(f[0]),
+        untitled,
+        text: Arc::new(String::from_utf8_lossy(&b).encode_utf16().collect()),
+        encoding: f[3].parse().unwrap_or(0),
+        eol: f[4].parse().unwrap_or(0),
+        caret: f[5].parse().unwrap_or(0),
+        disk: f.get(6).zip(f.get(7)).and_then(|(t, n)| Some((t.parse().ok()?, n.parse().ok()?))),
+    }))
+}
+
+/// What couldn't be read before and can be now. (Called with the stash held, so a write numbered after this has it.)
+fn read_kept(dir: &Path) -> Vec<Stash> {
+    let mut out = Vec::new();
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let list = k.iter().position(|x| x.dir == dir && x.line.is_none());
+    if let Some(i) = list {
+        k.remove(i);
+        drop(k);
+        out = read_stash(dir); // (kept again if it still can't be)
+        k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    for x in k.iter_mut().filter(|x| x.dir == dir && x.since.is_none()) {
+        if let Some(Ok(s)) = x.line.as_deref().map(|l| read_line(dir, l)) {
+            out.extend(s);
+            x.since = Some(SESSION_GEN.load(Ordering::Relaxed));
         }
-        out.push(Stash {
-            owner: 0,
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            path: PathBuf::from(f[0]),
-            untitled,
-            text: Arc::new(String::from_utf8_lossy(&b).encode_utf16().collect()),
-            encoding: f[3].parse().unwrap_or(0),
-            eol: f[4].parse().unwrap_or(0),
-            caret: f[5].parse().unwrap_or(0),
-            disk: f.get(6).zip(f.get(7)).and_then(|(t, n)| Some((t.parse().ok()?, n.parse().ok()?))),
-        });
     }
     out
 }
@@ -120,12 +186,12 @@ fn write_stash(dir: &Path, all: &[Stash], seq: u64) {
         return;
     }
     *written = seq;
-    write_stash_files(dir, all);
+    write_stash_files(dir, all, seq);
 }
 
 /// Each buffer whole beside its last copy, then in its place, and the list of them last: what can't be written (a full
 /// disk) leaves the copy before it.
-fn write_stash_files(dir: &Path, all: &[Stash]) {
+fn write_stash_files(dir: &Path, all: &[Stash], seq: u64) {
     let put = |name: &str, bytes: &[u8]| -> bool {
         let tmp = dir.join(format!("{name}.tmp"));
         let ok = std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok();
@@ -143,6 +209,17 @@ fn write_stash_files(dir: &Path, all: &[Stash]) {
             let stamp = s.disk.map(|(t, n)| format!("\t{t}\t{n}")).unwrap_or_default();
             out.push_str(&format!("tab={}\t{}\t{name}\t{}\t{}\t{}{stamp}\n", s.path.display(), s.untitled, s.encoding, s.eol, s.caret));
             keep.push(name);
+        }
+    }
+    {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.iter().any(|k| k.dir == dir && k.line.is_none()) {
+            return; // the list couldn't be read: writing it would lose what it has
+        }
+        kept.retain(|k| k.dir != dir || k.since.is_none_or(|n| seq <= n));
+        for line in kept.iter().filter(|k| k.dir == dir).filter_map(|k| k.line.as_ref()) {
+            out.push_str(&format!("tab={line}\n"));
+            keep.extend(line.split('\t').nth(2).map(str::to_string));
         }
     }
     if !put("session.txt", out.as_bytes()) {
@@ -201,6 +278,8 @@ pub(super) struct TextDocs {
     viewer: Option<PathBuf>,
     /// The viewer is on a text file: the editor is up.
     pub(super) shown: bool,
+    /// What was looked for last (the text, whether it matches case, whether it goes round the end).
+    pub(super) last_find: Option<(String, bool, bool)>,
     /// The unsaved documents as last put in the stash: each one's id and version.
     session_mark: Vec<(u64, u64)>,
     /// Windows' spell checker, made the first time it's wanted (None inside: no checker for the language).
@@ -220,7 +299,7 @@ impl Drop for TextDocs {
 
 impl TextDocs {
     pub(super) fn new() -> TextDocs {
-        TextDocs { owner: NEXT_ID.fetch_add(1, Ordering::Relaxed), docs: Vec::new(), active: 0, viewer: None, shown: false, session_mark: Vec::new(), spell: None, spell_worker: None, checker: None }
+        TextDocs { owner: NEXT_ID.fetch_add(1, Ordering::Relaxed), docs: Vec::new(), active: 0, viewer: None, shown: false, last_find: None, session_mark: Vec::new(), spell: None, spell_worker: None, checker: None }
     }
 
     pub(super) fn cur(&self) -> Option<&TextView> {
@@ -271,6 +350,20 @@ impl TextDocs {
         for d in &mut self.docs {
             d.device_lost();
         }
+    }
+}
+
+/// What Save all says it did (None: nothing but Save as dialogs, which speak for themselves).
+fn save_all_note(saved: &[String], left: &[String], failed: Option<&(String, String)>) -> Option<String> {
+    if let Some((name, e)) = failed {
+        return Some(format!("Couldn't save {name}: {e}"));
+    }
+    match (saved, left) {
+        ([], []) => None,
+        ([one], []) => Some(format!("Saved {one}")),
+        (s, []) => Some(format!("Saved {} files", s.len())),
+        (_, [one]) => Some(format!("{one} wasn't saved because it changed on disk. Open it and save it to overwrite it")),
+        (_, l) => Some(format!("{} files weren't saved because they changed on disk. Open each one and save it to overwrite it", l.len())),
     }
 }
 
@@ -356,8 +449,8 @@ impl App {
                 path: d.path.clone(),
                 untitled: d.untitled,
                 text: Arc::new(d.units().to_vec()),
-                encoding: Encoding::ALL.iter().position(|e| *e == d.encoding).unwrap_or(0),
-                eol: Eol::ALL.iter().position(|e| *e == d.eol).unwrap_or(0),
+                encoding: d.saved_as().0,
+                eol: d.saved_as().1,
                 caret: d.edit_caret(),
                 disk: Some(d.edited_from()),
             })
@@ -493,13 +586,26 @@ impl App {
             self.text.docs.push(s.open(n, &self.font_spec()));
         }
         let ids: Vec<u64> = self.text.docs.iter().filter(|d| d.dirty() && !d.read_only).map(|d| d.id).collect();
+        let (mut saved, mut left, mut failed) = (Vec::new(), Vec::new(), None);
         for id in ids {
-            if let Some(i) = self.text.docs.iter().position(|d| d.id == id) {
+            let Some(i) = self.text.docs.iter().position(|d| d.id == id) else { continue };
+            let name = self.text.docs[i].title();
+            if self.text.docs[i].untitled > 0 {
                 self.text.active = i;
-                self.text_save();
+                self.text_save_as();
+                continue;
+            }
+            match self.text_save_quietly(i) {
+                Saved::Done => saved.push(name),
+                Saved::Left => left.push(name),
+                Saved::Failed(e) => failed = failed.or(Some((name, e))),
             }
         }
         self.text.active = self.text.docs.iter().position(|d| Some(d.id) == keep).unwrap_or(0);
+        self.save_session(false);
+        if let Some(note) = save_all_note(&saved, &left, failed.as_ref()) {
+            self.show_toast(note, left.is_empty() && failed.is_none());
+        }
         self.invalidate();
     }
 
@@ -758,7 +864,7 @@ mod tests {
         std::fs::write(&file, "old").unwrap();
         let mut s = stash(903, &file.display().to_string(), 0, "my edits");
         s.disk = Some(TextView::open(file.clone(), 1, &font()).edited_from());
-        write_stash_files(&dir, &[s]);
+        write_stash_files(&dir, &[s], u64::MAX);
         assert!(!read_stash(&dir)[0].open(1, &font()).disk_changed);
         std::fs::write(&file, "changed elsewhere").unwrap();
         let back = read_stash(&dir)[0].open(1, &font());
@@ -771,14 +877,57 @@ mod tests {
     fn a_failed_write_keeps_the_last_copy() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("looker-stash-full-{}", std::process::id()));
-        write_stash_files(&dir, &[stash(904, "", 1, "first")]);
+        write_stash_files(&dir, &[stash(904, "", 1, "first")], u64::MAX);
         // Shared for reading only: writing it fails, as on a full disk.
         let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("buffer-904.txt")).unwrap();
-        write_stash_files(&dir, &[stash(904, "", 1, "first and more")]);
+        write_stash_files(&dir, &[stash(904, "", 1, "first and more")], u64::MAX);
         drop(hold);
         let back = read_stash(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back.len(), 1);
         assert_eq!(String::from_utf16_lossy(&back[0].text), "first");
+    }
+
+    /// Edits that can't be read when Looker starts (a virus scanner has them) aren't dropped by the next write.
+    #[test]
+    fn locked_edits_are_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("looker-stash-locked-{}", std::process::id()));
+        write_stash_files(&dir, &[stash(905, "", 1, "one"), stash(906, "", 2, "two")], u64::MAX);
+        let lock = |f: &str| std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(f)).unwrap();
+        let names = |v: &[Stash]| v.iter().map(|s| String::from_utf16_lossy(&s.text)).collect::<Vec<_>>();
+        // One of the buffers.
+        let hold = lock("buffer-905.txt");
+        let back = read_stash(&dir);
+        assert_eq!(names(&back), ["two"]);
+        assert!(back[0].id > 906, "a new document could take a kept buffer's name");
+        assert!(read_kept(&dir).is_empty());
+        write_stash_files(&dir, &back, 1);
+        drop(hold);
+        let more = read_kept(&dir);
+        assert_eq!(names(&more), ["one"]);
+        assert!(read_kept(&dir).is_empty());
+        // A write from before it was read has it still; one after has it as any other.
+        write_stash_files(&dir, &back, 0);
+        assert_eq!(std::fs::read_to_string(dir.join("session.txt")).unwrap().lines().count(), 2);
+        write_stash_files(&dir, &[back, more].concat(), u64::MAX);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        // The list itself.
+        let hold = lock("session.txt");
+        assert!(read_stash(&dir).is_empty());
+        write_stash_files(&dir, &[stash(907, "", 3, "three")], u64::MAX);
+        drop(hold);
+        assert_eq!(names(&read_kept(&dir)).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_all_says_what_it_left() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(save_all_note(&[], &[], None), None);
+        assert_eq!(save_all_note(&s(&["a.txt"]), &[], None).unwrap(), "Saved a.txt");
+        assert_eq!(save_all_note(&s(&["a.txt", "b.txt"]), &[], None).unwrap(), "Saved 2 files");
+        assert!(save_all_note(&s(&["a.txt"]), &s(&["b.txt"]), None).unwrap().starts_with("b.txt wasn't saved because"));
+        assert_eq!(save_all_note(&[], &s(&["b.txt"]), Some(&("c.txt".into(), "disk full".into()))).unwrap(), "Couldn't save c.txt: disk full");
     }
 }

@@ -109,7 +109,8 @@ impl App {
     /// came with Alt held (or is F10), so only a command can have it, never a text box or a list.
     fn key_down(&mut self, vk: VIRTUAL_KEY, sys: bool) -> Option<LRESULT> {
         let k = Chord::now(vk);
-        let (ctrl, shift) = (k.ctrl, k.shift);
+        // For the text boxes: AltGr, which types, is Ctrl+Alt (AltGr+V pasted, AltGr+Z undid).
+        let (ctrl, shift) = (k.ctrl && !k.alt, k.shift);
         if vk == VK_ESCAPE && self.cancel_tab_drag() {
             return Some(LRESULT(0));
         }
@@ -1640,6 +1641,9 @@ impl App {
                         return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
                     if self.hit(x, y) == Some(Hit::TextView) {
+                        // (kept down and dragged: selects word by word)
+                        self.pressed = Some(Hit::TextView);
+                        SetCapture(self.hwnd);
                         self.text_press(x, y, true);
                     } else if self.hit(x, y) == Some(Hit::AudioWave) {
                         self.audio_double_click();

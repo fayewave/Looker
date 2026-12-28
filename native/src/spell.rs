@@ -129,6 +129,10 @@ struct Shared {
     /// The line being checked now (doc, version, line).
     busy: Option<(u64, u64, usize)>,
     done: Vec<Done>,
+    /// Words the user ignored or added, for this thread's own checker to be told before its next line.
+    ignored: Vec<String>,
+    /// The line being checked was started before one of them: it's checked again.
+    stale: bool,
     posted: bool,
     quit: bool,
 }
@@ -151,7 +155,7 @@ impl Worker {
             let checker = Spell::new();
             let (lock, cv) = &*s;
             loop {
-                let job = {
+                let (job, ignored) = {
                     let mut g = lock.lock().unwrap();
                     loop {
                         if g.quit {
@@ -160,14 +164,20 @@ impl Worker {
                         if !g.queue.is_empty() {
                             let j = g.queue.remove(0);
                             g.busy = Some((j.doc, j.version, j.line));
-                            break j;
+                            break (j, std::mem::take(&mut g.ignored));
                         }
                         g = cv.wait(g).unwrap();
                     }
                 };
+                for w in &ignored {
+                    checker.as_ref().inspect(|c| c.ignore(w));
+                }
                 let misses = checker.as_ref().map(|c| c.check(&job.text)).unwrap_or_default();
                 let post = {
                     let mut g = lock.lock().unwrap();
+                    if std::mem::take(&mut g.stale) {
+                        continue;
+                    }
                     g.busy = None;
                     g.done.push(Done { doc: job.doc, version: job.version, line: job.line, misses });
                     !std::mem::replace(&mut g.posted, true)
@@ -194,6 +204,15 @@ impl Worker {
         if !g.queue.is_empty() {
             cv.notify_one();
         }
+    }
+
+    /// A word that's right from now on: what was checked without it is dropped (every line is wanted again).
+    pub fn ignore(&self, word: &str) {
+        let mut g = self.shared.0.lock().unwrap();
+        g.ignored.push(word.to_string());
+        g.queue.clear();
+        g.done.clear();
+        g.stale |= g.busy.take().is_some();
     }
 
     /// The lines checked since the last call.
@@ -247,6 +266,17 @@ mod tests {
         };
         assert_eq!(done.len(), 1);
         assert_eq!((done[0].doc, done[0].version, done[0].line), (1, 2, 3));
+        // Ignored: this thread's checker is another one than the window's, and has to be told.
+        w.ignore("sentense");
+        w.want(vec![Job { doc: 1, version: 2, line: 4, text: "This sentense is fine.".encode_utf16().collect() }]);
+        let again = loop {
+            let d = w.take();
+            if !d.is_empty() || t.elapsed().as_secs() > 10 {
+                break d;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(again.len() == 1 && again[0].misses.is_empty(), "{:?}", again[0].misses);
         // No checker for the language on this machine: nothing found, but still answered.
         if Spell::new().is_some() {
             assert_eq!(done[0].misses.len(), 1);

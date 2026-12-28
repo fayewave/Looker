@@ -60,6 +60,15 @@ fn pairs(u: &[u16]) -> usize {
     u.windows(2).filter(|w| is_high(w[0]) && is_low(w[1])).count()
 }
 
+/// The pairs in `u` and across its ends, `before` and `after` being what's around it.
+fn pairs_in(u: &[u16], before: Option<u16>, after: Option<u16>) -> usize {
+    let (first, last) = (u.first().copied().or(after), u.last().copied());
+    let across = |a: Option<u16>, b: Option<u16>| (a.is_some_and(is_high) && b.is_some_and(is_low)) as usize;
+    pairs(u) + across(before, first) + across(last, after)
+}
+
+const NL: u16 = b'\n' as u16;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Space,
@@ -183,19 +192,23 @@ impl TextEdit {
         self.snap(i)
     }
 
-    /// The word (or run of spaces or punctuation) around a position: what a double-click selects.
+    /// The word (or run of spaces or punctuation) with the character at `p` in it: what a double-click there selects.
+    /// Never more than its line.
     pub fn word_at(&self, p: usize) -> (usize, usize) {
         let n = self.text.len();
         if n == 0 {
             return (0, 0);
         }
+        if self.text[p.min(n - 1)] == NL {
+            return (p.min(n), p.min(n));
+        }
         let p = p.min(n - 1);
         let c = class(self.text[p]);
         let (mut a, mut b) = (p, p);
-        while a > 0 && class(self.text[a - 1]) == c {
+        while a > 0 && class(self.text[a - 1]) == c && self.text[a - 1] != NL {
             a -= 1;
         }
-        while b < n && class(self.text[b]) == c {
+        while b < n && class(self.text[b]) == c && self.text[b] != NL {
             b += 1;
         }
         (self.snap(a), self.snap(b))
@@ -243,7 +256,12 @@ impl TextEdit {
 
     /// `at..at + removed.len()` became `inserted`: noted for `take_splices`.
     fn note(&mut self, at: usize, removed: &[u16], inserted: &[u16]) {
-        const NL: u16 = b'\n' as u16;
+        let around = (at.checked_sub(1).map(|i| self.text[i]), self.text.get(at + inserted.len()).copied());
+        self.note_in(at, removed, inserted, around);
+    }
+
+    /// `note`, `around` being the units either side (a pair typed as two halves is one character).
+    fn note_in(&mut self, at: usize, removed: &[u16], inserted: &[u16], around: (Option<u16>, Option<u16>)) {
         let Some(s) = self.splices.as_mut() else { return };
         if s.len() >= SPLICES_KEPT {
             self.splices = None;
@@ -255,8 +273,8 @@ impl TextEdit {
             inserted: inserted.len(),
             removed_nl: removed.iter().filter(|&&c| c == NL).count(),
             inserted_nl: inserted.iter().enumerate().filter(|(_, c)| **c == NL).map(|(i, _)| i).collect(),
-            removed_pairs: pairs(removed),
-            inserted_pairs: pairs(inserted),
+            removed_pairs: pairs_in(removed, around.0, around.1),
+            inserted_pairs: pairs_in(inserted, around.0, around.1),
         });
     }
 
@@ -315,7 +333,7 @@ impl TextEdit {
             self.splices = None;
         } else {
             for c in &changes {
-                self.note(c.at, &c.removed, &c.inserted);
+                self.note_in(c.at, &c.removed, &c.inserted, (None, None));
             }
         }
         self.changed_from = self.changed_from.min(changes[0].at);
@@ -391,9 +409,33 @@ impl TextEdit {
         self.replace(a, b, units);
     }
 
+    /// How far back a word delete at `p` goes at most: its line's start, or before the line break just before it.
+    fn line_start(&self, p: usize) -> usize {
+        if p > 0 && self.text[p - 1] == NL { p - 1 } else { self.text[..p].iter().rposition(|&c| c == NL).map_or(0, |k| k + 1) }
+    }
+
+    /// How far on it goes at most: its line's end, or past the line break at `p`.
+    fn line_end(&self, p: usize) -> usize {
+        if self.text.get(p) == Some(&NL) { p + 1 } else { self.text[p..].iter().position(|&c| c == NL).map_or(self.text.len(), |k| p + k) }
+    }
+
+    /// More at the text's end, from elsewhere (its file grew): not an edit, so not undone, and the caret stays.
+    pub fn append(&mut self, units: &[u16]) {
+        let at = self.text.len();
+        self.text.extend_from_slice(units);
+        self.note(at, &[], units);
+        self.changed_from = self.changed_from.min(at);
+    }
+
+    /// `a..b` replaced by `with` as an undo step of its own, the caret after it (Replace all, its text made already).
+    pub fn replace_part(&mut self, a: usize, b: usize, with: &[u16]) {
+        self.remember(Kind::Other);
+        self.replace(a, b, with);
+    }
+
     pub fn backspace(&mut self, word: bool) {
         let (a, b) = self.selection();
-        let (a, b) = if a != b { (a, b) } else if word { (self.word_left(b), b) } else { (self.prev(b), b) };
+        let (a, b) = if a != b { (a, b) } else if word { (self.word_left(b).max(self.line_start(b)), b) } else { (self.prev(b), b) };
         if a < b {
             self.remember(Kind::Deleting);
             self.replace(a, b, &[]);
@@ -402,7 +444,7 @@ impl TextEdit {
 
     pub fn delete(&mut self, word: bool) {
         let (a, b) = self.selection();
-        let (a, b) = if a != b { (a, b) } else if word { (a, self.word_right(a)) } else { (a, self.next(a)) };
+        let (a, b) = if a != b { (a, b) } else if word { (a, self.word_right(a).min(self.line_end(a))) } else { (a, self.next(a)) };
         if a < b {
             self.remember(Kind::Deleting);
             self.replace(a, b, &[]);
@@ -462,11 +504,11 @@ impl TextEdit {
             self.splices = None;
         } else if back {
             for c in changes.iter().rev() {
-                self.note(c.at, &c.inserted, &c.removed);
+                self.note_in(c.at, &c.inserted, &c.removed, (None, None));
             }
         } else {
             for c in changes {
-                self.note(c.at, &c.removed, &c.inserted);
+                self.note_in(c.at, &c.removed, &c.inserted, (None, None));
             }
         }
         self.changed_from = self.changed_from.min(changes[0].at);
@@ -630,5 +672,59 @@ mod tests {
         let t = TextEdit::new("my holiday.jpg");
         assert_eq!(t.word_at(5), (3, 10));
         assert_eq!(t.word_at(10), (10, 11));
+        // Never into the next line.
+        let t = TextEdit::new("one  \n  two\n\nx");
+        assert_eq!(t.word_at(1), (0, 3));
+        assert_eq!(t.word_at(4), (3, 5));
+        assert_eq!(t.word_at(6), (6, 8));
+        assert_eq!(t.word_at(12), (12, 12));
+    }
+
+    /// Ctrl+Backspace and Ctrl+Delete took the line break and the word on the other side of it too.
+    #[test]
+    fn word_deletes_stay_on_their_line() {
+        let mut t = TextEdit::new("");
+        t.insert_multiline("one two\n    three\nfour");
+        t.select(12, 12);
+        t.backspace(true);
+        assert_eq!(t.text(), "one two\nthree\nfour");
+        t.backspace(true);
+        assert_eq!(t.text(), "one twothree\nfour");
+        t.delete(true);
+        assert_eq!(t.text(), "one two\nfour");
+        t.delete(true);
+        assert_eq!(t.text(), "one twofour");
+        assert!(t.undo());
+        t.select(4, 4);
+        t.delete(true);
+        assert_eq!(t.text(), "one \n    three\nfour");
+    }
+
+    /// An emoji typed arrives as two halves: together they're one character.
+    #[test]
+    fn halves_of_a_pair_are_counted_together() {
+        let mut t = TextEdit::new("ab");
+        t.select(1, 1);
+        t.take_splices();
+        typed(&mut t, "\u{1F600}");
+        t.undo();
+        t.redo();
+        t.backspace(false);
+        let mut chars = 2isize;
+        for s in t.take_splices().unwrap() {
+            chars += s.inserted as isize - s.inserted_pairs as isize - s.removed as isize + s.removed_pairs as isize;
+        }
+        assert_eq!((chars, t.text().as_str()), (2, "ab"));
+    }
+
+    #[test]
+    fn text_added_at_the_end_isnt_an_edit() {
+        let mut t = TextEdit::new("one\n");
+        t.select(1, 3);
+        typed(&mut t, "x");
+        t.append(&"two\n".encode_utf16().collect::<Vec<u16>>());
+        assert_eq!((t.text().as_str(), t.caret()), ("ox\ntwo\n", 2));
+        assert!(t.undo() && t.text() == "one\ntwo\n");
+        assert!(!t.undo() && t.redo() && t.text() == "ox\ntwo\n");
     }
 }
