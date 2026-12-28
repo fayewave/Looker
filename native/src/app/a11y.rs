@@ -434,6 +434,8 @@ impl App {
             | Hit::InfoCard
             | Hit::InfoGrip
             | Hit::VideoBar
+            | Hit::VideoSeekHeld
+            | Hit::VideoVolumeHeld
             | Hit::ArchiveCard
             | Hit::ArchiveList
             | Hit::AudioScroll

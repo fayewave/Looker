@@ -543,6 +543,9 @@ enum Hit {
     VideoSeek,
     VideoMute,
     VideoVolume,
+    /// Fades only: the seek bar's and the volume's handle being dragged.
+    VideoSeekHeld,
+    VideoVolumeHeld,
     VideoSettings,
     /// The times either side of the seek bar: a click picks Timecode or Frames.
     VideoTime,

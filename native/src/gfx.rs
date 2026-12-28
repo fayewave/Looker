@@ -3354,6 +3354,12 @@ impl Gfx {
         self.push_posed(k, 1.0, 0.0, -DROP * (1.0 - k));
     }
 
+    /// What comes up out of the control under it, in by `k`: it fades in rising into place. Pair with `pop_fade`.
+    pub fn push_rise(&self, k: f32) {
+        const RISE: f32 = 8.0;
+        self.push_posed(k, 1.0, 0.0, RISE * (1.0 - k));
+    }
+
     /// Draws what follows scaled about (ox, oy) and `dy` lower, with no layer (a toast, which fades its colours itself: in
     /// a layer `frost` can't blur). Pair with `pop_fade`.
     pub fn push_moved(&self, scale: f32, ox: f32, oy: f32, dy: f32) {

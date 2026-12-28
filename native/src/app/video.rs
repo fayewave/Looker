@@ -22,6 +22,7 @@ use windows::core::Interface;
 use super::*;
 use crate::audio::AudioPlayer;
 use crate::imaging::video::{Chapter, Info, Track};
+use crate::motion::Ease;
 use crate::player::{Due, Player, Preview};
 use crate::yuv::{self, Converter, Look};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -37,12 +38,13 @@ const BAR_IDLE: Duration = Duration::from_millis(1500);
 /// The speed menu's choices.
 pub(super) const SPEEDS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
-/// The seek line and the volume's thickness, and their corners.
+/// The seek line's and the volume's thickness at rest (`grip` has the rest of their sizes).
 const LINE_H: f32 = 4.0;
-const LINE_R: f32 = 2.0;
-/// The playhead: how wide it is, and how far it sticks out over and under the line.
-const HEAD_W: f32 = 3.0;
-const HEAD_OUT: f32 = 4.0;
+/// What the tallest handle and some air take over the seek line: the preview sits above that.
+const HEAD_ROOM: f32 = 16.0;
+/// A slider's position moving further than this at once (DIPs) glides there; a video's also has to skip this long.
+const JUMP_DIP: f32 = 8.0;
+const JUMP_TIME_US: i64 = 400_000;
 /// The gap cut in the seek line where a chapter starts.
 const CHAPTER_GAP: f32 = 3.0;
 const VOLUME_W: f32 = 110.0;
@@ -113,6 +115,9 @@ pub(super) struct VideoView {
     preview: Option<Preview>,
     /// The newest preview: the time asked for, the picture and its size in DIPs.
     still: Option<(i64, ID2D1Bitmap1, f32, f32)>,
+    /// The seek bar and the volume as drawn: their jumps glide.
+    seek_slide: Slide,
+    volume_slide: Slide,
     /// The loop button, once pressed; until then the setting decides.
     looping: Option<bool>,
     /// The picture is SDR Rec. 709 (clamped to SDR white under scRGB like a photo); HDR and wide-gamut ones aren't.
@@ -161,6 +166,8 @@ impl VideoView {
             scrub: None,
             preview: None,
             still: None,
+            seek_slide: Slide::new(),
+            volume_slide: Slide::new(),
             looping: if open { None } else { Some(false) },
             sdr: true,
             flash: None,
@@ -524,21 +531,97 @@ fn timecode_template(fps: f64, hours: bool) -> String {
 
 /// Fills a slider's rounded line from its left end to `x`, square there, left out where `cuts` (each a left and
 /// right edge, in order) go through it.
-fn fill_line_to(g: &Gfx, line: D2D_RECT_F, cuts: &[(f32, f32)], x: f32, c: D2D1_COLOR_F) {
-    let end = x.min(line.right);
-    let mut from = line.left;
-    for &(l, r) in cuts.iter().chain(std::iter::once(&(line.right, line.right))) {
-        let to = l.min(end);
-        if to > from {
-            g.push_clip(D2D_RECT_F { left: from, right: to, ..line });
-            g.fill_round(line, LINE_R, c);
-            g.pop_clip();
-        }
-        from = from.max(r);
-        if from >= end {
-            break;
-        }
+/// A slider's sizes with the pointer `over` it and its handle `held` (0 to 1 each).
+struct Grip {
+    line_h: f32,
+    /// From the handle's middle to the line, either side of it.
+    gap: f32,
+    w: f32,
+    h: f32,
+}
+
+/// The line doubles under the pointer and parts around the handle, which grows; dragged, the handle grows again and the
+/// line slims a little. Whole pixels at each end of the motion.
+fn grip(over: f32, held: f32) -> Grip {
+    Grip { line_h: LINE_H + 4.0 * over - 2.0 * held, gap: 5.0 * over, w: 3.0 + over, h: 12.0 + 6.0 * over + 6.0 * held }
+}
+
+/// A slider between draws: a jump (a click, a chapter, the sound off) glides, a drag and playing don't lag.
+struct Slide {
+    /// Where it was last, 0 to 1. None: not drawn yet.
+    to: Option<f32>,
+    /// What's left of the jump, added to where it is.
+    left: Ease<1>,
+    held: bool,
+    /// Where the pointer was on it last (window DIPs), for what fades out once it's gone.
+    at: f32,
+}
+
+impl Slide {
+    fn new() -> Slide {
+        Slide { to: None, left: Ease::at([0.0]), held: false, at: 0.0 }
     }
+
+    /// Where to draw it, being at `to`: further than `jump` from the last time, or just pressed, it sets off from where
+    /// it was drawn. And whether it's still on its way.
+    fn step(&mut self, to: f32, held: bool, jump: f32, now: Instant) -> (f32, bool) {
+        if let Some(was) = self.to {
+            let far = (to - was).abs();
+            if far > 0.0 && ((held && !self.held) || (far > jump && !held)) {
+                self.left = Ease::at([was + self.left.value(now)[0] - to]);
+                self.left.set([0.0], now);
+            }
+        }
+        self.to = Some(to);
+        self.held = held;
+        ((to + self.left.value(now)[0]).clamp(0.0, 1.0), self.left.moving(now))
+    }
+}
+
+/// `line` from `from` to `to`, but for its `cuts`: round where a part of it ends, `r` where it's cut short.
+fn fill_parts(g: &Gfx, line: D2D_RECT_F, cuts: &[(f32, f32)], (from, to): (f32, f32), r: f32, c: D2D1_COLOR_F) {
+    let round = (line.bottom - line.top) / 2.0;
+    let mut start = line.left;
+    for &(end, next) in cuts.iter().chain(std::iter::once(&(line.right, line.right))) {
+        let p = D2D_RECT_F { left: start.max(from), right: end.min(to), ..line };
+        let w = p.right - p.left;
+        if w > 0.3 {
+            let fit = |r: f32| r.min(w / 2.0).min(round);
+            let (a, b) = (fit(if from > start { r } else { round }), fit(if to < end { r } else { round }));
+            if a == b {
+                g.fill_round(p, a, c);
+            } else {
+                // Its halves, each with its own corners, meeting on a whole pixel.
+                let mid = g.snap((p.left + p.right) / 2.0);
+                g.push_clip(D2D_RECT_F { left: p.left - 1.0, top: p.top - 1.0, right: mid, bottom: p.bottom + 1.0 });
+                g.fill_round(p, a, c);
+                g.pop_clip();
+                g.push_clip(D2D_RECT_F { left: mid, top: p.top - 1.0, right: p.right + 1.0, bottom: p.bottom + 1.0 });
+                g.fill_round(p, b, c);
+                g.pop_clip();
+            }
+        }
+        start = next;
+    }
+}
+
+/// The seek bar or the volume: what's `done` up to its upright handle at `x`, the rest past it, and a light fill on
+/// from there to the pointer at `at` (where a click would put it). `line` is the line at rest.
+#[allow(clippy::too_many_arguments)]
+fn draw_slider(g: &Gfx, line: D2D_RECT_F, cuts: &[(f32, f32)], x: f32, at: f32, over: f32, held: f32, ink: &Inks, done: D2D1_COLOR_F) {
+    let k = grip(over, held);
+    let y = (line.top + line.bottom) / 2.0;
+    let head = rect(g.snap((x - k.w / 2.0).clamp(line.left, (line.right - k.w).max(line.left))), y - k.h / 2.0, k.w, k.h);
+    let mid = head.left + k.w / 2.0;
+    let bar = D2D_RECT_F { top: y - k.line_h / 2.0, bottom: y + k.line_h / 2.0, ..line };
+    let end = 2.0 * over;
+    fill_parts(g, bar, cuts, (mid + k.gap, bar.right), end, ink.track);
+    let light = 0.28 * over * (1.0 - held);
+    if light > 0.0 {
+        fill_parts(g, bar, cuts, (mid + k.gap, at.min(bar.right)), end, D2D1_COLOR_F { a: light, ..ink.text });
+    }
+    fill_parts(g, bar, cuts, (bar.left, mid - k.gap), end, done);
+    g.fill_round(head, k.w / 2.0, ink.text);
 }
 
 /// A video's length in the bottom-right corner of its thumbnail `r`: white on a dark pill, as file managers do.
@@ -671,6 +754,8 @@ impl App {
             scrub: None,
             preview: None,
             still: None,
+            seek_slide: Slide::new(),
+            volume_slide: Slide::new(),
             looping: None,
             sdr: true,
             flash: None,
@@ -1601,7 +1686,6 @@ impl App {
             g.text(&[0xF828], mid, on, fg, Align::Center);
         }
 
-        let long = dur >= 3_600_000_000;
         if let Some(r) = l.time {
             // One button (Timecode or Frames), as wide as what it says. Sound has the one way to show its time.
             let (now, total) = (wide(&self.time_text(pos)), wide(&self.total_text()));
@@ -1631,6 +1715,8 @@ impl App {
         let scrubbing = self.pressed == Some(Hit::VideoSeek);
         let over = self.hover == Some(Hit::VideoSeek) || scrubbing;
         let k = self.fades.get(Hit::VideoSeek, over);
+        let held = self.fades.get(Hit::VideoSeekHeld, scrubbing);
+        let now = Instant::now();
         let line = l.track;
         let at_x = |us: i64| line.left + (line.right - line.left) * (us as f64 / dur.max(1) as f64).clamp(0.0, 1.0) as f32;
         // Chapters: a gap in the line where each starts.
@@ -1644,18 +1730,31 @@ impl App {
                 })
                 .collect()
         });
-        fill_line_to(g, line, &cuts, line.right, ink.track);
-        if k > 0.0 && !scrubbing {
-            fill_line_to(g, line, &cuts, self.mouse.0, D2D1_COLOR_F { a: 0.28 * k, ..ink.text });
-        }
         // At the end the position is the last picture's start, a frame short of the duration: full then
         // (the red stopped before the end).
-        let px = if ended && self.video.as_ref().is_none_or(|v| v.scrub.is_none()) { line.right } else if dur > 0 { at_x(pos) } else { line.left };
-        fill_line_to(g, line, &cuts, px, ink.played);
-        let hx = g.snap((px - HEAD_W / 2.0).clamp(line.left, line.right - HEAD_W));
-        g.fill_round(rect(hx, line.top - HEAD_OUT, HEAD_W, LINE_H + 2.0 * HEAD_OUT), HEAD_W / 2.0, ink.text);
+        let full = ended && self.video.as_ref().is_none_or(|v| v.scrub.is_none());
+        let part = if full { 1.0 } else if dur > 0 { (pos as f64 / dur as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let mouse = self.mouse.0;
+        let (mut px, mut seek_at) = (line.left, line.left);
+        if let Some(v) = self.video.as_mut() {
+            let width = (line.right - line.left).max(1.0);
+            let skip = JUMP_TIME_US as f32 / dur.max(1) as f32;
+            // Round again to the start, playing: straight there.
+            let again = playing && looping && part < skip && v.seek_slide.to.is_some_and(|was| was > 1.0 - 2.0 * skip);
+            let jump = if again { f32::INFINITY } else { (JUMP_DIP / width).max(skip) };
+            let (f, moving) = v.seek_slide.step(part, scrubbing, jump, now);
+            self.fades.moving |= moving;
+            px = line.left + width * f;
+            if over {
+                v.seek_slide.at = if scrubbing { px } else { mouse.clamp(line.left, line.right) };
+            }
+            seek_at = v.seek_slide.at;
+        }
+        draw_slider(g, line, &cuts, px, seek_at, k, held, &ink, ink.played);
 
         let muted = self.video_muted();
+        // The volume while it's dragged, said over its handle: where, and how far in.
+        let mut level = None;
         if let Some(r) = l.mute {
             // The full speaker whatever the level, crossed out when muted (the slider shows the level).
             let fg = button(self, Hit::VideoMute, r, false);
@@ -1665,15 +1764,24 @@ impl App {
             if live {
                 self.hits.add(Hit::VideoVolume, r);
             }
-            let held = self.pressed == Some(Hit::VideoVolume);
-            let k = self.fades.get(Hit::VideoVolume, self.hover == Some(Hit::VideoVolume) || held);
+            let dragged = self.pressed == Some(Hit::VideoVolume);
+            let over = self.hover == Some(Hit::VideoVolume) || dragged;
+            let k = self.fades.get(Hit::VideoVolume, over);
+            let held = self.fades.get(Hit::VideoVolumeHeld, dragged);
             let line = rect(r.left + 6.0, g.snap((r.top + r.bottom - LINE_H) / 2.0), r.right - r.left - 12.0, LINE_H);
-            fill_line_to(g, line, &[], line.right, ink.track);
             let shown = if muted { 0.0 } else { self.settings.video_volume };
-            fill_line_to(g, line, &[], line.left + (line.right - line.left) * shown, ink.text);
-            // The seek line's light fill up to the pointer while it's on it.
-            if k > 0.0 && !held {
-                fill_line_to(g, line, &[], self.mouse.0, D2D1_COLOR_F { a: 0.28 * k, ..ink.text });
+            let width = (line.right - line.left).max(1.0);
+            if let Some(v) = self.video.as_mut() {
+                let (f, moving) = v.volume_slide.step(shown, dragged, JUMP_DIP / width, now);
+                self.fades.moving |= moving;
+                let x = line.left + width * f;
+                if over {
+                    v.volume_slide.at = mouse;
+                }
+                draw_slider(g, line, &[], x, v.volume_slide.at, k, held, &ink, ink.text);
+                if held > 0.0 {
+                    level = Some((x, (line.top + line.bottom) / 2.0, held));
+                }
             }
         }
         if let Some(r) = l.looping {
@@ -1703,15 +1811,32 @@ impl App {
         }
         g.pop_fade();
 
-        // Over the seek line: the time there, and a picture of it once the preview decoder has one.
-        if live && over && dur > 0 {
-            let mx = if scrubbing { px } else { self.mouse.0.clamp(l.track.left, l.track.right) };
+        if let Some((x, y, k)) = level {
+            let text = wide(&format!("{:.0}%", self.settings.video_volume * 100.0));
+            let raised = theme::raised();
+            let w = g.measure_tabular(&text, &g.fonts.caption).ceil() + 16.0;
+            let (lo, hi) = (l.bar.left + 4.0, l.bar.right - 4.0 - w);
+            let r = rect(g.snap((x - w / 2.0).clamp(lo, hi.max(lo))), g.snap(y - 12.0 - 5.0 - 24.0), w, 24.0);
+            g.push_rise(k * a);
+            ui::shadow(g, r, ui::CONTROL_R);
+            g.fill_round(r, ui::CONTROL_R, rgb(raised.popup));
+            ui::stroke(g, r, ui::CONTROL_R, rgb(raised.divider));
+            g.text_tabular(&text, &g.fonts.caption, r, rgb(raised.text), Align::Center);
+            g.pop_fade();
+        }
+
+        // Over the seek line: the time there, and a picture of it once the preview decoder has one. It fades in and out.
+        if live && k > 0.0 && dur > 0 {
+            let mx = seek_at.clamp(l.track.left, l.track.right);
             let at = if scrubbing { pos } else { (((mx - l.track.left) / (l.track.right - l.track.left).max(1.0)) as f64 * dur as f64) as i64 };
-            self.draw_seek_preview(g, &l, mx, at, long);
+            g.push_rise(k * a);
+            self.draw_seek_preview(g, &l, mx, at, over);
+            g.pop_fade();
         }
     }
 
-    fn draw_seek_preview(&mut self, g: &Gfx, l: &BarLayout, x: f32, at: i64, _long: bool) {
+    /// `ask`: get the picture there too (not for one fading out).
+    fn draw_seek_preview(&mut self, g: &Gfx, l: &BarLayout, x: f32, at: i64, ask: bool) {
         let area = self.image_area();
         // The chapter there by name, then the time.
         let chapter = self.chapter_at(at).and_then(|i| self.player_ref().map(|p| p.chapters()[i].title.clone())).filter(|t| !t.is_empty());
@@ -1720,14 +1845,14 @@ impl App {
             None => self.time_text(at),
         };
         let Some(v) = self.video.as_mut() else { return };
-        if v.preview.is_none() && !v.audio {
+        if ask && v.preview.is_none() && !v.audio {
             let rotation = v.player.as_ref().and_then(|p| p.info()).map_or(0, |i| i.rotation);
             let s = g.dpi / 96.0;
             let dev = if g.is_warp() { std::ptr::null_mut() } else { g.d3d().as_raw() };
             v.preview = Some(Preview::open(&v.path, rotation, (PREVIEW_W * s) as u32, (PREVIEW_H * s) as u32, gfx::Sendable(dev), v.video_track));
         }
         // A wish a pixel's worth of time apart at most: only the newest is decoded.
-        if let Some(p) = &v.preview {
+        if let Some(p) = v.preview.as_ref().filter(|_| ask) {
             p.want(at);
         }
         let raised = theme::raised();
@@ -1745,7 +1870,7 @@ impl App {
         let h = if iw > 0.0 { ih + 8.0 + 22.0 } else { 26.0 };
         let (wl, wr) = (area.left + 4.0, area.right - 4.0);
         let left = g.snap((x - w / 2.0).clamp(wl, (wr - w).max(wl)));
-        let r = rect(left, g.snap(l.track.top - HEAD_OUT - 6.0 - h), w, h);
+        let r = rect(left, g.snap(l.track.top - HEAD_ROOM - h), w, h);
         ui::shadow(g, r, ui::R_SURFACE);
         g.fill_round(r, ui::R_SURFACE, rgb(raised.popup));
         ui::stroke(g, r, ui::R_SURFACE, rgb(raised.divider));
@@ -2300,6 +2425,23 @@ pub(super) fn is_bar_hit(h: Hit) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A click glides the handle there, a drag keeps up with the pointer, and playing on doesn't lag.
+    #[test]
+    fn a_slider_glides_only_when_it_jumps() {
+        let t = Instant::now();
+        let later = |ms: u64| t + Duration::from_millis(ms);
+        let mut s = Slide::new();
+        assert_eq!(s.step(0.5, false, 0.01, t), (0.5, false));
+        assert_eq!(s.step(0.505, false, 0.01, later(16)), (0.505, false));
+        let (at, moving) = s.step(0.9, true, 0.01, later(32));
+        assert!(moving && at > 0.505 && at < 0.9);
+        let (at, moving) = s.step(0.2, true, 0.01, later(300));
+        assert!(!moving && at == 0.2);
+        assert_eq!(s.step(0.2, false, 0.01, later(316)), (0.2, false));
+        let (at, moving) = s.step(0.6, false, 0.01, later(332));
+        assert!(moving && at > 0.2 && at < 0.6);
+    }
 
     /// As the row narrows its parts go from the end, and none comes back for being small.
     #[test]
