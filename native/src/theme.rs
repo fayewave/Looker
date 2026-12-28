@@ -1326,11 +1326,22 @@ pub fn id() -> ThemeId {
 
 /// Whether Windows' app mode (Settings > Personalization > Colors) is light. Dark if it can't be read.
 pub fn windows_light() -> bool {
+    personalize_light(windows::core::w!("AppsUseLightTheme"))
+}
+
+/// Whether Windows' own mode there is light: the taskbar's, Start's and Alt+Tab's, set apart from the apps'.
+pub fn taskbar_light() -> bool {
+    personalize_light(windows::core::w!("SystemUsesLightTheme"))
+}
+
+/// `LOOKER_THEME_KEY` (dev): another key under HKEY_CURRENT_USER to read both modes from, so a test can switch them
+/// without switching Windows.
+fn personalize_light(value: windows::core::PCWSTR) -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     let mut v = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
-    let key = windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, windows::core::w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut size)) }.is_ok();
+    let key = std::env::var("LOOKER_THEME_KEY").unwrap_or_else(|_| "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize".into());
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(key), value, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut size)) }.is_ok();
     ok && v != 0
 }
 

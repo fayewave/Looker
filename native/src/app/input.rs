@@ -2485,6 +2485,7 @@ impl App {
                     }
                     // Transparency effects switched (it's announced as a colour set change too).
                     if area == "ImmersiveColorSet" {
+                        self.taskbar_colour_changed();
                         self.apply_mica();
                     }
                     None

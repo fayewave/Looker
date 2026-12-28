@@ -2754,6 +2754,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
         let dpi = placement.dpi;
+        let (icon, small_icon) = taskicon::class_icons(dpi);
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -2762,8 +2763,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
             lpszClassName: w!("LookerWindow"),
-            hIcon: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXICON, dpi)).unwrap_or_default(),
-            hIconSm: load_icon(APP_ICON, GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default(),
+            hIcon: icon,
+            hIconSm: small_icon,
             ..Default::default()
         };
         RegisterClassExW(&class);

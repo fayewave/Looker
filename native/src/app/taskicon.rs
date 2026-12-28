@@ -1,22 +1,49 @@
 //! An explorer window's icon follows the place showing, as File Explorer's does on the taskbar and in Alt+Tab:
 //! a folder's or drive's own icon (Downloads' arrow, a cloud folder's logo), This PC's, the
-//! Recycle Bin's; anywhere else (a collection, a search) and in Looker View windows, Looker's own. The pixels come
-//! from `shell_icons` (looked up in the icon host, so other apps' icon handlers never load in Looker), made into
+//! Recycle Bin's; anywhere else (a collection, a search) and in Looker View windows, Looker's own, white on a dark
+//! taskbar and black on a light one. The pixels come from `shell_icons` (looked up in the icon host, so other apps' icon handlers never load in Looker), made into
 //! icons here once both sizes are in.
 
 use super::*;
 use crate::explorer::Place;
 use crate::shell_icons::{self, Kind, Lookup};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the taskbar is light now, and whether it was when the window class got its icons.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+static CLASS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Looker's own icon at `px`, for a light taskbar or a dark one.
+fn own_icon(px: i32, light: bool) -> Option<HICON> {
+    let icon = load_icon(APP_ICON, px)?;
+    if light { unsafe { blackened(icon) } } else { Some(icon) }
+}
+
+/// The window classes' icons (big, small), for the taskbar as it is when Looker starts.
+pub(super) fn class_icons(dpi: u32) -> (HICON, HICON) {
+    let light = crate::theme::taskbar_light();
+    LIGHT.store(light, Ordering::Relaxed);
+    CLASS_LIGHT.store(light, Ordering::Relaxed);
+    let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, dpi) }, light).unwrap_or_default();
+    (at(SM_CXICON), at(SM_CXSMICON))
+}
 
 /// The window icons set, and what for.
-#[derive(Default)]
 pub(super) struct TaskIcon {
+    /// The taskbar they were set for.
+    light: bool,
     /// The place's icon applied (None: Looker's own, the class icon).
     shown: Option<Kind>,
     big: Option<HICON>,
     small: Option<HICON>,
     /// The Recycle Bin's pixels it was made from: they change as the bin fills and empties.
     bin: Option<[std::sync::Arc<shell_icons::Icon>; 2]>,
+}
+
+impl Default for TaskIcon {
+    fn default() -> Self {
+        TaskIcon { light: CLASS_LIGHT.load(Ordering::Relaxed), shown: None, big: None, small: None, bin: None }
+    }
 }
 
 impl Drop for TaskIcon {
@@ -42,14 +69,20 @@ fn kind_of(place: Option<&Place>) -> Option<Kind> {
 }
 
 impl App {
+    /// Windows' colours changed: Looker's own icon to the other colour if the taskbar went light or dark.
+    pub(super) fn taskbar_colour_changed(&mut self) {
+        LIGHT.store(crate::theme::taskbar_light(), Ordering::Relaxed);
+        self.sync_task_icon();
+    }
+
     /// Called as the title is: the window's icon to the place's, once its pixels are in (each arrival redraws).
     pub(super) fn sync_task_icon(&mut self) {
         let want = if self.view_only || !self.settings.taskbar_folder_icon { None } else { kind_of(self.explorer.place.as_ref()) };
-        if want == self.task_icon.shown && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
+        if want == self.task_icon.shown && self.task_icon.light == LIGHT.load(Ordering::Relaxed) && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
             return;
         }
         let Some(kind) = want else {
-            self.set_task_icons(None, None, None);
+            self.set_own_icons(None);
             return;
         };
         let (big_px, small_px) = unsafe { (GetSystemMetricsForDpi(SM_CXICON, self.dpi) as u32, GetSystemMetricsForDpi(SM_CXSMICON, self.dpi) as u32) };
@@ -62,7 +95,7 @@ impl App {
                 self.task_icon.bin = bin;
             }
             // Windows has none: Looker's own.
-            (Lookup::Missing, _) | (_, Lookup::Missing) => self.set_task_icons(Some(kind), None, None),
+            (Lookup::Missing, _) | (_, Lookup::Missing) => self.set_own_icons(Some(kind)),
             // On its way (WM_SHELL_ICONS redraws, and this comes again).
             _ => {}
         }
@@ -78,6 +111,17 @@ impl App {
         })
     }
 
+    /// Looker's own icon: the class's, or one made here when the taskbar has changed colour since Looker started.
+    fn set_own_icons(&mut self, kind: Option<Kind>) {
+        let light = LIGHT.load(Ordering::Relaxed);
+        if light == CLASS_LIGHT.load(Ordering::Relaxed) {
+            return self.set_task_icons(kind, None, None);
+        }
+        let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, self.dpi) }, light);
+        let (big, small) = (at(SM_CXICON), at(SM_CXSMICON));
+        self.set_task_icons(kind, big, small);
+    }
+
     fn set_task_icons(&mut self, kind: Option<Kind>, big: Option<HICON>, small: Option<HICON>) {
         unsafe {
             // A null icon puts the class's (Looker's) back.
@@ -86,8 +130,37 @@ impl App {
             SendMessageW(self.hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(lp(small)));
         }
         // The old ones go once the window has the new.
-        let old = std::mem::replace(&mut self.task_icon, TaskIcon { shown: kind, big, small, bin: None });
+        let old = std::mem::replace(&mut self.task_icon, TaskIcon { light: LIGHT.load(Ordering::Relaxed), shown: kind, big, small, bin: None });
         drop(old);
+    }
+}
+
+/// The icon with every pixel black and as see-through as it was. Takes `icon`, which is gone afterwards.
+unsafe fn blackened(icon: HICON) -> Option<HICON> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        let got = GetIconInfo(icon, &mut info);
+        let _ = DestroyIcon(icon);
+        got.ok()?;
+        let mut bm = BITMAP::default();
+        GetObjectW(info.hbmColor.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as _));
+        let (w, h) = (bm.bmWidth, bm.bmHeight);
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let dc = CreateCompatibleDC(None);
+        let read = GetDIBits(dc, info.hbmColor, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bmi, DIB_RGB_COLORS);
+        for p in px.chunks_exact_mut(4) {
+            p[..3].fill(0);
+        }
+        let wrote = read == h && SetDIBits(Some(dc), info.hbmColor, 0, h as u32, px.as_ptr() as _, &bmi, DIB_RGB_COLORS) == h;
+        let _ = DeleteDC(dc);
+        let made = if wrote { CreateIconIndirect(&info).ok() } else { None };
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        made
     }
 }
 
@@ -121,5 +194,39 @@ unsafe fn hicon(icon: &shell_icons::Icon) -> Option<HICON> {
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The icon's straight BGRA pixels.
+    fn pixels(icon: HICON, px: i32) -> Vec<u8> {
+        unsafe {
+            let mut info = ICONINFO::default();
+            GetIconInfo(icon, &mut info).unwrap();
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: px, biHeight: -px, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+                ..Default::default()
+            };
+            let mut out = vec![0u8; (px * px * 4) as usize];
+            let dc = CreateCompatibleDC(None);
+            assert_eq!(GetDIBits(dc, info.hbmColor, 0, px as u32, Some(out.as_mut_ptr() as _), &mut bmi, DIB_RGB_COLORS), px);
+            let _ = DeleteDC(dc);
+            out
+        }
+    }
+
+    #[test]
+    fn own_icon_is_black_on_a_light_taskbar() {
+        for px in [16, 20, 32, 40, 48, 64] {
+            let white = pixels(own_icon(px, false).unwrap(), px);
+            let black = pixels(own_icon(px, true).unwrap(), px);
+            // (Sizes the .ico has no frame for are scaled, a shade off pure white.)
+            let solid = |p: &[u8], c: u8| p.chunks_exact(4).filter(|p| p[3] > 230 && p[..3].iter().all(|&v| v.abs_diff(c) < 8)).count();
+            assert!(solid(&white, 255) > 20, "{px}: white, {} pixels", solid(&white, 255));
+            assert!(white.chunks_exact(4).zip(black.chunks_exact(4)).all(|(w, b)| w[3] == b[3] && b[..3] == [0; 3]), "{px}: the same edges");
+        }
     }
 }
