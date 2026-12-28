@@ -38,10 +38,9 @@ pub(super) struct DocFind {
     /// (page, from, to) in reading order.
     matches: Vec<(usize, usize, usize)>,
     current: Option<usize>,
-    /// The file the matches are for, and how many of its pages had their text then.
+    /// The file the matches are for, and which of its pages have been searched (the others' text is still to come).
     file: Option<(PathBuf, u64)>,
-    loaded: usize,
-    pages: usize,
+    read: Vec<bool>,
     /// Finding in a workbook: matches are (sheet, row, column).
     sheet: bool,
     /// When it opened, and when it began closing (it fades out, then goes).
@@ -55,6 +54,16 @@ impl DocFind {
     fn open(&self) -> bool {
         self.closing.is_none()
     }
+
+    fn current_match(&self) -> Option<(usize, usize, usize)> {
+        self.current.and_then(|i| self.matches.get(i).copied())
+    }
+}
+
+/// Puts page `p`'s matches in their place among the others.
+fn add_page(matches: &mut Vec<(usize, usize, usize)>, p: usize, found: &[(usize, usize)]) {
+    let at = matches.partition_point(|m| m.0 < p);
+    matches.splice(at..at, found.iter().map(|(a, b)| (p, *a, *b)));
 }
 
 /// The match to go to first: the first from page `here` on, else (none to the end) the file's first. None while a page
@@ -120,8 +129,7 @@ impl App {
                     matches: Vec::new(),
                     current: None,
                     file: None,
-                    loaded: 0,
-                    pages: 0,
+                    read: Vec::new(),
                     sheet,
                     opened: std::time::Instant::now(),
                     closing: None,
@@ -208,10 +216,32 @@ impl App {
         }
     }
 
-    /// Pages' text came in: find again, keeping the current match.
-    pub(super) fn doc_find_refresh(&mut self) {
-        if self.doc_find_open() {
-            self.doc_find_search(false);
+    /// Pages' text came in: finds in those, keeping the current match. (Only those: a long document's pages come one
+    /// by one, and searching all of it for each kept the window busy for as long as it was being read.)
+    pub(super) fn doc_find_refresh(&mut self, came: &[(crate::engine::Key, usize)]) {
+        if !self.doc_find_open() {
+            return;
+        }
+        let Some(e) = self.text_doc() else { return };
+        let file = (e.key.path.clone(), e.key.stamp);
+        let (q, before) = match self.doc_find.as_ref() {
+            Some(f) if f.file.as_ref() == Some(&file) && f.read.len() == e.page_count() => (f.field.edit.text(), f.current_match()),
+            _ => return self.doc_find_search(false),
+        };
+        let found: Vec<(usize, Vec<(usize, usize)>)> =
+            came.iter().filter(|(k, _)| k.stamp == file.1 && k.path == file.0).filter_map(|(_, p)| Some((*p, self.page_text_of(&e.key, *p)?.find(&q)))).collect();
+        let here = self.pdf_page;
+        let Some(f) = self.doc_find.as_mut() else { return };
+        let mut new = false;
+        for (p, m) in found {
+            if f.read.get(p) == Some(&false) {
+                f.read[p] = true;
+                add_page(&mut f.matches, p, &m);
+                new = true;
+            }
+        }
+        if new {
+            self.doc_find_settle(before, false, (here, 0, 0));
         }
     }
 
@@ -228,9 +258,8 @@ impl App {
                 here = at;
             }
         }
-        let (file, pages) = match &doc {
+        let file = match &doc {
             Some(e) => {
-                let q = self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default();
                 for p in 0..e.page_count() {
                     let text = self.page_text_of(&e.key, p);
                     read.push(text.is_some());
@@ -238,26 +267,31 @@ impl App {
                         matches.extend(t.find(&q).into_iter().map(|(a, b)| (p, a, b)));
                     }
                 }
-                (Some((e.key.path.clone(), e.key.stamp)), e.page_count())
+                Some((e.key.path.clone(), e.key.stamp))
             }
-            None if sheet => (self.sheet_file(), 0),
-            None => (None, 0),
+            None if sheet => self.sheet_file(),
+            None => None,
         };
         let Some(f) = self.doc_find.as_mut() else { return };
-        let before = f.current.and_then(|i| f.matches.get(i).copied());
+        let before = f.current_match();
         f.sheet = sheet;
         f.matches = matches;
         f.file = file;
-        f.loaded = read.iter().filter(|r| **r).count();
-        f.pages = pages;
+        f.read = read;
+        self.doc_find_settle(before, typed, here);
+    }
+
+    /// The matches changed: the current one stays (`before`), or it goes to the first from `here` on.
+    fn doc_find_settle(&mut self, before: Option<(usize, usize, usize)>, typed: bool, here: (usize, usize, usize)) {
+        let Some(f) = self.doc_find.as_mut() else { return };
         let mut jump = None;
         f.current = if f.matches.is_empty() {
             None
         } else if typed || before.is_none() {
-            jump = if sheet { Some(f.matches.iter().position(|m| *m >= here).unwrap_or(0)) } else { first_from(&f.matches, here.0, &read) };
+            jump = if f.sheet { Some(f.matches.iter().position(|m| *m >= here).unwrap_or(0)) } else { first_from(&f.matches, here.0, &f.read) };
             jump
         } else {
-            f.matches.iter().position(|m| Some(*m) == before).or(Some(0))
+            before.and_then(|b| f.matches.binary_search(&b).ok()).or(Some(0))
         };
         if let Some(i) = jump {
             self.show_find_match(i);
@@ -393,7 +427,7 @@ impl App {
         let field = rect(r.left + BAR_PAD, y, count.left - 4.0 - (r.left + BAR_PAD), BAR_BTN);
         let (n, cur, has_query, searching) = {
             let f = self.doc_find.as_ref().unwrap();
-            (f.matches.len(), f.current, !f.field.edit.units().is_empty(), f.loaded < f.pages)
+            (f.matches.len(), f.current, !f.field.edit.units().is_empty(), f.read.contains(&false))
         };
         let label = if !has_query {
             String::new()
@@ -481,6 +515,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_matches_go_in_reading_order() {
+        let mut m = Vec::new();
+        for p in [5, 7, 6, 0] {
+            add_page(&mut m, p, &[(1, 3), (8, 10)]);
+        }
+        add_page(&mut m, 3, &[]);
+        assert_eq!(m, [(0, 1, 3), (0, 8, 10), (5, 1, 3), (5, 8, 10), (6, 1, 3), (6, 8, 10), (7, 1, 3), (7, 8, 10)]);
+    }
 
     #[test]
     fn find_starts_at_the_page_showing() {

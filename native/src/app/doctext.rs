@@ -95,18 +95,28 @@ impl App {
     }
 
     pub(super) fn on_doc_text(&mut self) {
-        for (key, page, r) in self.doc_reader.take() {
-            self.doc_texts.put(&key, page, r.unwrap_or_default());
+        let came: Vec<(Key, usize)> = self
+            .doc_reader
+            .take()
+            .into_iter()
+            .map(|(key, page, r)| {
+                self.doc_texts.put(&key, page, r.unwrap_or_default());
+                (key, page)
+            })
+            .collect();
+        // (An earlier message brought this one's page too.)
+        if came.is_empty() {
+            return;
         }
         if self.doc_sel.copy_waiting {
             self.copy_doc_text();
         }
-        self.doc_find_refresh();
+        self.doc_find_refresh(&came);
         self.for_bands(|a| {
             if a.doc_sel.copy_waiting {
                 a.copy_doc_text();
             }
-            a.doc_find_refresh();
+            a.doc_find_refresh(&came);
         });
         self.invalidate();
     }

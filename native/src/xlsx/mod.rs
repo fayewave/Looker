@@ -42,7 +42,7 @@ pub enum VAlign {
     Bottom,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     pub name: String,
     /// Points.
@@ -52,6 +52,13 @@ pub struct Font {
     pub underline: bool,
     pub strike: bool,
     pub color: Option<u32>,
+}
+
+/// Excel's own, for a workbook that doesn't say (some writers leave the styles out).
+impl Default for Font {
+    fn default() -> Font {
+        Font { name: "Calibri".into(), size: 11.0, bold: false, italic: false, underline: false, strike: false, color: None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -580,7 +587,7 @@ fn read_styles(s: &str, theme: &[u32], short_date: &str) -> Vec<Style> {
                 _ => VAlign::Bottom,
             };
             Style {
-                font: fonts.get(idx("fontId")).cloned().unwrap_or_else(|| Font { name: "Calibri".into(), size: 11.0, ..Default::default() }),
+                font: fonts.get(idx("fontId")).cloned().unwrap_or_default(),
                 fill: fills.get(idx("fillId")).copied().flatten(),
                 borders: borders.get(idx("borderId")).copied().unwrap_or_default(),
                 h,
@@ -1123,6 +1130,12 @@ pub(crate) mod tests {
     }
 
     /// A colour set on a whole row or column shows where no cell is stored; a stored cell without one hides it.
+    #[test]
+    fn cells_without_styles_are_in_excels_font() {
+        let s = Style::default();
+        assert_eq!((s.font.name.as_str(), s.font.size), ("Calibri", 11.0));
+    }
+
     #[test]
     fn whole_rows_and_columns_have_styles() {
         let xml = format!(
