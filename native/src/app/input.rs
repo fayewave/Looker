@@ -130,6 +130,18 @@ impl App {
         n as i32
     }
 
+    /// What's at a point gets bigger or smaller with Ctrl and the wheel.
+    fn pinch_zooms(&self, x: f32, y: f32) -> bool {
+        !self.page_open()
+            && match self.hit(x, y) {
+                Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::RowSize(_) | Hit::GroupHead(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard) => true,
+                Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll) => true,
+                Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::AudioWave | Hit::AudioScroll) => true,
+                Some(Hit::Viewport | Hit::DocScroll) => self.viewer.current.is_some() && !self.folder_inspected(),
+                _ => false,
+            }
+    }
+
     /// Something else took the mouse in the middle of a drag (Alt+Tab, a dialog, the right button): nothing goes on
     /// following the pointer. What was being resized or scrolled stays where it got to; what was being moved goes back.
     fn drop_drags(&mut self) {
@@ -1894,6 +1906,10 @@ impl App {
                     let (x, y) = self.screen_to_dip(lp);
                     if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
                         self.wheel_other_pane(i as usize, msg, wp, lp);
+                        return Some(LRESULT(0));
+                    }
+                    // A pinch over what has no zoom (the sidebar, Settings, the strip) does nothing: it isn't a scroll.
+                    if ctrl && GetKeyState(VK_CONTROL.0 as i32) >= 0 && !self.pinch_zooms(x, y) {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Tab(_) | Hit::TabClose(_) | Hit::TabNew)) {

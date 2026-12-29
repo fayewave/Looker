@@ -193,6 +193,8 @@ struct Drag {
     from: (f32, f32),
     crop: [f32; 4],
     angle: f32,
+    /// A slider just put back to 0 by a double-click: it follows the pointer only once that has clearly moved.
+    still: bool,
 }
 
 impl Edit {
@@ -1474,8 +1476,14 @@ impl App {
                 if msg == WM_LBUTTONDBLCLK {
                     if let Some(s) = slider_index(h) {
                         self.edit_set_slider(s, 0.0);
+                        // (Still held, it can be dragged from there.)
+                        unsafe {
+                            SetCapture(self.hwnd);
+                        }
+                        self.pressed = Some(h);
                         if let Some(e) = &mut self.edit {
-                            e.record(before, None);
+                            e.drag = Some(Drag { hit: h, from: (x, y), crop: e.p.crop, angle: e.p.angle, still: true });
+                            e.press = Some(before);
                         }
                         return Some(LRESULT(0));
                     }
@@ -1489,7 +1497,7 @@ impl App {
                     if !matches!(h, Hit::EditCrop(_) | Hit::EditRotate | Hit::EditPanel | Hit::EditBefore | Hit::EditUndo | Hit::EditRedo | Hit::EditCopy | Hit::EditPaste) {
                         e.focus = Some(h);
                     }
-                    e.drag = Some(Drag { hit: h, from: (x, y), crop: e.p.crop, angle: e.p.angle });
+                    e.drag = Some(Drag { hit: h, from: (x, y), crop: e.p.crop, angle: e.p.angle, still: false });
                     e.press = Some(before);
                     if h == Hit::EditBefore {
                         e.before = true;
@@ -1537,6 +1545,12 @@ impl App {
                         }
                     }
                     Some(h) if slider_index(h).is_some() => {
+                        if let Some(d) = self.edit.as_mut().and_then(|e| e.drag.as_mut()) {
+                            if d.still && (x - d.from.0).abs() < 4.0 {
+                                return None;
+                            }
+                            d.still = false;
+                        }
                         let s = slider_index(h).unwrap_or(0);
                         let r = self.hits.rect_of(h).unwrap_or_default();
                         self.edit_set_slider(s, slider_value(r, x, SLIDERS[s].1));
