@@ -706,7 +706,13 @@ fn saved_note(name: &str, utf8: bool) -> String {
 
 impl TextView {
     fn read_only_note(&self) -> String {
-        if self.error.is_some() { format!("{} couldn't be read, so it can't be saved", self.title()) } else { format!("{} is read only: too large to edit", self.title()) }
+        if self.error.is_some() {
+            format!("{} couldn't be read, so it can't be saved", self.title())
+        } else if crate::explorer::is_recycled(&self.path) {
+            format!("{} is read only: it's in the Recycle Bin", self.title())
+        } else {
+            format!("{} is read only: too large to edit", self.title())
+        }
     }
 
     pub(super) fn open(path: PathBuf, id: u64, font: &FontSpec) -> TextView {
@@ -726,6 +732,7 @@ impl TextView {
         edit.select(0, 0);
         edit.take_splices(); // edits from here on are followed (`TextView::follow`)
         let h = hash(edit.units());
+        let recycled = crate::explorer::is_recycled(&path);
         TextView {
             path,
             id,
@@ -757,7 +764,7 @@ impl TextView {
             lossy_armed: false,
             raw,
             reloaded_at: None,
-            read_only: big,
+            read_only: big || recycled,
             saved_hash: h,
             hash: h,
             meta_dirty: false,
@@ -2515,7 +2522,7 @@ impl App {
         let note = if let Some(e) = &tv.error {
             Some(e.clone())
         } else if tv.read_only {
-            Some("Read only: too large to edit".into())
+            Some(if crate::explorer::is_recycled(&tv.path) { "Read only: in the Recycle Bin" } else { "Read only: too large to edit" }.into())
         } else if tv.disk_changed {
             Some("Changed on disk".into())
         } else if tv.dirty() {

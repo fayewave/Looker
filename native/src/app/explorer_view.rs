@@ -250,7 +250,8 @@ pub(super) fn place_icon(p: &Place) -> Option<shell_icons::Kind> {
 
 /// A cell's text (not Name's, which draws its own way).
 pub(super) fn cell_text(r: &explorer::Row, c: ColKind, m: Option<&Meta>) -> String {
-    let ft = |t: u64| format_column_time(FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 });
+    // (A phone doesn't say when a folder changed.)
+    let ft = |t: u64| if t == 0 { String::new() } else { format_column_time(FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }) };
     match c {
         ColKind::Name => r.name.clone(),
         ColKind::Extension if !r.is_folder() => r.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default(),
@@ -2717,12 +2718,12 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
     /// type's), the file glyph only when Windows has none, with its name under it, centred between
     /// the cards.
     pub(super) fn draw_placeholder(&mut self, g: &Gfx) {
-        let Some((path, stamp, cloud, folder)) = self.placeholder.as_ref().map(|p| (p.path.clone(), p.stamp, p.cloud, p.folder)) else { return };
+        let Some((path, name, stamp, cloud, folder)) = self.placeholder.as_ref().map(|p| (p.path.clone(), p.name.clone(), p.stamp, p.cloud, p.folder)) else { return };
         if folder {
-            return self.draw_folder_details(g, &path);
+            return self.draw_folder_details(g, &name);
         }
         let a = self.image_area();
-        let name = wide(&file_name(&path));
+        let name = wide(&name);
         let w = (a.right - a.left - 32.0).clamp(1.0, 520.0);
         let name_h = g.measure_height(&name, &g.fonts.subtitle_wrap, w);
         let cx = (a.left + a.right) / 2.0;
@@ -2751,7 +2752,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
     /// panel has them, each its name with the value below (centred, they moved with every folder). The
     /// same rows at the same places for every folder, in one column that scrolls where the Inspector is too low for it
     /// (they went into more columns as it got lower).
-    fn draw_folder_details(&mut self, g: &Gfx, path: &Path) {
+    fn draw_folder_details(&mut self, g: &Gfx, name: &str) {
         const PAD: f32 = 12.0;
         const TOP: f32 = 8.0;
         const ICON: f32 = 32.0;
@@ -2783,7 +2784,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             g.text(&[0xE8D5], &g.fonts.large_icons, ir, rgb(FOLDER_TINT), Align::Center);
         }
         let nw = w - ICON - 10.0;
-        ui::label(g, &file_name(path), &g.fonts.title, rect(x + ICON + 10.0, y, nw, ICON), rgb(t.text), Align::Left);
+        ui::label(g, name, &g.fonts.title, rect(x + ICON + 10.0, y, nw, ICON), rgb(t.text), Align::Left);
         for (i, (label, value)) in rows.iter().enumerate() {
             let cy = y + HEAD + i as f32 * ROW;
             if cy + ROW < a.top || cy > a.bottom {

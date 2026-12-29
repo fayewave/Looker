@@ -698,6 +698,11 @@ pub(super) struct Slides {
 /// A file the explorer or the strip landed on that Looker can't show (see `show_placeholder`).
 pub(super) struct Placeholder {
     path: PathBuf,
+    /// Its name and folder as the user knows them: a phone's item or a recycled one has others on disk.
+    name: String,
+    location: String,
+    /// On a phone or camera: there's no file to look at.
+    device: bool,
     size: Option<u64>,
     modified: Option<FILETIME>,
     /// Write time (the thumbnail cache's key) and whether it is an online-only cloud file.

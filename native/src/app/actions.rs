@@ -117,6 +117,7 @@ impl App {
     pub(super) fn can_rotate(&self) -> bool {
         !self.saving_rotation
             && self.placeholder.is_none()
+            && !self.current_path().is_some_and(crate::explorer::is_recycled)
             && self.viewer.current_entry().is_some_and(|e| {
                 use format::Format as F;
                 e.pages == 0 && !matches!(e.format, F::Model | F::Video | F::Audio | F::Text | F::Archive | F::Mtl | F::Pdf)
@@ -295,6 +296,11 @@ impl App {
     pub(super) fn confirm_delete_path(&mut self, path: PathBuf, from_keyboard: bool) {
         self.close_menu();
         self.hide_tooltip();
+        // Already in the Recycle Bin: only for good, and that always asks.
+        if crate::explorer::is_recycled(&path) {
+            self.ask_delete_forever(vec![path]);
+            return;
+        }
         // Settings > General's "Ask before moving files to the Recycle Bin" off: at once.
         if !self.settings.confirm_recycle {
             self.recycle_now(path);
@@ -317,6 +323,10 @@ impl App {
     }
 
     pub(super) fn begin_rename_path(&mut self, path: PathBuf, from_keyboard: bool) {
+        if crate::explorer::is_recycled(&path) {
+            self.show_toast("Restore the file from the Recycle Bin to rename it", false);
+            return;
+        }
         let name = file_name(&path);
         let mut edit = TextEdit::new(&name);
         let end = match name.rfind('.') {

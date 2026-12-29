@@ -372,9 +372,10 @@ impl Row {
         Row { name_h: crate::order::folded(&name), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None, depth: 0 }
     }
 
-    /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
+    /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first). The shell's
+    /// name for a recycled item is its path too, but that's a file, and it came `from` somewhere.
     pub fn is_device(&self) -> bool {
-        self.shell.as_ref().is_some_and(|s| s.parsing.as_str() == self.path.as_os_str())
+        self.shell.as_ref().is_some_and(|s| s.from.is_none() && s.parsing.as_str() == self.path.as_os_str())
     }
 
     /// The folder it's in as the user knows it: a recycled item's original one.
@@ -1723,6 +1724,11 @@ pub fn list_checked(place: &Place, sort: Sort, group: Group, tagged: &[PathBuf],
     (rows, error)
 }
 
+/// A file in the Recycle Bin: looked at, but not edited or renamed there, and Delete is for good.
+pub fn is_recycled(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"))
+}
+
 /// Why a folder couldn't be read, for the list's empty space.
 pub fn read_error(e: &std::io::Error) -> String {
     match e.raw_os_error() {
@@ -2767,6 +2773,19 @@ mod tests {
         assert!(row_matches(&folder, SearchField::Ext, "folder") && row_matches(&bare, SearchField::Ext, "none"));
         assert!(SearchField::Ext.of_row());
         assert_eq!(search_field("type"), Some(SearchField::Ext));
+    }
+
+    /// A recycled file is a file: taken for a phone's, a click copied it and left the Recycle Bin.
+    #[test]
+    fn recycled_items_are_files() {
+        let row = |from: Option<&str>| {
+            let path = r"C:\$Recycle.Bin\S-1-5\$RABC.txt";
+            Row::shell(path.into(), "a.txt".into(), Kind::Other, 1, 1, 1, ShellRow { parsing: path.into(), from: from.map(PathBuf::from) })
+        };
+        assert!(!row(Some(r"C:\Docs")).is_device());
+        assert_eq!(row(Some(r"C:\Docs")).shown_parent(), Some(PathBuf::from(r"C:\Docs")));
+        assert!(row(None).is_device());
+        assert!(is_recycled(Path::new(r"C:\$RECYCLE.BIN\S-1-5\$RABC.txt")) && !is_recycled(Path::new(r"C:\Recycle.Bin\a.txt")));
     }
 
     #[test]

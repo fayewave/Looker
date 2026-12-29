@@ -57,7 +57,7 @@ impl Field {
 /// IPTC; PNG and HEIC: their XMP). By extension only: an animated PNG is refused when it's written.
 pub fn can_write(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "tif" | "tiff" | "png" | "heic" | "heif" | "hif")
+    matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "tif" | "tiff" | "png" | "heic" | "heif" | "hif") && !crate::explorer::is_recycled(path)
 }
 
 /// The eight bytes every PNG starts with.

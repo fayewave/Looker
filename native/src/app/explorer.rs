@@ -2335,7 +2335,7 @@ impl App {
         }
         self.explorer.error = l.error.clone();
         // The covering file was renamed or deleted: the photo underneath comes back.
-        if self.placeholder.as_ref().is_some_and(|p| crate::reach::exists(&p.path) == Some(false)) {
+        if self.placeholder.as_ref().is_some_and(|p| !p.device && crate::reach::exists(&p.path) == Some(false)) {
             self.placeholder = None;
             self.current_changed();
         }
@@ -2710,25 +2710,28 @@ impl App {
     /// title, status row and counter describe that file. The photo stays current (←/→ go on from it); any
     /// navigation takes the cover down.
     pub(super) fn show_placeholder(&mut self, path: PathBuf) {
-        let md = std::fs::metadata(&path).ok();
-        let stamp = md.as_ref().map_or(0, |m| m.last_write_time());
+        let row = self.explorer.index_of(&path).and_then(|i| self.explorer.row(i)).filter(|r| r.shell.is_some()).cloned();
+        let device = row.as_ref().is_some_and(|r| r.is_device());
+        let md = if device { None } else { std::fs::metadata(&path).ok() };
+        let stamp = md.as_ref().map(|m| m.last_write_time()).or(row.as_ref().filter(|_| device).map(|r| r.stamp)).unwrap_or(0);
         // Online-only (Dropbox/OneDrive placeholder): only the shell's cached thumbnail, never a download.
         let cloud = md.as_ref().is_some_and(|m| m.file_attributes() & (0x1000 | 0x40000 | 0x400000) != 0);
-        let modified = md.as_ref().map(|m| {
-            let t = m.last_write_time();
-            FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
-        });
+        let modified = (stamp != 0).then_some(FILETIME { dwLowDateTime: stamp as u32, dwHighDateTime: (stamp >> 32) as u32 });
+        let location = match (&self.explorer.place, row.as_ref().and_then(|r| r.shown_parent()).as_deref().or(path.parent())) {
+            (Some(Place::Shell(chain)), _) if device => chain.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join("\\"),
+            (_, dir) => dir.map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        };
         self.file_title(&path);
         // The explorer's cursor follows it, as it follows the photo (`explorer_follow`).
         if let Some(i) = self.explorer.index_of(&path) {
             self.explorer.cursor = Some(path.clone());
             self.explorer.reveal = Some(i);
         }
-        let folder = md.as_ref().is_some_and(|m| m.is_dir());
+        let folder = md.as_ref().map_or(device && row.as_ref().is_some_and(|r| r.is_folder()), |m| m.is_dir());
         let created = md.as_ref().map_or(0, |m| m.creation_time());
         let created = FILETIME { dwLowDateTime: created as u32, dwHighDateTime: (created >> 32) as u32 };
-        let facts = folder.then(|| super::folderinfo::look_into(self.hwnd, &path, created));
-        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, path, stamp, cloud, folder, facts, scroll: 0.0, glide: None, max_scroll: 0.0 });
+        let facts = (folder && !device).then(|| super::folderinfo::look_into(self.hwnd, &path, created));
+        self.placeholder = Some(Placeholder { size: md.filter(|m| !m.is_dir()).map(|m| m.len()), modified, name: row.map_or_else(|| file_name(&path), |r| r.name), location, device, path, stamp, cloud, folder, facts, scroll: 0.0, glide: None, max_scroll: 0.0 });
         self.invalidate();
     }
 

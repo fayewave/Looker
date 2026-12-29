@@ -148,8 +148,9 @@ impl App {
             if let Some(t) = p.modified {
                 rows.push(("Modified", format_time(t)));
             }
-            if let Some(dir) = p.path.parent() {
-                rows.push(("Location", dir.to_string_lossy().into_owned()));
+            if !p.location.is_empty() {
+                let moved = !p.device && p.path.parent().is_some_and(|d| !crate::explorer::same_path(d, Path::new(&p.location)));
+                rows.push((if moved { "Original location" } else { "Location" }, p.location.clone()));
             }
         }
         rows

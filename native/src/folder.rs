@@ -219,6 +219,7 @@ fn file_of(path: PathBuf, md: &std::fs::Metadata) -> File {
 pub fn list(folder: &Path, sort: Sort, showing: Option<&Path>) -> Listing {
     let mut files: Vec<File> = Vec::new();
     let mut broken = false;
+    let bin = crate::explorer::is_recycled(folder);
     match std::fs::read_dir(folder) {
         Ok(rd) => {
             for e in rd {
@@ -228,6 +229,10 @@ pub fn list(folder: &Path, sort: Sort, showing: Option<&Path>) -> Listing {
                 };
                 let Ok(mut md) = e.metadata() else { continue };
                 if crate::explorer::left_out(md.file_attributes()) || crate::explorer::is_folder(&md) {
+                    continue;
+                }
+                // The Recycle Bin's own notes, one beside each file ("$I…" for "$R…").
+                if bin && e.file_name().to_string_lossy().starts_with("$I") {
                     continue;
                 }
                 // A link to a file has the file's size and date.

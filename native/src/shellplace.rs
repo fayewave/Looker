@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, BHID_SFUIObject, FILEOPERATION_FLAGS, FOF_NO_UI, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOLDERID_ComputerFolder,
     FOLDERID_RecycleBinFolder, FileOperation, IContextMenu, IEnumShellItems, IFileOperation, IShellItem, IShellItem2, IShellItemArray,
@@ -73,6 +73,11 @@ fn is_folder(item: &IShellItem) -> bool {
     unsafe { item.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0) }
 }
 
+/// A folder, not an archive the shell can look into.
+fn is_real_folder(item: &IShellItem) -> bool {
+    is_folder(item) && !unsafe { item.GetAttributes(SFGAO_STREAM) }.is_ok_and(|a| a.0 & SFGAO_STREAM.0 != 0)
+}
+
 fn kind_for(name: &str, folder: bool) -> Kind {
     if folder {
         Kind::Folder
@@ -111,7 +116,7 @@ pub fn recycle_bin(error: &mut Option<String>) -> Vec<Row> {
     for item in items {
         let Some(file) = name_of(&item, SIGDN_FILESYSPATH).map(PathBuf::from) else { continue };
         let Ok(i2) = item.cast::<IShellItem2>() else { continue };
-        let folder = is_folder(&item);
+        let folder = is_real_folder(&item);
         // The display name hides extensions when Explorer does: the file in the bin keeps the real one.
         // (Its display name is the whole original path: the name is its last part.)
         let shown = name_of(&item, SIGDN_NORMALDISPLAY).unwrap_or_default();
@@ -130,6 +135,8 @@ pub fn recycle_bin(error: &mut Option<String>) -> Vec<Row> {
         }) };
         let size = unsafe { i2.GetUInt64(&PKEY_SIZE).unwrap_or(0) };
         let parsing = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
+        // (Always known for a recycled item: it tells one from a phone's.)
+        let from = from.map(PathBuf::from).or_else(|| file.parent().map(Path::to_path_buf));
         rows.push(Row::shell(
             file,
             name.clone(),
@@ -137,7 +144,7 @@ pub fn recycle_bin(error: &mut Option<String>) -> Vec<Row> {
             filetime(&i2, &PKEY_DATE_DELETED),
             filetime(&i2, &PKEY_DATE_MODIFIED),
             if folder { 0 } else { size },
-            ShellRow { parsing, from: from.map(PathBuf::from) },
+            ShellRow { parsing, from },
         ));
     }
     rows
@@ -312,7 +319,7 @@ pub fn list(parsing: &str, error: &mut Option<String>) -> Vec<Row> {
     for item in items {
         let Some(p) = name_of(&item, SIGDN_DESKTOPABSOLUTEPARSING) else { continue };
         let name = name_of(&item, SIGDN_NORMALDISPLAY).unwrap_or_default();
-        let folder = is_folder(&item);
+        let folder = is_real_folder(&item);
         let (stamp, size) = match item.cast::<IShellItem2>() {
             Ok(i2) => (filetime(&i2, &PKEY_DATE_MODIFIED), if folder { 0 } else { unsafe { i2.GetUInt64(&PKEY_SIZE).unwrap_or(0) } }),
             Err(_) => (0, 0),

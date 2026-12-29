@@ -465,7 +465,7 @@ impl App {
         // A file Looker can't open covers the photo: what Explorer would say about it.
         if let Some(p) = &self.placeholder {
             let ext = p.path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-            out.push(Block::Heading(file_name(&p.path), None));
+            out.push(Block::Heading(p.name.clone(), None));
             out.push(Block::Title(if p.folder { "Folder" } else { "File" }));
             out.push(row("Type", if p.folder { "Folder".to_string() } else if ext.is_empty() { "File".to_string() } else { format!("{ext} file") }));
             if let Some(s) = p.size {
@@ -488,7 +488,9 @@ impl App {
         let text = entry.is_some_and(|e| e.format == format::Format::Text);
         // A model's histogram would be of its render, not of anything in the file; a video's of its first picture
         // only (hidden).
-        out.push(Block::Heading(file_name(path), None));
+        // (A recycled file by the name it had.)
+        let recycled = (self.explorer.place == Some(crate::explorer::Place::RecycleBin)).then(|| self.explorer.index_of(path).and_then(|i| self.explorer.row(i))).flatten();
+        out.push(Block::Heading(recycled.map_or_else(|| file_name(path), |r| r.name.clone()), None));
         if entry.is_some_and(|e| e.histogram.is_some()) && !model && !video && !text {
             out.push(Block::Histogram);
         }
