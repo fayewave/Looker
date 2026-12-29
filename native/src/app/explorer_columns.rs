@@ -28,6 +28,8 @@ pub(super) struct Pane {
     pub place: Place,
     pub rows: Vec<Row>,
     pub listed: bool,
+    /// Why it couldn't be read.
+    pub error: Option<String>,
     pub scroll: f32,
     pub max_scroll: f32,
     pub width: Option<f32>,
@@ -48,6 +50,15 @@ impl Pane {
             return (to, false);
         }
         (from + (to - from) * crate::motion::scroll_ease(t), true)
+    }
+}
+
+/// The path of the row a column's place was opened from: its folder, or a phone folder's own name.
+fn row_path(place: &Place) -> Option<PathBuf> {
+    match place {
+        Place::Folder(f) => Some(f.clone()),
+        Place::Shell(chain) => chain.last().map(|c| PathBuf::from(&c.0)),
+        _ => None,
     }
 }
 
@@ -82,7 +93,7 @@ pub(super) struct Columns {
 impl Columns {
     fn pane(&mut self, place: Place) -> Pane {
         self.next_id += 1;
-        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, scroll: 0.0, max_scroll: 0.0, width: None, settle: None, anim: None }
+        Pane { id: self.next_id, place, rows: Vec::new(), listed: false, error: None, scroll: 0.0, max_scroll: 0.0, width: None, settle: None, anim: None }
     }
 
     pub fn clear(&mut self) {
@@ -252,9 +263,12 @@ impl App {
             p.anim = None;
             p.max_scroll = e.max_scroll;
             p.listed = listed;
+            p.error = e.error.take();
         }
+        // (Left before it was read: read as a column without the keys.)
+        let unread = e.cols.panes.get(a).filter(|_| !listed).map(|p| (p.id, p.place.clone()));
         e.cols.active = j;
-        let next = e.cols.panes.get(j + 1).and_then(|p| p.place.folder()).map(Path::to_path_buf);
+        let next = e.cols.panes.get(j + 1).and_then(|p| row_path(&p.place));
         let p = &mut e.cols.panes[j];
         let place = p.place.clone();
         e.rows = std::mem::take(&mut p.rows);
@@ -262,6 +276,7 @@ impl App {
         p.anim = None;
         e.max_scroll = p.max_scroll;
         let listed = p.listed;
+        e.error = p.error.take();
         e.cols.active_listed = listed;
         e.anim = None;
         // A listing still on its way for the column that had the keys isn't this one's.
@@ -280,9 +295,14 @@ impl App {
             if let Place::Folder(f) = &place {
                 e.watcher = Watcher::start_tagged(std::slice::from_ref(f), hwnd, explorer::WM_EXPLORER_CHANGED, false, e.pane_key() as usize);
             }
+            // Nothing watched it while another column had the keys.
+            self.explorer_list(place, true);
         } else {
             // Kept as picked when the column after it is showing; else as a new listing (the open photo).
             self.explorer_list(place, next.is_some());
+        }
+        if let Some((id, place)) = unread {
+            self.column_list(id, place);
         }
         self.save_tabs();
         self.invalidate();
@@ -296,22 +316,22 @@ impl App {
         }
         let e = &mut self.explorer;
         let want = if e.selected.len() == 1 {
-            e.rows.iter().find(|r| r.is_folder() && e.selected.contains(&explorer::norm(&r.path))).map(|r| r.path.clone())
+            e.rows.iter().find(|r| r.is_folder() && explorer::with_norm(&r.path, |k| e.selected.contains(k))).map(|r| Self::row_place_in(e.place.as_ref(), r))
         } else {
             None
         };
         let a = e.cols.active;
-        let next = e.cols.panes.get(a + 1).and_then(|p| p.place.folder()).map(Path::to_path_buf);
+        let next = e.cols.panes.get(a + 1).map(|p| p.place.clone());
         match (want, next) {
-            (Some(w), Some(n)) if explorer::same_path(&w, &n) => {}
+            (Some(w), Some(n)) if w.same(&n) => {}
             (Some(w), _) => {
                 e.cols.panes.truncate(a + 1);
                 e.cols.base = e.cols.base.min(a);
-                let pane = e.cols.pane(Place::Folder(w.clone()));
+                let pane = e.cols.pane(w.clone());
                 let id = pane.id;
                 e.cols.panes.push(pane);
                 e.cols.reveal = true;
-                self.column_list(id, Place::Folder(w));
+                self.column_list(id, w);
             }
             (None, Some(_)) => {
                 e.cols.panes.truncate(a + 1);
@@ -335,11 +355,11 @@ impl App {
         std::thread::Builder::new()
             .name("explorer-column".into())
             .spawn(move || {
-                let mut rows = explorer::list(&place, sort, group, &tagged, false);
+                let (mut rows, error) = explorer::list_checked(&place, sort, group, &tagged, false);
                 if let Some((c, desc)) = xsort {
                     super::explorer::sort_by_column(&mut rows, c, desc, group, |_| None);
                 }
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, pane: Some(id), error: None, branch: false, open: Default::default() }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: false, order: (sort, group), stamp: None, pane: Some(id), error, branch: false, open: Default::default() }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -349,7 +369,15 @@ impl App {
             .ok();
     }
 
-    pub(super) fn on_column_listed(&mut self, id: u64, mut rows: Vec<Row>) {
+    pub(super) fn on_column_listed(&mut self, id: u64, mut rows: Vec<Row>, error: Option<String>, order: (crate::folder::Sort, explorer::Group)) {
+        // Sorted another way while it was being read.
+        let look = &self.explorer.look;
+        if order != (look.sort, look.group) {
+            explorer::sort_rows(&mut rows, look.sort, look.group);
+            if let Some((c, desc)) = look.xsort {
+                super::explorer::sort_by_column(&mut rows, c, desc, look.group, |_| None);
+            }
+        }
         crate::mediahost::want_for(rows.iter().filter(|r| r.kind == Kind::Image).map(|r| r.path.as_path()));
         if !self.explorer.look.other_files {
             rows.retain(|r| r.kind != Kind::Other);
@@ -359,6 +387,7 @@ impl App {
         let Some(i) = c.panes.iter().position(|p| p.id == id).filter(|&i| i != c.active) else { return };
         let p = &mut c.panes[i];
         p.rows = rows;
+        p.error = error;
         p.listed = true;
         self.invalidate();
     }
@@ -466,7 +495,7 @@ impl App {
         let c = &self.explorer.cols;
         let rows = if i == c.active { &self.explorer.rows } else { &c.panes.get(i)?.rows };
         let icon_w = self.column_icon().0;
-        let widest = rows.iter().map(|r| g.measure(&wide(&r.name), &g.fonts.body)).fold(0.0f32, f32::max);
+        let widest = super::explorer::widest(rows.iter().map(|r| r.name.clone()), |s| g.measure(&wide(s), &g.fonts.body));
         // Icon, gaps, the tags' room and the chevron.
         Some((widest + icon_w + 14.0 + 30.0 + 22.0).ceil().clamp(explorer::COLUMN_MIN, explorer::COLUMN_MAX))
     }
@@ -720,7 +749,7 @@ impl App {
         let list = D2D_RECT_F { left: pr.left + 4.0, top: pr.top + 4.0, right: pr.right - 6.0, bottom: pr.bottom };
         let clip = D2D_RECT_F { left: pr.left.max(area.left), right: pr.right.min(area.right), top: pr.top, bottom: pr.bottom };
         let view_h = (list.bottom - list.top).max(1.0);
-        let next = self.explorer.cols.panes.get(i + 1).and_then(|p| p.place.folder()).map(Path::to_path_buf);
+        let next = self.explorer.cols.panes.get(i + 1).and_then(|p| row_path(&p.place));
         let (n, scroll, moving) = if active {
             self.hits.add(Hit::ExplorerList, clip);
             self.explorer.drop_area = Some(D2D_RECT_F { left: clip.left + 4.0, right: clip.right - 6.0, top: list.top, bottom: list.bottom });
@@ -753,8 +782,25 @@ impl App {
         let listed = if active { self.explorer.cols.active_listed } else { self.explorer.cols.panes[i].listed };
         g.push_clip(clip);
         if n == 0 && listed {
-            let msg = if active && !self.explorer.filter.edit.units().is_empty() { "Nothing matches" } else { "Empty" };
-            g.text(&wide(msg), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+            let why = if active { self.explorer.error.clone() } else { self.explorer.cols.panes[i].error.clone() };
+            let msg = match &why {
+                Some(why) => why.as_str(),
+                None if active && !self.explorer.filter.edit.units().is_empty() => "Nothing matches",
+                None => "Empty",
+            };
+            // (A reason can take several lines in a narrow column.)
+            let font = if why.is_some() { &g.fonts.body_wrap } else { &g.fonts.body };
+            let h = if why.is_some() { 60.0 } else { 24.0 };
+            g.text(&wide(msg), font, rect(list.left, list.top + 12.0, list.right - list.left, h), rgb(t.placeholder), Align::Center);
+            if active && msg == explorer::SIGN_IN_ERROR {
+                let label = "Sign in\u{2026}";
+                let bw = (g.measure(&wide(label), &g.fonts.body) + 32.0).ceil().max(120.0).min(list.right - list.left);
+                let b = rect(g.snap((list.left + list.right - bw) / 2.0), g.snap(list.top + 80.0), bw, 30.0);
+                self.hits.add(Hit::ExplorerSignIn, D2D_RECT_F { left: b.left.max(clip.left), right: b.right.min(clip.right), ..b });
+                let st = self.state(Hit::ExplorerSignIn, true);
+                let fg = crate::ui::button_frame(g, b, crate::ui::Kind::Standard, &st);
+                g.text(&wide(label), &g.fonts.body, b, fg, Align::Center);
+            }
         }
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(n);
@@ -847,7 +893,7 @@ impl App {
                 // As tall as the row, its text exactly where the name was (it jumped right).
                 let left = tx - crate::ui::FIELD_PAD;
                 let fr = rect(left, row.top, (row.right - 4.0 - left).max(40.0), rh);
-                self.hits.add(Hit::ExplorerRename, fr);
+                self.hits.add(Hit::ExplorerRename, D2D_RECT_F { left: fr.left.max(clip.left), right: fr.right.min(clip.right), top: fr.top.max(list.top), bottom: fr.bottom.min(list.bottom) });
                 let focused_field = self.explorer.field == Some(super::explorer::EField::Rename);
                 if let Some((_, f)) = self.explorer.rename.as_mut() {
                     // No box: the name's own row or cell, with the selection and caret in it.
@@ -884,7 +930,10 @@ impl App {
             let thumb_h = (view_h * view_h / content_h).max(28.0);
             let ty = list.top + (view_h - thumb_h) * scroll / max_scroll;
             if active {
-                self.hits.add(Hit::ExplorerThumb, rect(pr.right - 11.0, list.top, 8.0, view_h));
+                let (left, right) = ((pr.right - 11.0).max(clip.left), (pr.right - 3.0).min(clip.right));
+                if right > left {
+                    self.hits.add(Hit::ExplorerThumb, D2D_RECT_F { left, right, top: list.top, bottom: list.top + view_h });
+                }
             }
             let lit = if active {
                 let held = self.explorer.thumb_drag.is_some();

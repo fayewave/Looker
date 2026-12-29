@@ -146,7 +146,7 @@ pub fn arrange(rows: &[Row], view: &[usize], depths: &[u8], by: GroupBy, desc: b
         });
         groups[g].1.push(start..i);
     }
-    groups.sort_by(|((pa, ra, la), _), ((pb, rb, lb), _)| {
+    crate::order::sort_by(&mut groups, |((pa, ra, la), _), ((pb, rb, lb), _)| {
         let inner = ra.cmp(rb).then_with(|| explorer::natural(la, lb));
         pa.cmp(pb).then(if desc { inner.reverse() } else { inner })
     });
@@ -182,9 +182,10 @@ impl Spots {
         i as f32 * self.rh + self.starts.partition_point(|&s| s <= i) as f32 * self.head
     }
 
-    /// Heading `k`'s top.
+    /// Heading `k`'s top (the first row's place when there's no such heading any more).
     pub fn head_y(&self, k: usize) -> f32 {
-        self.starts[k] as f32 * self.rh + k as f32 * self.head
+        let Some(&start) = self.starts.get(k) else { return 0.0 };
+        start as f32 * self.rh + k as f32 * self.head
     }
 
     /// Row `i`'s top, or its heading's when it's the first under one.
@@ -236,6 +237,11 @@ impl Spots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_heading_that_went_is_no_crash() {
+        assert_eq!(Spots { starts: Vec::new(), rh: 26.0, head: 32.0 }.head_y(2), 0.0);
+    }
 
     fn rows() -> Vec<Row> {
         vec![

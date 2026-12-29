@@ -38,7 +38,8 @@ impl Trail {
         loop {
             i += dir;
             let f = self.files.get(usize::try_from(i).ok()?)?;
-            if f.exists() {
+            // (One on a computer that doesn't answer is skipped too.)
+            if crate::reach::exists(f) == Some(true) {
                 self.at = Some(i as usize);
                 return Some(f.clone());
             }

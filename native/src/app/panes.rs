@@ -1008,6 +1008,9 @@ impl App {
             self.remember_filter();
             self.explorer.field = None;
         }
+        // A name being typed is kept, and what a search's box says now is searched for, before the pane changes.
+        self.explorer_commit_fields();
+        self.research_due();
         // What was said over the other Inspector isn't about this one.
         if self.toast.as_ref().is_some_and(|t| t.inspector) {
             self.toast = None;
@@ -1117,7 +1120,9 @@ impl App {
         let p = self.dual.as_ref()?.parked.get(i)?;
         let ex = &p.ex;
         let rect = |h: Hit| p.hits.iter().rev().find(|(id, r)| *id == h && contains(r, x, y)).map(|&(_, r)| r);
-        let folder = |r: &crate::explorer::Row| r.is_folder().then(|| r.path.clone());
+        // (Not a deleted folder in the Recycle Bin.)
+        let bin = ex.place == Some(crate::explorer::Place::RecycleBin);
+        let folder = |r: &crate::explorer::Row| (r.is_folder() && !bin).then(|| r.path.clone());
         let inner = self.other_pane_hit(x, y);
         let found = match inner {
             Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => match ex.row(vi).and_then(folder) {

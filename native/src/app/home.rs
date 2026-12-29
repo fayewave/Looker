@@ -33,7 +33,8 @@ pub(super) struct Recent {
 pub(super) struct Home {
     /// The recent files that still exist (None: not checked yet).
     entries: Option<Vec<Recent>>,
-    checking: bool,
+    /// The list being checked on its thread, as it was then.
+    checking: Option<Vec<PathBuf>>,
     scroll: f32,
     /// The wheel's eased glide (from, to, since).
     anim: Option<(f32, f32, Instant)>,
@@ -42,7 +43,7 @@ pub(super) struct Home {
 
 impl Home {
     pub fn new() -> Home {
-        Home { entries: None, checking: false, scroll: 0.0, anim: None, max_scroll: 0.0 }
+        Home { entries: None, checking: None, scroll: 0.0, anim: None, max_scroll: 0.0 }
     }
 
     /// The scroll offset to draw this frame, and whether it is still moving.
@@ -105,11 +106,11 @@ impl App {
     }
 
     fn check_recents(&mut self) {
-        if self.home.checking {
+        if self.home.checking.is_some() {
             return;
         }
-        self.home.checking = true;
         let paths = self.settings.recents.clone();
+        self.home.checking = Some(paths.clone());
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
             .name("recents".into())
@@ -138,8 +139,9 @@ impl App {
     }
 
     pub(super) fn on_recents(&mut self, list: Vec<Recent>) {
-        self.home.checking = false;
-        self.home.entries = Some(list);
+        // Cleared, or a file added or removed, while it was being checked: this is the old list, so it's checked again.
+        let same = self.home.checking.take().is_some_and(|paths| paths == self.settings.recents);
+        self.home.entries = same.then_some(list);
         self.invalidate();
     }
 

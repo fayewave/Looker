@@ -114,6 +114,9 @@ impl App {
         }
         // An STA: Windows' copy engine shows its progress window and asks about name clashes, owned by ours.
         let owner = Some(self.hwnd.0 as isize);
+        if !copy {
+            self.release_watchers(&paths);
+        }
         fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User, owner)));
     }
 
@@ -266,6 +269,7 @@ impl App {
             return;
         }
         let owner = self.hwnd.0 as isize;
+        self.release_watchers(&paths);
         fileops::spawn(self.hwnd, true, move || Done::RecycledMany { paths: fileops::recycle_all(paths, owner), undo, origin });
     }
 
@@ -448,6 +452,7 @@ impl App {
             self.invalidate();
             return;
         }
+        self.release_watchers(std::slice::from_ref(&path));
         fileops::spawn(self.hwnd, false, move || {
             let to = fileops::rename_item(&path, &name);
             Done::RenamedItem { from: path, to, want: None, origin: Origin::User }
@@ -483,6 +488,7 @@ impl App {
                         self.put_back(Step::Rename(name, now), origin);
                     }
                 }
+                self.explorer_refresh();
                 self.show_tab_toast(e, false);
             }
         }
@@ -544,7 +550,10 @@ impl App {
     fn replay(&mut self, step: Step, origin: Origin) {
         let owner = Some(self.hwnd.0 as isize);
         match step {
-            Step::Move(pairs, made) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, &made, origin, owner))),
+            Step::Move(pairs, made) => {
+                self.release_watchers(&pairs.iter().map(|(_, to)| to.clone()).collect::<Vec<_>>());
+                fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, &made, origin, owner)));
+            }
             Step::Copy(pairs) if origin == Origin::Undo => {
                 let copies = pairs.iter().map(|(_, c)| c.clone()).collect();
                 self.recycle_many(copies, Some((pairs, origin, false)));
@@ -585,6 +594,7 @@ impl App {
             }
             Step::RenameMany(pairs) => {
                 let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(f, t)| (t, f)).collect();
+                self.release_watchers(&back.iter().map(|(now, _)| now.clone()).collect::<Vec<_>>());
                 fileops::spawn(self.hwnd, false, move || {
                     let (done, failed) = fileops::rename_many(&back);
                     let stuck: Vec<_> = back.into_iter().filter(|(f, _)| failed.iter().any(|(p, _)| p == f)).collect();
@@ -593,6 +603,7 @@ impl App {
                 });
             }
             Step::Rename(from, to) => {
+                self.release_watchers(std::slice::from_ref(&to));
                 fileops::spawn(self.hwnd, false, move || {
                     let back = fileops::rename_exact(&to, &from);
                     Done::RenamedItem { from: to, to: back, want: Some(from), origin }
@@ -613,7 +624,9 @@ impl App {
                     self.record(Step::NewFolder(p.clone(), file), origin);
                 }
                 match origin {
-                    Origin::User => self.explorer.pending_rename = Some(p),
+                    // (Moved on meanwhile, or in another pane: no name box here.)
+                    Origin::User if fileops::is_shell_name(&p) || self.explorer.folder().is_some_and(|f| explorer::within(&p, &f)) => self.explorer.pending_rename = Some(p),
+                    Origin::User => {}
                     Origin::Redo => self.show_tab_toast(if file { "Made the file again" } else { "Made the folder again" }, false),
                     Origin::Undo => {}
                 }

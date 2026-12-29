@@ -45,8 +45,11 @@ fn kind_words(k: Kind) -> &'static str {
     &WORDS.get_or_init(|| Kind::ALL.iter().map(|k| k.types().fold("file types open with default app program".to_string(), |s, i| s + " ." + EXTENSIONS[i as usize])).collect())[k as usize]
 }
 
+/// One app: the same program, or a Store app of the same name (whose folder changes with each version). Two programs of
+/// one name in different places are two apps.
 fn same_app(a: &Program, b: &Program) -> bool {
-    a.name == b.name || a.exe.eq_ignore_ascii_case(&b.exe)
+    let store = |p: &Program| p.exe.is_empty() || p.exe.to_lowercase().contains(r"\windowsapps\");
+    a.exe.eq_ignore_ascii_case(&b.exe) || a.name == b.name && (store(a) || store(b))
 }
 
 /// What opens a file, once the settings and Windows have been asked.

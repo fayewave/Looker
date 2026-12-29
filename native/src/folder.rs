@@ -5,9 +5,9 @@ use std::cmp::Ordering;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::HSTRING;
 
+use crate::explorer::same_path;
 use crate::format::is_supported;
 
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
@@ -95,6 +95,8 @@ pub fn online_only(path: &Path) -> bool {
 
 pub struct Listing {
     pub folder: PathBuf,
+    /// The folder couldn't be read, or not all of it.
+    pub broken: bool,
     /// Every visible file, sorted.
     files: Vec<File>,
     /// Images Looker can show, in order.
@@ -106,7 +108,7 @@ pub struct Listing {
 }
 
 fn natural(a: &HSTRING, b: &HSTRING) -> Ordering {
-    unsafe { StrCmpLogicalW(a, b).cmp(&0) }
+    crate::order::compare(a, b)
 }
 
 fn compare(a: &File, b: &File, sort: Sort) -> Ordering {
@@ -122,14 +124,14 @@ fn compare(a: &File, b: &File, sort: Sort) -> Ordering {
 impl Listing {
     pub fn resort(&mut self, sort: Sort) {
         self.sort = sort;
-        self.files.sort_by(|a, b| compare(a, b, sort));
+        crate::order::sort_by(&mut self.files, |a, b| compare(a, b, sort));
         self.reindex();
     }
 
     /// A file was deleted: drop it (the order of the rest stands). Returns whether it was listed.
     pub fn remove(&mut self, path: &Path) -> bool {
         let before = self.files.len();
-        self.files.retain(|f| f.path != path);
+        self.files.retain(|f| !same_path(&f.path, path));
         let removed = self.files.len() != before;
         if removed {
             self.reindex();
@@ -139,9 +141,9 @@ impl Listing {
 
     /// A file was renamed: it moves to its sorted place under the new name. Returns whether it was listed.
     pub fn rename(&mut self, from: &Path, to: &Path) -> bool {
-        let Some(f) = self.files.iter_mut().find(|f| f.path == from) else { return false };
+        let Some(f) = self.files.iter_mut().find(|f| same_path(&f.path, from)) else { return false };
         f.path = to.to_path_buf();
-        f.name = HSTRING::from(to.file_name().unwrap_or_default());
+        f.name = sort_name(to);
         f.supported = is_supported(to);
         self.resort(self.sort);
         true
@@ -151,12 +153,12 @@ impl Listing {
     /// re-sort, so a date sort doesn't send the photo the user is looking at to the end of the folder.
     pub fn refresh(&mut self, path: &Path) -> Option<u64> {
         let md = std::fs::metadata(path).ok()?;
-        let f = self.files.iter_mut().find(|f| f.path == path)?;
+        let f = self.files.iter_mut().find(|f| same_path(&f.path, path))?;
         f.stamp = md.last_write_time();
         f.size = md.len();
         let stamp = f.stamp;
-        if let Some(e) = self.images.iter_mut().find(|e| e.path == path) {
-            e.stamp = stamp;
+        if let Some(e) = self.images.iter_mut().find(|e| same_path(&e.path, path)) {
+            (e.stamp, e.size) = (stamp, md.len());
         }
         Some(stamp)
     }
@@ -174,7 +176,12 @@ impl Listing {
     /// Where any visible file, image or not, ranks among all of them (the counter for a file the explorer
     /// landed on).
     pub fn rank_of(&self, path: &Path) -> Option<usize> {
-        self.files.iter().position(|f| crate::explorer::same_path(&f.path, path))
+        self.files.iter().position(|f| same_path(&f.path, path))
+    }
+
+    /// The image index of `path`, however its capitals were typed.
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.images.iter().position(|e| e.path == path).or_else(|| self.images.iter().position(|e| same_path(&e.path, path)))
     }
 
     fn reindex(&mut self) {
@@ -190,32 +197,55 @@ impl Listing {
     }
 }
 
-pub fn list(folder: &Path, sort: Sort) -> Listing {
+fn sort_name(path: &Path) -> HSTRING {
+    crate::order::folded(&path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+fn file_of(path: PathBuf, md: &std::fs::Metadata) -> File {
+    File {
+        name: sort_name(&path),
+        supported: is_supported(&path),
+        cloud: md.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0,
+        stamp: md.last_write_time(),
+        size: md.len(),
+        created: md.creation_time(),
+        accessed: md.last_access_time(),
+        path,
+    }
+}
+
+/// `showing`: the photo on screen, which is listed even when it's hidden, or the folder can't be read (it's in the
+/// folder all the same, and leaving it out closed it).
+pub fn list(folder: &Path, sort: Sort, showing: Option<&Path>) -> Listing {
     let mut files: Vec<File> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(folder) {
-        for e in rd.flatten() {
-            let Ok(md) = e.metadata() else { continue };
-            if !md.is_file() {
-                continue;
+    let mut broken = false;
+    match std::fs::read_dir(folder) {
+        Ok(rd) => {
+            for e in rd {
+                let Ok(e) = e else {
+                    broken = true;
+                    break;
+                };
+                let Ok(mut md) = e.metadata() else { continue };
+                if crate::explorer::left_out(md.file_attributes()) || crate::explorer::is_folder(&md) {
+                    continue;
+                }
+                // A link to a file has the file's size and date.
+                if md.is_symlink() {
+                    let Ok(to) = std::fs::metadata(e.path()) else { continue };
+                    md = to;
+                }
+                files.push(file_of(e.path(), &md));
             }
-            let attrs = md.file_attributes();
-            if crate::explorer::left_out(attrs) {
-                continue;
-            }
-            let path = e.path();
-            files.push(File {
-                name: HSTRING::from(e.file_name().as_os_str()),
-                supported: is_supported(&path),
-                cloud: attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0,
-                stamp: md.last_write_time(),
-                size: md.len(),
-                created: md.creation_time(),
-                accessed: md.last_access_time(),
-                path,
-            });
+        }
+        Err(_) => broken = true,
+    }
+    if let Some(p) = showing.filter(|p| p.parent().is_some_and(|d| same_path(d, folder)) && !files.iter().any(|f| same_path(&f.path, p))) {
+        if let Ok(md) = std::fs::metadata(p) {
+            files.push(file_of(p.to_path_buf(), &md));
         }
     }
-    let mut l = Listing { folder: folder.to_path_buf(), files, images: Vec::new(), rank: Vec::new(), total_files: 0, sort };
+    let mut l = Listing { folder: folder.to_path_buf(), broken, files, images: Vec::new(), rank: Vec::new(), total_files: 0, sort };
     l.resort(sort);
     l
 }
@@ -231,6 +261,7 @@ mod tests {
     fn listing(sort: Sort) -> Listing {
         let mut l = Listing {
             folder: PathBuf::new(),
+            broken: false,
             files: vec![file("img10.jpg", 1, 30), file("img9.jpg", 3, 10), file("notes.txt", 2, 20), file("img1.jpg", 2, 10)],
             images: Vec::new(),
             rank: Vec::new(),
@@ -270,6 +301,26 @@ mod tests {
         assert_eq!(l.rank, [0, 1]);
         assert_eq!(l.total_files, 3);
         assert!(!l.remove(Path::new("img9.jpg")));
+    }
+
+    #[test]
+    fn a_hidden_photo_is_listed_while_it_shows() {
+        let d = std::env::temp_dir().join(format!("looker-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("Cover.JPG");
+        std::fs::write(&p, [0u8; 50]).unwrap();
+        assert!(std::process::Command::new("attrib").arg("+h").arg(&p).status().unwrap().success());
+        assert_eq!(list(&d, Sort::default(), None).images.len(), 0);
+        let mut l = list(&d, Sort::default(), Some(&d.join("cover.jpg")));
+        assert_eq!(l.index_of(&p), Some(0));
+        // Saved over: its new size, whatever the path's capitals.
+        assert!(std::process::Command::new("attrib").arg("-h").arg(&p).status().unwrap().success());
+        std::fs::write(&p, [0u8; 9]).unwrap();
+        l.refresh(&p);
+        assert_eq!(l.images[0].size, 9);
+        assert!(!l.broken && list(&d.join("nowhere"), Sort::default(), None).broken);
+        assert!(l.remove(&d.join("COVER.jpg")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

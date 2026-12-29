@@ -131,14 +131,17 @@ fn full_path(s: &str, base: Option<&Path>) -> Option<PathBuf> {
         s.push('\\');
     }
     let p = PathBuf::from(&s);
-    if p.is_absolute() || s.starts_with("\\\\") {
+    // A computer alone (`\\nas`), and `\\?\`, whose names mean just what they say.
+    if s.starts_with("\\\\") && (s.starts_with("\\\\?") || s[2..].trim_end_matches('\\').split('\\').filter(|x| !x.is_empty()).count() < 2) {
         return Some(p);
     }
-    // `..` taken out here: a path with it left in would show as it's typed.
-    let mut out = base?.to_path_buf();
+    // `..` taken out here, and a `\` typed twice: the crumbs, Up and the stars go by the path as it's written.
+    let mut out = if p.is_absolute() { PathBuf::new() } else { base?.to_path_buf() };
     for part in p.components() {
         use std::path::Component::*;
         match part {
+            Prefix(pre) if p.is_absolute() => out.push(pre.as_os_str()),
+            RootDir if p.is_absolute() => out.push("\\"),
             Prefix(_) => return None,
             RootDir => out = out.ancestors().last()?.to_path_buf(),
             CurDir => {}
@@ -172,6 +175,10 @@ pub fn typed(text: &str, base: Option<&Path>) -> (String, String) {
     let (dir, rest) = crate::explorer::split_typed(&s);
     if dir.is_empty() {
         return (dir, rest);
+    }
+    // A computer's name on its way (`\\na`): there's no folder to list yet.
+    if dir.len() > 1 && dir.chars().all(|c| matches!(c, '\\' | '/')) {
+        return (String::new(), s);
     }
     match full_path(&dir, base) {
         Some(p) => (slashed(&p), rest),
@@ -229,7 +236,7 @@ pub fn resolve(text: &str, base: Option<&Path>) -> Option<Target> {
     }
     let whole = expand(text);
     let s = file_url(&whole).unwrap_or(whole);
-    if let Some(p) = full_path(&s, base).filter(|p| crate::explorer::is_server(p) || p.exists()) {
+    if let Some(p) = full_path(&s, base).filter(|p| crate::explorer::is_server(p) || crate::reach::exists(p).unwrap_or(true)) {
         return Some(Target::Path(p));
     }
     if let Some((_, shell)) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(text)) {
@@ -290,6 +297,19 @@ mod tests {
         }
         assert!(path("Documents", None).is_dir());
         assert_eq!(resolve("shell:nosuchthing", None), None);
+    }
+
+    #[test]
+    fn paths_are_tidied() {
+        let win = env("WINDIR");
+        let s = win.to_string_lossy();
+        assert_eq!(path(&format!(r"{s}\System32\.."), None), win);
+        assert_eq!(path(&format!(r"{s}\\System32\.\"), None), win.join("System32"));
+        assert_eq!(path(r"C:\..\..", None), PathBuf::from(r"C:\"));
+        assert_eq!(full_path(r"\\nas\photos\a\..\b", None), Some(PathBuf::from(r"\\nas\photos\b")));
+        assert_eq!(full_path(r"\\nas", None), Some(PathBuf::from(r"\\nas")));
+        assert_eq!(typed(r"\\na", None), (String::new(), r"\\na".to_string()));
+        assert_eq!(typed(r"\\nas\ph", None).1, "ph");
     }
 
     #[test]

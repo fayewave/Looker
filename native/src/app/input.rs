@@ -1346,8 +1346,9 @@ impl App {
                             }
                         }
                         Some(Hit::ColumnRow(p, i)) => {
-                            if let Some(r) = self.explorer.cols.panes.get(p as usize).and_then(|c| c.rows.get(i)).filter(|r| r.is_folder()).cloned() {
-                                self.new_tab(Some(crate::explorer::Place::Folder(r.path)));
+                            let place = self.explorer.cols.panes.get(p as usize).and_then(|c| Some((&c.place, c.rows.get(i).filter(|r| r.is_folder())?))).map(|(at, r)| Self::row_place_in(Some(at), r));
+                            if place.is_some() {
+                                self.new_tab(place);
                             }
                         }
                         _ => {}

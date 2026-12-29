@@ -1304,6 +1304,8 @@ pub struct App {
     filter_field: Option<Box<crate::ui::TextField>>,
     filter_pop: filterhistory::FilterPop,
     filter_types_shown: usize,
+    /// The types its rows stand for (`Action::FilterTerm`), as it was last made.
+    filter_type_keys: std::cell::RefCell<Vec<String>>,
     drag: Option<(f32, f32)>,
     /// A right-button press on a 3D model: where the pointer was, and whether it has moved far enough to be a
     /// pan (no context menu on release).
@@ -1614,7 +1616,12 @@ impl App {
             || self.viewer.current.as_ref().and_then(|(p, _)| p.parent()).is_some_and(|p| crate::explorer::same_path(p, folder))
     }
 
-    fn on_listed(&mut self, listing: Listing) {
+    fn on_listed(&mut self, mut listing: Listing) {
+        // Sorted another way while it was being read.
+        let sort = self.sort_for_folder(&listing.folder);
+        if listing.sort != sort {
+            listing.resort(sort);
+        }
         crate::mediahost::want_for(listing.files().iter().filter(|f| f.supported).map(|f| f.path.as_path()));
         if self.pending_folder.as_deref().is_some_and(|f| crate::explorer::same_path(f, &listing.folder)) {
             // "Open folder": its first image becomes current, with the listing it came from.
@@ -1645,6 +1652,10 @@ impl App {
         // A re-list after a change on disk: if the photo on screen is gone, show what slid into its place.
         let before = self.viewer.index;
         let folder = listing.folder.clone();
+        // A share that dropped out for a moment: the photos listed before stay, not half of them.
+        if listing.broken && self.viewer.listing.as_ref().is_some_and(|l| crate::explorer::same_path(&l.folder, &folder)) {
+            return;
+        }
         if self.viewer.set_listing(listing) {
             if self.viewer.index.is_none() {
                 let n = self.viewer.image_count();
@@ -1678,10 +1689,11 @@ impl App {
     fn list_folder_async(&self, folder: PathBuf) {
         let hwnd = self.hwnd.0 as isize;
         let sort = self.sort_for_folder(&folder);
+        let showing = self.current_path().map(Path::to_path_buf);
         std::thread::Builder::new()
             .name("listing".into())
             .spawn(move || {
-                let listing = folder::list(&folder, sort);
+                let listing = folder::list(&folder, sort, showing.as_deref());
                 crate::trace::mark(format!("folder listed: {} images of {} files", listing.images.len(), listing.total_files));
                 let ptr = Box::into_raw(Box::new(listing));
                 unsafe {
@@ -2595,6 +2607,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             filter_field: None,
             filter_pop: Default::default(),
             filter_types_shown: 0,
+            filter_type_keys: Default::default(),
             drag: None,
             pan_drag: None,
             zoom_scrub: None,

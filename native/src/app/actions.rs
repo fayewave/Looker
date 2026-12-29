@@ -734,6 +734,7 @@ impl App {
             return;
         }
         let owner = self.hwnd.0 as isize;
+        self.release_watchers(std::slice::from_ref(&path));
         fileops::spawn(self.hwnd, true, move || {
             let (ok, bin) = fileops::recycle_to(&path, owner);
             Done::Recycled { path, ok, bin }

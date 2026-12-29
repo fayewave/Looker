@@ -299,7 +299,7 @@ impl App {
                 let place = Place::Folder(dir);
                 let (rows, error) = explorer::list_checked(&place, sort, group, &[], false);
                 let rows = explorer::with_open(rows, &open, sort, group);
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: true, pane: None, error, branch: true, open }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh: true, order: (sort, group), stamp: None, pane: None, error, branch: true, open }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), explorer::WM_EXPLORER_LISTED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -339,7 +339,7 @@ impl App {
         e.rows.splice(at + 1..end, rows);
         // Folders in it that closed while it was read.
         e.drop_closed();
-        if e.look.xsort.is_some() {
+        if e.look.xsort.is_some() || l.order != (e.look.sort, e.look.group) {
             let (sort, group) = (e.look.sort, e.look.group);
             e.sort_only(sort, group);
         }

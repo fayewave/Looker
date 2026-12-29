@@ -20,7 +20,6 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects};
-use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{HSTRING, PCWSTR};
 
@@ -69,12 +68,18 @@ pub fn set_show_hidden(on: bool) {
     SHOW_HIDDEN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Left out of a listing: hidden and system files unless Hidden files is on, and Windows' protected files
-/// (hidden *and* system: desktop.ini, Thumbs.db, $RECYCLE.BIN, System Volume Information) always, as Explorer
-/// does by default.
+/// Left out of a listing: hidden files unless Hidden files is on, and Windows' protected files (hidden *and* system:
+/// desktop.ini, Thumbs.db, $RECYCLE.BIN, System Volume Information) always, as Explorer does by default. System alone
+/// isn't hidden (C:\Windows\Fonts).
 pub fn left_out(attrs: u32) -> bool {
     let hs = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-    if SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) { attrs & hs == hs } else { attrs & hs != 0 }
+    if SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) { attrs & hs == hs } else { attrs & FILE_ATTRIBUTE_HIDDEN != 0 }
+}
+
+/// A folder, or a link to one (a junction, a symbolic link): `Metadata::is_dir` says no to a link not followed.
+pub fn is_folder(md: &std::fs::Metadata) -> bool {
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    md.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
 }
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x40000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x400000;
@@ -123,6 +128,23 @@ pub enum Place {
     Shell(Vec<(String, String)>),
     /// A search's results (`search.rs`): what for, under which place (a folder, or This PC for every drive).
     Search(Box<Place>, String),
+}
+
+impl Place {
+    /// `from` is `to` now (renamed or moved): this place, if it's in it (or a search in it). True when it was.
+    pub fn moved(&mut self, from: &Path, to: &Path) -> bool {
+        match self {
+            Place::Folder(f) => match rebase(f, from, to) {
+                Some(n) => {
+                    *f = n;
+                    true
+                }
+                None => false,
+            },
+            Place::Search(root, _) => root.moved(from, to),
+            _ => false,
+        }
+    }
 }
 
 pub const RECYCLE_BIN_NAME: &str = "Recycle Bin";
@@ -347,7 +369,7 @@ pub struct ShellRow {
 impl Row {
     /// A row the shell listed (`shellplace.rs`).
     pub fn shell(path: PathBuf, name: String, kind: Kind, stamp: u64, created: u64, size: u64, shell: ShellRow) -> Row {
-        Row { name_h: HSTRING::from(name.as_str()), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None, depth: 0 }
+        Row { name_h: crate::order::folded(&name), name, path, kind, stamp, created, size, cloud: false, custom_icon: false, hidden: false, shell: Some(Box::new(shell)), dir_size: None, depth: 0 }
     }
 
     /// A phone's or camera's item: no file, its path is the shell's name for it (opened by copying it first).
@@ -382,7 +404,7 @@ impl Row {
 
     #[cfg(test)]
     pub fn test(name: &str, kind: Kind, stamp: u64, size: u64) -> Row {
-        Row { path: PathBuf::from(name), name: name.into(), name_h: HSTRING::from(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
+        Row { path: PathBuf::from(name), name: name.into(), name_h: crate::order::folded(name), kind, stamp, created: 0, size, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
     }
 }
 
@@ -1248,7 +1270,11 @@ pub fn saved_for(views: &[SavedView], folder: &Path) -> Option<usize> {
 
 /// Explorer's natural order ("img9" before "img10"), case-insensitive.
 pub fn natural(a: &str, b: &str) -> Ordering {
-    unsafe { StrCmpLogicalW(&HSTRING::from(a), &HSTRING::from(b)) }.cmp(&0)
+    crate::order::natural(a, b)
+}
+
+fn sort_by_name(paths: &mut [PathBuf]) {
+    crate::order::sort_by(paths, |a, b| natural(&folder_name(a), &folder_name(b)));
 }
 
 /// Drives by letter, always first; folders grouped by `group`; then the sort field (folders have no size, so
@@ -1278,13 +1304,13 @@ fn compare(a: &Row, b: &Row, sort: Sort, group: Group) -> Ordering {
         SortField::Size => size(a).cmp(&size(b)),
         SortField::Name => Ordering::Equal,
     }
-    .then_with(|| unsafe { StrCmpLogicalW(&a.name_h, &b.name_h) }.cmp(&0))
+    .then_with(|| crate::order::compare(&a.name_h, &b.name_h))
     .then_with(|| a.path.cmp(&b.path));
     if sort.descending { c.reverse() } else { c }
 }
 
 pub fn sort_rows(rows: &mut [Row], sort: Sort, group: Group) {
-    rows.sort_by(|a, b| compare(a, b, sort, group));
+    crate::order::sort_by(rows, |a, b| compare(a, b, sort, group));
 }
 
 /// A field the filter can search by name ("keyword:beach"), in what the lazy columns read from the files.
@@ -1569,11 +1595,7 @@ impl History {
     /// A place was renamed or moved: entries at or under `from` follow it.
     pub fn moved(&mut self, from: &Path, to: &Path) {
         for p in &mut self.places {
-            if let Place::Folder(f) = p {
-                if let Some(n) = rebase(f, from, to) {
-                    *f = n;
-                }
-            }
+            p.moved(from, to);
         }
     }
 }
@@ -1638,7 +1660,7 @@ pub fn free_name(folder: &Path, name: &str) -> PathBuf {
 // --- Disk ----------------------------------------------------------------------------------------------
 
 pub(crate) fn row_for(path: PathBuf, md: &std::fs::Metadata) -> Row {
-    row_from(path, md.is_dir(), md.file_attributes(), if md.is_dir() { 0 } else { md.len() }, md.last_write_time(), md.creation_time())
+    row_from(path, is_folder(md), md.file_attributes(), if is_folder(md) { 0 } else { md.len() }, md.last_write_time(), md.creation_time())
 }
 
 /// A row from what's known of a file without opening it (a listing's metadata).
@@ -1653,7 +1675,7 @@ pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u
         Kind::Other
     };
     Row {
-        name_h: HSTRING::from(name.as_str()),
+        name_h: crate::order::folded(&name),
         name,
         kind,
         stamp,
@@ -1661,7 +1683,7 @@ pub(crate) fn row_from(path: PathBuf, dir: bool, attrs: u32, size: u64, stamp: u
         size: if dir { 0 } else { size },
         cloud,
         custom_icon: dir && attrs & FILE_ATTRIBUTE_READONLY != 0 && !cloud,
-        hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        hidden: attrs & FILE_ATTRIBUTE_HIDDEN != 0,
         shell: None,
         dir_size: None,
         depth: 0,
@@ -1788,13 +1810,23 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
                 continue;
             }
         };
-        for e in rd.flatten() {
+        for e in rd {
+            let e = match e {
+                Ok(e) => e,
+                // The drive or share went while it was being read: what's here isn't all of it.
+                Err(why) => {
+                    if top {
+                        *error = Some(format!("Some files are missing: {}", read_error(&why)));
+                    }
+                    break;
+                }
+            };
             let Ok(md) = e.metadata() else { continue };
             let attrs = md.file_attributes();
             if left_out(attrs) {
                 continue;
             }
-            if md.is_dir() {
+            if is_folder(&md) {
                 // Not through links (they can loop); cloud folders are reparse points too, but not links.
                 if deep && !e.file_type().is_ok_and(|t| t.is_symlink()) {
                     stack.push((e.path(), false));
@@ -1804,7 +1836,8 @@ fn list_folder(dir: &Path, deep: bool, error: &mut Option<String>) -> Vec<Row> {
                 }
             }
             rows.push(row_for(e.path(), &md));
-            if rows.len() >= DEEP_CAP {
+            if deep && rows.len() >= DEEP_CAP {
+                *error = Some("Only the first 100,000 items are shown".into());
                 return rows;
             }
         }
@@ -1928,7 +1961,7 @@ pub fn is_root(p: &Path) -> bool {
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);
-    Row { name_h: HSTRING::from(name.as_str()), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
+    Row { name_h: crate::order::folded(&name), name, path, kind: Kind::Folder, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 }
 }
 
 /// A folder's visible subfolders, in natural order (a tree's children, a crumb's menu); a computer's shares.
@@ -1939,12 +1972,12 @@ pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
-            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !left_out(m.file_attributes())))
+            .filter(|e| e.metadata().is_ok_and(|m| is_folder(&m) && !left_out(m.file_attributes())))
             .map(|e| e.path())
             .collect(),
         Err(_) => Vec::new(),
     };
-    out.sort_by(|a, b| natural(&folder_name(a), &folder_name(b)));
+    sort_by_name(&mut out);
     out
 }
 
@@ -1961,15 +1994,15 @@ pub fn entries(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 continue;
             }
             let p = e.path();
-            if md.is_dir() {
+            if is_folder(&md) {
                 folders.push(p);
             } else if is_supported(&p) {
                 files.push(p);
             }
         }
     }
-    folders.sort_by(|a, b| natural(&folder_name(a), &folder_name(b)));
-    files.sort_by(|a, b| natural(&folder_name(a), &folder_name(b)));
+    sort_by_name(&mut folders);
+    sort_by_name(&mut files);
     (folders, files)
 }
 
@@ -2010,7 +2043,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
                 },
                 None => format!("Network Drive ({letter}:)"),
             };
-            rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
+            rows.push(Row { name_h: crate::order::folded(&name), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
             continue;
         }
         let mut label = [0u16; 261];
@@ -2018,7 +2051,7 @@ pub fn drives_labelled(labels: bool) -> Vec<Row> {
         let label = if ok { String::from_utf16_lossy(&label[..label.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
         let label = if label.is_empty() { if kind == DRIVE_REMOVABLE { "Removable Disk".into() } else { "Local Disk".into() } } else { label };
         let name = format!("{label} ({letter}:)");
-        rows.push(Row { name_h: HSTRING::from(name.as_str()), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
+        rows.push(Row { name_h: crate::order::folded(&name), name, path: PathBuf::from(root), kind: Kind::Drive, stamp: 0, created: 0, size: 0, cloud: false, custom_icon: false, hidden: false, shell: None, dir_size: None, depth: 0 });
     }
     rows
 }
@@ -2165,7 +2198,7 @@ pub fn cloud_places() -> Vec<CloudPlace> {
         let sort = reg_dword(&class, "SortOrderIndex").unwrap_or(u32::MAX);
         out.push((sort, CloudPlace { name, path, shell: format!("::{c}") }));
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| natural(&a.1.name, &b.1.name)));
+    crate::order::sort_by(&mut out, |a, b| a.0.cmp(&b.0).then_with(|| natural(&a.1.name, &b.1.name)));
     out.into_iter().map(|(_, c)| c).collect()
 }
 
@@ -2259,7 +2292,7 @@ pub fn server_shares(server: &Path) -> Vec<PathBuf> {
         .filter(|r| !r.ends_with('$'))
         .map(PathBuf::from)
         .collect();
-    out.sort_by(|a, b| natural(&folder_name(a), &folder_name(b)));
+    sort_by_name(&mut out);
     out.dedup_by(|a, b| same_path(a, b));
     out
 }
@@ -2343,7 +2376,7 @@ pub fn browser_computers() -> Vec<PathBuf> {
 /// Adds computers to a sorted list, by name, once each.
 pub fn merge_computers(list: &mut Vec<PathBuf>, more: Vec<PathBuf>) {
     list.extend(more);
-    list.sort_by(|a, b| natural(&a.to_string_lossy().to_lowercase(), &b.to_string_lossy().to_lowercase()));
+    crate::order::sort_by(list, |a, b| natural(&a.to_string_lossy().to_lowercase(), &b.to_string_lossy().to_lowercase()));
     list.dedup_by(|a, b| same_path(a, b));
 }
 
@@ -2562,6 +2595,35 @@ mod tests {
         assert_eq!(box_text(&Place::Folder(r"C:\".into())), r"C:\");
         assert_eq!(parts(r"\\server\share\a"), some(&[r"\\server", "share", "a"]));
         assert_eq!(box_parts(&Place::Computer, &crumbs(&Place::Computer)), vec![Some((0, COMPUTER_NAME.len()))]);
+    }
+
+    /// Windows doesn't rename a folder with one inside it being watched, which is why `release_watchers` lets it go first.
+    #[test]
+    fn a_folder_is_renamed_once_its_inside_isnt_watched() {
+        let d = std::env::temp_dir().join(format!("looker-watched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("a").join("b")).unwrap();
+        let w = Watcher::start(&d.join("a").join("b"), HWND::default(), 0, false);
+        assert!(w.is_some());
+        drop(w);
+        std::fs::rename(d.join("a"), d.join("c")).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_junction_is_a_folder_and_system_ones_show() {
+        let d = std::env::temp_dir().join(format!("looker-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real").join("inside")).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(d.join("link")).arg(d.join("real")).output().unwrap().status.success();
+        std::fs::create_dir(d.join("sys")).unwrap();
+        std::process::Command::new("attrib").arg("+s").arg(d.join("sys")).output().unwrap();
+        let rows = list(&Place::Folder(d.clone()), Sort::default(), Group::FoldersFirst, &[], false);
+        let folders: Vec<&str> = rows.iter().filter(|r| r.kind == Kind::Folder).map(|r| r.name.as_str()).collect();
+        assert_eq!(folders.len(), if made { 3 } else { 2 }, "{folders:?}");
+        assert!(folders.contains(&"sys"));
+        let _ = std::fs::remove_dir(d.join("link"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

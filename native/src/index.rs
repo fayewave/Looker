@@ -240,7 +240,7 @@ impl Work {
 
 fn flags_of(md: &std::fs::Metadata) -> u16 {
     let a = md.file_attributes();
-    (if md.is_dir() { DIR } else { 0 }) | (if a & 2 != 0 { HIDDEN } else { 0 }) | (if a & 4 != 0 { SYSTEM } else { 0 })
+    (if crate::explorer::is_folder(md) { DIR } else { 0 }) | (if a & 2 != 0 { HIDDEN } else { 0 }) | (if a & 4 != 0 { SYSTEM } else { 0 })
 }
 
 impl Volume {
@@ -2534,6 +2534,9 @@ mod tests {
     #[test]
     fn network_drives_catch_up_from_what_they_told() {
         let root = std::env::temp_dir().join(format!("looker-index-remote-{}", std::process::id()));
+        let away = root.with_extension("away");
+        // (Another run's, whose process number came round again: the rename below ran into it.)
+        let _ = std::fs::remove_dir_all(&away);
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a").join("gone.txt"), b"x").unwrap();
         let file = std::env::temp_dir().join(format!("looker-index-remote-{}.lkix", std::process::id()));
@@ -2548,7 +2551,6 @@ mod tests {
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
         assert!(vol.read().unwrap().dirty.is_empty() && !vol.read().unwrap().stale);
 
-        let away = root.with_extension("away");
         std::fs::rename(&root, &away).unwrap();
         vol.write().unwrap().mark_stale();
         refresh(&vol, false);
@@ -2556,6 +2558,7 @@ mod tests {
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
         watch_once(&vol);
         assert!(vol.read().unwrap().offline && !ensure_loaded(&vol, false));
+        let _ = std::fs::remove_dir_all(&away);
     }
 
     /// Changed while Looker was closed: Windows' log names the folders, the parked drive notes them without loading, and

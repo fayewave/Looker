@@ -253,7 +253,7 @@ fn walk(stop: &AtomicBool, s: &Shared, q: &Query) {
                 if crate::explorer::left_out(attrs) {
                     continue;
                 }
-                let is_dir = md.is_dir();
+                let is_dir = crate::explorer::is_folder(&md);
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 // Not through links (junctions, symlinks: they can loop); cloud folders (Dropbox, OneDrive) are reparse

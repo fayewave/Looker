@@ -69,6 +69,7 @@ impl super::explorer::Explorer {
     pub(super) fn arrange_groups(&mut self) {
         self.grouped = self.by_shown();
         self.sections.clear();
+        self.grouped_on = self.grouped.filter(|g| g.0 == GroupBy::Modified).map(|_| crate::rowfilter::today());
         let Some((by, desc)) = self.grouped else { return };
         let shut = |label: &str| !self.shut_groups.is_empty() && self.group_key(by, label).is_some_and(|k| self.shut_groups.contains(&k));
         let (view, depths, sections) = listgroups::arrange(&self.rows, &self.view, &self.depths, by, desc, self.look.group, shut);
@@ -340,9 +341,11 @@ impl App {
         }
     }
 
-    /// Restores or drops the headings for a layout that changed since the rows were put in order.
+    /// Restores or drops the headings for a layout that changed since the rows were put in order, and makes them again
+    /// when the day has changed ("Today").
     pub(super) fn fit_groups(&mut self) {
-        if self.explorer.grouped != self.explorer.by_shown() {
+        let e = &self.explorer;
+        if e.grouped != e.by_shown() || e.grouped_on.is_some_and(|d| d != crate::rowfilter::today()) {
             self.explorer.filter_view();
         }
     }

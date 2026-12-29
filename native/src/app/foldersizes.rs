@@ -441,15 +441,12 @@ impl App {
         if resort {
             self.resort_if_by_size();
         }
-        if let Some(d) = &mut self.dual {
-            for i in parked_resort {
-                let p = &mut d.parked[i];
-                if by_size(&p.ex.look) {
-                    let (sort, group) = (p.ex.look.sort, p.ex.look.group);
-                    p.ex.resort(sort, group);
-                }
+        self.for_parked_lists(|i, e| {
+            if parked_resort.contains(&i) && by_size(&e.look) {
+                let (sort, group) = (e.look.sort, e.look.group);
+                e.resort_in_place(sort, group);
             }
-        }
+        });
         self.invalidate();
     }
 
@@ -466,7 +463,7 @@ impl App {
         let e = &mut self.explorer;
         if by_size(&e.look) {
             let (sort, group) = (e.look.sort, e.look.group);
-            e.resort(sort, group);
+            e.resort_in_place(sort, group);
         }
     }
 }

@@ -311,6 +311,7 @@ impl App {
     /// The batch rename window asked: the explorer window renames them (on a file-op thread, one undo step).
     pub(super) fn on_rename_pairs(&mut self, lp: LPARAM) {
         let pairs = *unsafe { Box::from_raw(lp.0 as *mut Vec<(PathBuf, PathBuf)>) };
+        self.release_watchers(&pairs.iter().map(|(from, _)| from.clone()).collect::<Vec<_>>());
         fileops::spawn(self.hwnd, false, move || {
             let (done, failed) = fileops::rename_many(&pairs);
             Done::RenamedMany { pairs: done, failed, left: Vec::new(), origin: Origin::User }

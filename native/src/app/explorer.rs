@@ -164,6 +164,10 @@ pub(super) struct Listed {
     pub rows: Vec<Row>,
     /// A re-list of the same place (the folder changed on disk): keep the scroll.
     pub refresh: bool,
+    /// What the rows were sorted by, which can have changed since.
+    pub order: (crate::folder::Sort, Group),
+    /// When the folder itself last changed, asked before it was read (a local one's first listing).
+    pub stamp: Option<u64>,
     /// Column view: the column (by `Pane::id`) this is for, when it isn't the one with the keys.
     pub pane: Option<u64>,
     /// Why the folder couldn't be read (shown in the list's empty space).
@@ -790,6 +794,14 @@ pub(super) struct Explorer {
     pub(super) popup_closing: Option<(CrumbPopup, std::time::Instant)>,
     /// A folder just made: its rename opens once it's listed.
     pub(super) pending_rename: Option<PathBuf>,
+    /// Where the cursor's row was in the list when it went (deleted, moved away): Up and Down go on from there.
+    pub(super) gone_at: Option<usize>,
+    /// How many times `view` was made (only ever goes up), and the status line's counts as they
+    /// last were.
+    pub(super) view_made: u64,
+    pub(super) counted: std::cell::RefCell<Option<(super::explorer_view::CountedFor, super::explorer_view::Counts)>>,
+    /// The day the rows were put in groups by date.
+    pub(super) grouped_on: Option<(i32, u32, u32)>,
     pub row_drag: Option<RowDrag>,
     /// Rows cut to the clipboard (shown faded while it still holds them), and its sequence number then.
     pub(super) cut: Option<(HashSet<String>, u32)>,
@@ -1048,6 +1060,10 @@ impl Explorer {
             popup_toggled: None,
             popup_closing: None,
             pending_rename: None,
+            gone_at: None,
+            grouped_on: None,
+            view_made: 0,
+            counted: Default::default(),
             row_drag: None,
             cut: None,
             rail_fly: None,
@@ -1243,6 +1259,43 @@ impl Explorer {
         self.cursor.iter().filter(|c| self.index_of(c).is_some()).cloned().collect()
     }
 
+    /// A folder was renamed or moved: this pane's places in or under it follow (its tabs, columns, history and cursor).
+    /// True when the place showing did.
+    fn moved(&mut self, from: &Path, to: &Path) -> bool {
+        let follow = |p: &mut Option<PathBuf>| {
+            if let Some(n) = p.as_deref().filter(|p| !explorer::same_path(p, from)).and_then(|p| explorer::rebase(p, from, to)) {
+                *p = Some(n);
+            }
+        };
+        for t in &mut self.tabs {
+            if let Some(p) = &mut t.place {
+                p.moved(from, to);
+            }
+            for c in &mut t.cols.panes {
+                c.place.moved(from, to);
+            }
+            t.history.moved(from, to);
+            super::explorer_tree::rebase_open(&mut t.open, from, to);
+        }
+        super::explorer_tree::rebase_open(&mut self.open, from, to);
+        self.history.moved(from, to);
+        for c in &mut self.cols.panes {
+            c.place.moved(from, to);
+        }
+        let here = self.place.as_mut().is_some_and(|p| p.moved(from, to));
+        if here {
+            if let Some(f) = self.photo_folder.as_deref().and_then(|f| explorer::rebase(f, from, to)) {
+                self.photo_folder = Some(f);
+            }
+            follow(&mut self.cursor);
+            follow(&mut self.anchor);
+            self.selected = self.selected.drain().map(|k| explorer::rebase(Path::new(&k), from, to).map_or(k, |n| explorer::norm(&n))).collect();
+            // Watched again where it is now, once it's listed.
+            self.watcher = None;
+        }
+        here
+    }
+
     /// Whether every one of `paths` is a file, from the listed rows (a path not listed is asked of the disk):
     /// the right-click menu and Share asked the disk for each, which could hang on a network drive.
     pub(super) fn all_files(&self, paths: &[PathBuf]) -> bool {
@@ -1267,6 +1320,10 @@ impl Explorer {
     /// The rows the filter lets through: every word in the name, or in the field it names (VEIL Transient's filter,
     /// with Looker's `field:value`). A file whose details aren't read yet doesn't match a field (yet).
     pub(super) fn filter_view(&mut self) {
+        // (A selection rectangle being dragged goes by places in the list: it looks at them all again.)
+        if let Some(m) = &mut self.marquee {
+            m.rows = None;
+        }
         let terms = explorer::filter_terms(&self.filter.edit.text());
         // Fields read from the files (not size, date modified or kind: the rows have those).
         self.search_fields = terms.iter().any(|t| matches!(t, Term::Field(f, _) if !f.of_row()));
@@ -1315,6 +1372,7 @@ impl Explorer {
             }
         }
         self.depths = explorer::shown_depths(&self.rows, &view);
+        self.view_made += 1;
         self.fold = None;
         self.view = view;
         self.arrange_groups();
@@ -1324,6 +1382,17 @@ impl Explorer {
     pub fn resort(&mut self, sort: crate::folder::Sort, group: Group) {
         self.sort_only(sort, group);
         self.refilter();
+    }
+
+    /// `resort` of a list that's being looked at (more came in, or a value the sort goes by): it stays where it is
+    /// scrolled to.
+    pub fn resort_in_place(&mut self, sort: crate::folder::Sort, group: Group) {
+        let (reveal, max) = (self.reveal.is_some(), self.max_scroll);
+        self.resort(sort, group);
+        self.max_scroll = max;
+        if !reveal {
+            self.reveal = None;
+        }
     }
 
     /// Sorted, each open folder's rows among themselves: the column sort the toolbar's doesn't have goes over the
@@ -1359,7 +1428,7 @@ pub(super) fn sort_by_column<'m>(rows: &mut Vec<Row>, c: ColKind, desc: bool, gr
             (Group::Mixed, _) => 0,
             _ => 1,
         };
-        order.sort_by(|&a, &b| {
+        crate::order::sort_by(&mut order, |&a, &b| {
             let (ra, rb) = (&rows[a], &rows[b]);
             folder_rank(ra).cmp(&folder_rank(rb)).then_with(|| {
                 let (ka, kb) = (&keys[a], &keys[b]);
@@ -2050,7 +2119,7 @@ impl App {
     pub(super) fn opening_place(&self) -> Place {
         match self.settings.start_at {
             settings::StartAt::ThisPc => Place::Computer,
-            settings::StartAt::Folder => self.settings.start_folder.clone().filter(|f| f.is_dir()).map(Place::Folder).unwrap_or(Place::Computer),
+            settings::StartAt::Folder => self.settings.start_folder.clone().filter(|f| crate::reach::is_dir(f) != Some(false)).map(Place::Folder).unwrap_or(Place::Computer),
             settings::StartAt::Last => self.settings.visited.first().cloned().map(Place::Folder).unwrap_or(Place::Computer),
         }
     }
@@ -2070,9 +2139,11 @@ impl App {
             let here = Place::Folder(folder);
             // A collection being browsed isn't left for the photo's folder.
             let in_collection = matches!(self.explorer.place, Some(Place::Collection(_)));
-            // Nor is the list left for a folder open in it.
-            let nested = self.explorer.rows.iter().any(|r| r.depth > 0 && explorer::same_path(&r.path, &file));
-            if !in_collection && !nested && self.explorer.place.as_ref().is_none_or(|p| !p.same(&here)) {
+            // Nor is a list the photo is in: a folder open in it, a search, a list with subfolders, the Recycle Bin, a
+            // phone (whose photo is a copy).
+            let listed = self.explorer.rows.iter().any(|r| explorer::same_path(&r.path, &file))
+                || self.explorer.device_open.as_ref().is_some_and(|(copy, _)| explorer::same_path(copy, &file)) && matches!(self.explorer.place, Some(Place::Shell(_)));
+            if !in_collection && !listed && self.explorer.place.as_ref().is_none_or(|p| !p.same(&here)) {
                 self.explorer_go(here, true);
                 return;
             }
@@ -2117,6 +2188,9 @@ impl App {
         e.rows.clear();
         e.view.clear();
         e.sections.clear();
+        e.fold = None;
+        e.pending_rename = None;
+        e.gone_at = None;
         e.selected.clear();
         e.scroll = 0.0;
         e.anim = None;
@@ -2211,12 +2285,17 @@ impl App {
         std::thread::Builder::new()
             .name("explorer".into())
             .spawn(move || {
+                // (A folder on the network isn't compared: that could be waited for.)
+                let stamp = match &place {
+                    Place::Folder(f) if !refresh && !deep && !explorer::on_network(f) => folder_stamp(f),
+                    _ => None,
+                };
                 let (rows, error) = explorer::list_checked(&place, sort, group, &tagged, deep);
                 if matches!(place, Place::Computer) {
                     keep_pc_rows(&rows);
                 }
                 let rows = explorer::with_open(rows, &open, sort, group);
-                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, pane: None, error, branch: false, open }));
+                let ptr = Box::into_raw(Box::new(Listed { serial, place, rows, refresh, order: (sort, group), stamp, pane: None, error, branch: false, open }));
                 if let Some(hand) = hand {
                     let mut h = hand.0.lock().unwrap_or_else(|e| e.into_inner());
                     if !h.given_up {
@@ -2237,7 +2316,7 @@ impl App {
     pub(super) fn on_explorer_listed(&mut self, l: Listed) {
         let _t = crate::trace::perf_on().then(|| PerfSpan(std::time::Instant::now(), "on_explorer_listed"));
         if let Some(id) = l.pane {
-            self.on_column_listed(id, l.rows);
+            self.on_column_listed(id, l.rows, l.error, l.order);
             return;
         }
         if l.branch {
@@ -2250,9 +2329,13 @@ impl App {
         self.explorer.cols.active_listed = true;
         self.explorer.loading = None;
         let kept = std::mem::take(&mut self.explorer.kept_rows);
+        // Only some of it could be read, or shown: said once (with no rows the list itself says why).
+        if let Some(why) = l.error.as_ref().filter(|w| !l.rows.is_empty() && self.explorer.error.as_ref() != Some(*w)) {
+            self.show_tab_toast(why.clone(), false);
+        }
         self.explorer.error = l.error.clone();
         // The covering file was renamed or deleted: the photo underneath comes back.
-        if self.placeholder.as_ref().is_some_and(|p| !p.path.exists()) {
+        if self.placeholder.as_ref().is_some_and(|p| crate::reach::exists(&p.path) == Some(false)) {
             self.placeholder = None;
             self.current_changed();
         }
@@ -2263,6 +2346,9 @@ impl App {
             rows.retain(|r| r.kind != Kind::Other);
         }
         let e = &mut self.explorer;
+        // A re-list stays where it's scrolled to, unless a row was about to be brought into view.
+        let (revealing, max_scroll) = (e.reveal.is_some(), e.max_scroll);
+        let cursor_at = e.cursor.as_deref().and_then(|c| e.index_of(c));
         // The old rows are freed on a thread of their own (100,000 of them took milliseconds).
         let old = std::mem::replace(&mut e.rows, rows);
         if old.len() > 2000 {
@@ -2270,22 +2356,38 @@ impl App {
         }
         // Folders closed while it was being read.
         e.drop_closed();
-        // Selected rows that went (deleted, moved away) drop out of the selection: a few looked for, a lot by key.
-        if e.selected.len() > 64 {
-            let present: HashSet<String> = e.rows.iter().map(|r| explorer::norm(&r.path)).collect();
-            e.selected.retain(|k| present.contains(k));
-        } else if !e.selected.is_empty() {
-            let rows = &e.rows;
-            e.selected.retain(|k| rows.iter().any(|r| explorer::same_path(&r.path, Path::new(k))));
+        // Selected rows that went (deleted, moved away) drop out of the selection.
+        if !e.selected.is_empty() {
+            let mut present = HashSet::with_capacity(e.selected.len());
+            for r in &e.rows {
+                explorer::with_norm(&r.path, |k| {
+                    if let Some(k) = e.selected.get(k) {
+                        present.insert(k.clone());
+                    }
+                });
+                if present.len() == e.selected.len() {
+                    break;
+                }
+            }
+            e.selected = present;
         }
         // Sizes already known for some folders: by size, they take their places now. So does a column only the list
-        // sorts by (Type...), which the listing doesn't know.
-        if sized && e.look.sort.field == crate::folder::SortField::Size || e.look.xsort.is_some() {
+        // sorts by (Type...), which the listing doesn't know, and a sort picked while it was being read.
+        if l.order != (e.look.sort, e.look.group) || sized && e.look.sort.field == crate::folder::SortField::Size || e.look.xsort.is_some() {
             let (sort, group) = (e.look.sort, e.look.group);
             e.resort(sort, group);
         }
         e.refilter();
+        if l.refresh {
+            e.max_scroll = max_scroll;
+            if !revealing {
+                e.reveal = None;
+            }
+        }
+        // What came while it was being read, before anything watched it.
+        let mut late = false;
         if e.watcher.is_none() {
+            late = matches!((&l.place, l.stamp), (Place::Folder(f), Some(s)) if folder_stamp(f).is_some_and(|now| now != s));
             match &l.place {
                 Place::Folder(f) => e.watcher = Watcher::start_tagged(std::slice::from_ref(f), self.hwnd, explorer::WM_EXPLORER_CHANGED, e.look.subfolders, e.pane_key() as usize),
                 // The Recycle Bin: every drive's bin folder, so anything recycled anywhere (or emptied) shows.
@@ -2298,6 +2400,9 @@ impl App {
         }
         let searching = matches!(l.place, Place::Search(..));
         e.place = Some(l.place.clone());
+        if late {
+            self.on_explorer_changed();
+        }
         self.tree_listed(&l.open);
         let e = &mut self.explorer;
         if let Place::Search(root, q) = &l.place {
@@ -2328,9 +2433,16 @@ impl App {
                 self.explorer_begin_rename(p);
                 return;
             }
-            e.pending_rename = Some(p);
+            // (A filter hides it, or its kind isn't shown: no name box opens later, over something else.)
         }
         let e = &mut self.explorer;
+        // "Show in folder" of a file the filter hides: the filter goes.
+        if let Some(r) = &e.reveal_next {
+            if e.index_of(r).is_none() && !e.filter.edit.units().is_empty() && e.rows.iter().any(|x| explorer::same_path(&x.path, r)) {
+                e.filter.edit.clear();
+                e.refilter();
+            }
+        }
         if !l.refresh {
             // The open photo when it is listed here, else (after going up) the folder we came from.
             let came_from = e.came_from.take();
@@ -2355,12 +2467,14 @@ impl App {
         } else if let Some(c) = e.cursor.clone() {
             if e.index_of(&c).is_none() {
                 e.cursor = None;
+                e.gone_at = cursor_at;
             }
             // A tab brought back is already showing where it was scrolled to.
             if kept {
                 e.reveal = None;
             }
         }
+        self.marquee_again();
         self.refresh_filter_menu();
         self.invalidate();
     }
@@ -2437,7 +2551,7 @@ impl App {
         }
         let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
         for i in 0..n {
-            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.watcher.is_some())) {
+            if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| p.ex.watcher.is_some() || matches!(p.ex.place, Some(Place::Folder(_) | Place::RecycleBin)))) {
                 self.with_parked(i, |a| {
                     a.explorer_changed();
                     a.columns_refresh();
@@ -2451,6 +2565,7 @@ impl App {
     pub(super) fn explorer_refresh(&mut self) {
         self.relist_other_panes();
         self.settle_changes();
+        self.watch_photos_again();
         if let Some(p) = self.explorer.place.clone() {
             self.explorer_list(p, true);
         }
@@ -2469,8 +2584,55 @@ impl App {
         }
     }
 
-    /// A collection on show lists again when the tags change.
+    /// Looker's own watch on a folder inside one of `paths` ends: Windows won't rename, move or delete a folder while one
+    /// inside it is watched. The re-list after the operation watches it again.
+    pub(super) fn release_watchers(&mut self, paths: &[PathBuf]) {
+        let holds = |f: &Path| paths.iter().any(|p| explorer::within(f, p) && !explorer::same_path(f, p));
+        let pass = |e: &mut Explorer| {
+            if e.watcher.is_some() && e.folder().is_some_and(|f| holds(&f)) {
+                e.watcher = None;
+            }
+        };
+        pass(&mut self.explorer);
+        for p in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]) {
+            pass(&mut p.ex);
+        }
+        let photos = |a: &mut App| {
+            if a.folder_watch.as_ref().is_some_and(|(f, _)| holds(f)) {
+                a.folder_watch = None;
+            }
+        };
+        photos(self);
+        if !self.other_band {
+            self.for_bands(photos);
+        }
+    }
+
+    /// The photos' folders whose watch `release_watchers` ended are read and watched again.
+    fn watch_photos_again(&mut self) {
+        let again = |a: &mut App| {
+            if a.folder_watch.is_none() {
+                if let Some(f) = a.viewer.listing.as_ref().map(|l| l.folder.clone()) {
+                    a.list_folder_async(f);
+                }
+            }
+        };
+        again(self);
+        if !self.other_band {
+            self.for_bands(again);
+        }
+    }
+
+    /// A collection on show lists again when the tags change, in every pane.
     pub(super) fn explorer_tags_changed(&mut self) {
+        if !self.other_band {
+            let n = self.dual.as_ref().map_or(0, |d| d.parked.len());
+            for i in 0..n {
+                if self.dual.as_ref().is_some_and(|d| d.parked.get(i).is_some_and(|p| matches!(p.ex.place, Some(Place::Collection(_))))) {
+                    self.with_parked(i, |a| a.explorer_tags_changed());
+                }
+            }
+        }
         if matches!(self.explorer.place, Some(Place::Collection(_))) && self.explorer.tags_listed != self.explorer.tags.version() {
             if let Some(p) = self.explorer.place.clone() {
                 self.explorer_list(p, true);
@@ -2770,8 +2932,13 @@ impl App {
 
     /// Where a folder row leads: its folder, or on a phone or camera (and This PC's device rows) the device's folder.
     pub(super) fn row_place(&self, r: &Row) -> Place {
+        Self::row_place_in(self.explorer.place.as_ref(), r)
+    }
+
+    /// `row_place` of a row listed at `place`.
+    pub(super) fn row_place_in(place: Option<&Place>, r: &Row) -> Place {
         if r.is_device() {
-            let mut chain = match &self.explorer.place {
+            let mut chain = match place {
                 Some(Place::Shell(c)) => c.clone(),
                 _ => Vec::new(),
             };
@@ -2783,6 +2950,8 @@ impl App {
 
     pub(super) fn on_fetched(&mut self, r: Result<(PathBuf, PathBuf), String>) {
         match r {
+            // (Something else was picked, or the folder left, while it was copied.)
+            Ok((item, _)) if !self.explorer.cursor.as_deref().is_some_and(|c| explorer::same_path(c, &item)) => {}
             Ok((item, file)) => {
                 self.explorer.device_open = Some((file.clone(), item));
                 self.open_file(file);
@@ -2907,6 +3076,7 @@ impl App {
         if b.serial != e.serial as u64 || !matches!(e.place, Some(Place::Search(..))) {
             return;
         }
+        let done = b.done;
         if let Some(s) = e.search.as_mut() {
             s.scanned = b.scanned;
             s.done = b.done;
@@ -2925,6 +3095,10 @@ impl App {
                 e.resort_due = true;
                 self.resort_soon();
             }
+        }
+        // The filter menu, if it's open, has every type found.
+        if done {
+            self.refresh_filter_menu();
         }
         self.invalidate();
     }
@@ -2953,17 +3127,27 @@ impl App {
             if std::mem::take(&mut e.resort_due) {
                 e.filter_due = false;
                 let (sort, group) = (e.look.sort, e.look.group);
-                e.resort(sort, group);
+                e.resort_in_place(sort, group);
             } else if std::mem::take(&mut e.filter_due) {
                 e.filter_view();
             }
         };
         pass(&mut self.explorer);
-        for o in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().map(|p| &mut p.ex) {
-            pass(o);
-        }
+        self.for_parked_lists(|_, e| pass(e));
+        self.marquee_again();
         self.resort_cost = t.elapsed();
         self.invalidate();
+    }
+
+    /// Runs `f` for each other pane's list, with the files' details they go by (`Explorer::meta` is every pane's, and kept
+    /// with the one that has the keys).
+    pub(super) fn for_parked_lists(&mut self, mut f: impl FnMut(usize, &mut Explorer)) {
+        let Some(d) = &mut self.dual else { return };
+        for (i, p) in d.parked.iter_mut().enumerate() {
+            std::mem::swap(&mut self.explorer.meta, &mut p.ex.meta);
+            f(i, &mut p.ex);
+            std::mem::swap(&mut self.explorer.meta, &mut p.ex.meta);
+        }
     }
 
     /// Hidden files, for every folder: the list, the trees and the columns read again.
@@ -2980,6 +3164,14 @@ impl App {
         self.explorer.side_gen += 1;
         self.relist();
         self.columns_refresh();
+        if !self.other_band {
+            for i in 0..self.dual.as_ref().map_or(0, |d| d.parked.len()) {
+                self.with_parked(i, |a| {
+                    a.relist();
+                    a.columns_refresh();
+                });
+            }
+        }
         self.invalidate();
     }
 
@@ -3016,7 +3208,7 @@ impl App {
         let key = explorer::norm(&path);
         // Only a folder has subfolders.
         let scope = scope.map(|s| if place.folder().is_none() { explorer::Scope::Folder } else { s });
-        let v = self.explorer.look.clone();
+        let v = self.look_to_keep(&place);
         let views = &mut self.settings.views;
         let exact = views.iter().position(|s| explorer::norm(&s.path) == key);
         match scope {
@@ -3202,7 +3394,9 @@ impl App {
     /// Selects from the anchor to view row `vi` (keeping what else was selected when `add`).
     fn explorer_select_range(&mut self, vi: usize, add: bool) {
         let e = &mut self.explorer;
-        let a = e.anchor.as_deref().and_then(|a| e.index_of(a)).unwrap_or(vi);
+        // From the cursor when there's no anchor (or it went); from here with neither.
+        let a = [&e.anchor, &e.cursor].into_iter().flatten().find_map(|a| e.index_of(a)).unwrap_or(vi);
+        e.anchor = e.row(a).map(|r| r.path.clone());
         if !add {
             e.selected.clear();
         }
@@ -3243,7 +3437,7 @@ impl App {
             e.anchor = Some(r.path.clone());
             e.selected = [explorer::norm(&r.path)].into();
             e.reveal = Some(vi);
-            match crate::shellverbs::link_target(&r.path).filter(|t| t.is_dir()) {
+            match crate::shellverbs::link_target(&r.path).filter(|t| crate::reach::is_dir(t) == Some(true)) {
                 Some(dir) => self.explorer_go(Place::Folder(dir), true),
                 None => {
                     match &with {
@@ -3329,7 +3523,11 @@ impl App {
         }
         let at = self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c));
         let i = match at {
-            None => if delta > 0 { 0 } else { n - 1 },
+            // The cursor's row went: the one that took its place, or the one before it.
+            None => match self.explorer.gone_at {
+                Some(g) => if delta > 0 { g.min(n - 1) } else { g.min(n).saturating_sub(1) },
+                None => if delta > 0 { 0 } else { n - 1 },
+            },
             Some(i) => (i as isize + delta).clamp(0, n as isize - 1) as usize,
         };
         if unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 } {
@@ -3339,11 +3537,17 @@ impl App {
         }
     }
 
-    /// Page Up / Page Down (Home / End while the explorer has the keys): the top or bottom of the list.
+    /// Page Up / Page Down (Home / End while the explorer has the keys): the top or bottom of the list. Shift selects up
+    /// to there.
     pub(super) fn explorer_jump(&mut self, last: bool) {
         let n = self.explorer.view.len();
         if n > 0 {
-            self.explorer_pick(if last { n - 1 } else { 0 });
+            let to = if last { n - 1 } else { 0 };
+            if unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 } {
+                self.explorer_select_range(to, false);
+            } else {
+                self.explorer_pick(to);
+            }
         }
     }
 
@@ -3654,6 +3858,8 @@ impl App {
             rows
         };
         let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
+        // A pick goes by what the menu showed, not by what the folder has by then.
+        *self.filter_type_keys.borrow_mut() = all.iter().map(|t| t.1.clone()).collect();
         let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
         let typed = self.filter_menu_text();
         let mut e = vec![Entry::Field(typed.clone(), "Search types, sizes and dates".into())];
@@ -3703,7 +3909,7 @@ impl App {
     pub(super) fn filter_term(&mut self, field: u8, i: u8) {
         use crate::rowfilter::{DATES, SIZES};
         let (f, w): (SearchField, Option<String>) = match field {
-            0 => (SearchField::Ext, self.folder_types().get(i as usize).map(|k| k.0.clone())),
+            0 => (SearchField::Ext, self.filter_type_keys.borrow().get(i as usize).cloned()),
             1 => (SearchField::Size, SIZES.get(i as usize).map(|k| k.0.to_string())),
             _ => (SearchField::Modified, DATES.get(i as usize).map(|k| k.0.to_string())),
         };
@@ -3933,7 +4139,7 @@ impl App {
             _ => false,
         };
         // A network folder is listed without asking first (its listing thread finds out); a local one only if it's
-        // there, else the last folder's entries are filtered.
+        // there, else nothing shows.
         if !same && want.as_ref().is_none_or(|d| explorer::on_network(d) || d.is_dir()) {
             self.popup_list(want);
         } else {
@@ -3946,14 +4152,19 @@ impl App {
     fn popup_filter(&mut self) {
         let base = self.typed_base();
         let Some(pp) = &mut self.explorer.path_edit else { return };
-        let (_, rest) = crate::address::typed(&pp.field.edit.text(), base.as_deref());
+        let (dir, rest) = crate::address::typed(&pp.field.edit.text(), base.as_deref());
         // (The breadcrumbs' box untouched: its whole path is the folder that's listed.)
         let rest = if pp.inline && !pp.edited { String::new() } else { rest.to_lowercase() };
-        pp.shown = (0..pp.entries.len()).filter(|&i| rest.is_empty() || explorer::folder_name(&pp.entries[i].0).to_lowercase().contains(&rest)).collect();
-        // Names that start with it first.
+        // A folder typed that isn't there: what's in the last one isn't in it.
+        let here = !pp.edited || pp.listed.as_ref().map_or(dir.is_empty(), |l| explorer::same_path(l, Path::new(&dir)));
+        pp.shown = (0..pp.entries.len()).filter(|&i| here && (rest.is_empty() || explorer::folder_name(&pp.entries[i].0).to_lowercase().contains(&rest))).collect();
+        // The name itself first, then names that start with it.
         if !rest.is_empty() {
             let entries = &pp.entries;
-            pp.shown.sort_by_key(|&i| !explorer::folder_name(&entries[i].0).to_lowercase().starts_with(&rest));
+            pp.shown.sort_by_key(|&i| {
+                let name = explorer::folder_name(&entries[i].0).to_lowercase();
+                (name != rest, !name.starts_with(&rest))
+            });
         }
         // (In the breadcrumbs' box Enter goes where the text says; the list is only what it could be.)
         pp.cursor = (!pp.inline && !rest.is_empty() && !pp.shown.is_empty()).then_some(0);
@@ -3991,8 +4202,8 @@ impl App {
     /// typed path.
     pub(super) fn popup_go(&mut self) {
         let pick = self.explorer.path_edit.as_ref().and_then(|pp| pp.cursor.and_then(|c| pp.shown.get(c)).map(|&i| pp.entries[i].clone()));
-        if let Some((p, _)) = pick {
-            return self.popup_open(p);
+        if let Some((p, dir)) = pick {
+            return self.popup_open(p, Some(dir));
         }
         let Some(pp) = self.explorer.path_edit.as_ref().filter(|p| p.inline) else { return self.explorer_go_typed_path() };
         if !pp.edited {
@@ -4001,24 +4212,25 @@ impl App {
         // Half a name typed: the first folder or file it could be.
         let (dir, rest) = crate::address::typed(&pp.field.edit.text(), self.typed_base().as_deref());
         let of_it = !rest.is_empty() && pp.listed.as_ref().map_or(dir.is_empty(), |l| explorer::same_path(l, Path::new(&dir)));
-        let first = pp.shown.first().filter(|_| of_it).map(|&i| pp.entries[i].0.clone());
+        let first = pp.shown.first().filter(|_| of_it).map(|&i| pp.entries[i].clone());
         match first {
-            Some(p) if crate::address::resolve(&pp.field.edit.text(), self.typed_base().as_deref()).is_none() => self.popup_open(p),
+            Some((p, dir)) if crate::address::resolve(&pp.field.edit.text(), self.typed_base().as_deref()).is_none() => self.popup_open(p, Some(dir)),
             _ => self.explorer_go_typed_path(),
         }
     }
 
     /// A row of the popup was clicked.
     pub(super) fn popup_pick(&mut self, row: usize) {
-        let pick = self.explorer.path_edit.as_ref().and_then(|pp| pp.shown.get(row).map(|&i| pp.entries[i].0.clone()));
-        if let Some(p) = pick {
-            self.popup_open(p);
+        let pick = self.explorer.path_edit.as_ref().and_then(|pp| pp.shown.get(row).map(|&i| pp.entries[i].clone()));
+        if let Some((p, dir)) = pick {
+            self.popup_open(p, Some(dir));
         }
     }
 
-    fn popup_open(&mut self, p: PathBuf) {
+    /// Goes to `p`; `dir`: whether it's a folder, when that's known (no answer from its computer: by its name).
+    fn popup_open(&mut self, p: PathBuf, dir: Option<bool>) {
         self.close_popup();
-        if p.is_dir() {
+        if dir.or_else(|| crate::reach::is_dir(&p)).unwrap_or_else(|| !crate::format::is_supported(&p)) {
             self.explorer_go(Place::Folder(p), true);
         } else if let Some(dir) = p.parent().map(Path::to_path_buf) {
             self.explorer_go(Place::Folder(dir), true);
@@ -4166,7 +4378,7 @@ impl App {
                 self.close_popup();
                 self.explorer_go(Place::Folder(p), true);
             }
-            Target::Path(p) => self.popup_open(p),
+            Target::Path(p) => self.popup_open(p, None),
             Target::Computer => {
                 self.close_popup();
                 self.explorer_go(Place::Computer, true);
@@ -4938,12 +5150,12 @@ impl App {
         if c.is_date() {
             w = w.max(date_sample_w(g));
         }
-        for &i in &self.explorer.view {
+        let cells = self.explorer.view.iter().map(|&i| {
             let r = &self.explorer.rows[i];
-            let t = super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)));
-            // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
-            w = w.max(g.measure_tabular(&wide(&t), &g.fonts.body) + 22.0);
-        }
+            super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)))
+        });
+        // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
+        w = w.max(widest(cells, |s| g.measure_tabular(&wide(s), &g.fonts.body)) + 22.0);
         if let Some(col) = self.explorer.look.columns.get_mut(idx) {
             col.1 = w.ceil().clamp(40.0, 600.0);
         }
@@ -5166,6 +5378,12 @@ impl App {
         self.bring_folder_forward(&dir);
         let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
         if here {
+            // (A filter that hides it goes.)
+            let e = &mut self.explorer;
+            if !e.filter.edit.units().is_empty() && e.index_of(&file).is_none() && e.rows.iter().any(|r| explorer::same_path(&r.path, &file)) {
+                e.filter.edit.clear();
+                e.refilter();
+            }
             self.explorer.uncover(&file);
             if let Some(i) = self.explorer.index_of(&file) {
                 let e = &mut self.explorer;
@@ -5275,6 +5493,7 @@ impl App {
         t.rows = if kept { e.place.clone().map(|p| (p, std::mem::take(&mut e.rows))) } else { None };
         e.view.clear();
         e.sections.clear();
+        e.fold = None;
         e.rows.clear();
     }
 
@@ -5299,6 +5518,9 @@ impl App {
         e.rows.clear();
         e.view.clear();
         e.sections.clear();
+        e.fold = None;
+        e.pending_rename = None;
+        e.gone_at = None;
         e.rename = None;
         e.fade_path_edit();
         e.anim = None;
@@ -5448,7 +5670,10 @@ impl App {
         e.strip.animate();
         let mut last = e.active_tab;
         // Ascending, each at its old index, so they slot back between the tabs as they were.
-        for (i, t) in group {
+        for (i, mut t) in group {
+            // (Its old id can be another tab's in this pane by now.)
+            t.id = e.next_tab_id;
+            e.next_tab_id += 1;
             let at = i.min(e.tabs.len());
             e.tabs.insert(at, t);
             if at <= e.active_tab && !single {
@@ -5473,18 +5698,39 @@ impl App {
         }
     }
 
-    /// A folder renamed or moved: tabs in or under it follow.
+    /// A folder renamed or moved: every pane, tab, column and photo in or under it follows.
     pub(super) fn tabs_moved(&mut self, from: &Path, to: &Path) {
-        for t in &mut self.explorer.tabs {
-            if let Some(Place::Folder(f)) = &t.place {
-                if let Some(n) = explorer::rebase(f, from, to) {
-                    t.place = Some(Place::Folder(n));
-                }
+        // (The pane with the keys lists again at the end of the operation.)
+        let mut saved = self.explorer.moved(from, to);
+        let mut again = Vec::new();
+        for (i, p) in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().enumerate() {
+            if p.ex.moved(from, to) {
+                again.push(i);
             }
-            t.history.moved(from, to);
-            super::explorer_tree::rebase_open(&mut t.open, from, to);
         }
-        super::explorer_tree::rebase_open(&mut self.explorer.open, from, to);
+        saved |= !again.is_empty();
+        if !self.other_band {
+            for i in again {
+                self.with_parked(i, |a| {
+                    a.relist();
+                    a.columns_refresh();
+                });
+            }
+        }
+        if saved {
+            self.save_tabs();
+        }
+        // A photo in it opens from where it is now.
+        let photo = |a: &mut App| {
+            let now = a.current_path().filter(|c| !explorer::same_path(c, from)).and_then(|c| explorer::rebase(c, from, to));
+            if let Some(now) = now {
+                a.open(now);
+            }
+        };
+        photo(self);
+        if !self.other_band {
+            self.for_bands(photo);
+        }
     }
 
     /// Rows dragged out of the window: the drag inside ends and Windows' takes the files (copy or link) into
@@ -6213,7 +6459,7 @@ impl App {
         let Some((list, _, _)) = self.explorer.list_geom else { return };
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.all_targets().iter().map(|p| explorer::norm(p)).collect() } else { HashSet::new() };
+        let before = if add { self.explorer.selected.clone() } else { HashSet::new() };
         self.explorer.marquee = Some(Marquee { start: (x, y - list.top + scroll), pointer: (x, y), active: false, before, rows: None });
     }
 
@@ -6322,6 +6568,13 @@ impl App {
             self.explorer.cursor = Some(c);
         }
         self.invalidate();
+    }
+
+    /// The rows changed under a selection rectangle being dragged: what it crosses now is selected.
+    pub(super) fn marquee_again(&mut self) {
+        if let Some((x, y)) = self.explorer.marquee.as_ref().filter(|m| m.active).map(|m| m.pointer) {
+            self.marquee_move(x, y);
+        }
     }
 
     /// Let go of the rectangle: true when it selected (not a click, which picks or clears as before).
@@ -6545,8 +6798,10 @@ impl App {
             return Some((folder, r));
         }
         let folder = match hit {
+            // (Not into a deleted folder: what's dropped there would go when the bin is emptied.)
+            Hit::ExplorerRow(_) if self.explorer.place == Some(Place::RecycleBin) => return None,
             Hit::ExplorerRow(vi) => self.explorer.row(vi).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
-            Hit::ColumnRow(p, i) => self.explorer.cols.panes.get(p as usize)?.rows.get(i).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
+            Hit::ColumnRow(p, i) => self.explorer.cols.panes.get(p as usize).filter(|c| c.place != Place::RecycleBin)?.rows.get(i).filter(|r| r.is_folder()).map(|r| r.path.clone())?,
             Hit::Crumb(i) => explorer::crumbs(self.explorer.place.as_ref()?).get(i)?.folder()?.to_path_buf(),
             Hit::SideRow(i) => match &self.sidebar_items().get(i)?.target {
                 SideTarget::Place(Place::Folder(p)) => p.clone(),
@@ -7205,6 +7460,15 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.path_edit, &mut b.path_edit);
     std::mem::swap(&mut a.crumb_box, &mut b.crumb_box);
     std::mem::swap(&mut a.pending_rename, &mut b.pending_rename);
+    std::mem::swap(&mut a.gone_at, &mut b.gone_at);
+    std::mem::swap(&mut a.grouped_on, &mut b.grouped_on);
+    std::mem::swap(&mut a.view_made, &mut b.view_made);
+    std::mem::swap(&mut a.counted, &mut b.counted);
+    std::mem::swap(&mut a.photo_folder, &mut b.photo_folder);
+    std::mem::swap(&mut a.kept_rows, &mut b.kept_rows);
+    std::mem::swap(&mut a.resort_due, &mut b.resort_due);
+    std::mem::swap(&mut a.filter_due, &mut b.filter_due);
+    std::mem::swap(&mut a.tags_listed, &mut b.tags_listed);
     std::mem::swap(&mut a.search_fields, &mut b.search_fields);
     std::mem::swap(&mut a.search_meta, &mut b.search_meta);
     std::mem::swap(&mut a.search_unread, &mut b.search_unread);
@@ -7240,6 +7504,42 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.change_due, &mut b.change_due);
 }
 
+/// How wide the widest of `texts` is by `measure`. Only the likeliest are measured, going by the widths of their
+/// characters (each measured once): measuring 100,000 of them took seconds.
+pub(super) fn widest(texts: impl Iterator<Item = String>, measure: impl Fn(&str) -> f32) -> f32 {
+    const LIKELIEST: usize = 40;
+    let bare = measure("xx");
+    let mut chars: HashMap<char, f32> = HashMap::new();
+    let mut best: Vec<(f32, String)> = Vec::new();
+    let mut floor = 0.0;
+    let trim = |best: &mut Vec<(f32, String)>| {
+        best.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        best.dedup_by(|a, b| a.1 == b.1);
+        best.truncate(LIKELIEST);
+    };
+    for t in texts {
+        // (Between two letters: a space alone measures nothing.)
+        let guess: f32 = t.chars().map(|c| *chars.entry(c).or_insert_with(|| measure(&format!("x{c}x")) - bare)).sum();
+        if guess > floor {
+            best.push((guess, t));
+            if best.len() >= LIKELIEST * 8 {
+                trim(&mut best);
+                if best.len() == LIKELIEST {
+                    floor = best[LIKELIEST - 1].0;
+                }
+            }
+        }
+    }
+    trim(&mut best);
+    best.iter().map(|(_, t)| measure(t)).fold(0.0, f32::max)
+}
+
+/// When a folder on disk last changed (something in it came, went or was renamed).
+fn folder_stamp(f: &Path) -> Option<u64> {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::metadata(f).ok().map(|m| m.last_write_time())
+}
+
 /// Every folder pane `e`'s tabs show: the tab in front's live place, then every tab's as saved (the front one's
 /// too: a pane restored at launch has no live place until it's drawn, and its front tab went unlisted).
 fn tab_folders(e: &Explorer) -> Vec<PathBuf> {
@@ -7272,7 +7572,8 @@ impl App {
     /// found (Enter picks it), or off with the box emptied. Rows of another shape (the search's results, or the
     /// menu back) regrow it where it is; a submenu that got longer (Show more) opens again with its cursor kept.
     fn remake_filter_menu(&mut self, searched: bool) {
-        if !self.filter_menu_open() {
+        // (Not for another pane's rows: the menu is on the one with the keys.)
+        if !self.filter_menu_open() || self.other_band {
             return;
         }
         let entries = match &self.menu {
@@ -7391,3 +7692,86 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing(names: &[&str]) -> Explorer {
+        let mut e = Explorer::new();
+        e.place = Some(Place::Folder(r"C:\a".into()));
+        e.rows = names
+            .iter()
+            .map(|n| {
+                let mut r = Row::test(n, Kind::Image, 0, 1);
+                r.path = format!(r"C:\a\{n}").into();
+                r
+            })
+            .collect();
+        e.filter_view();
+        e
+    }
+
+    #[test]
+    fn a_pane_keeps_its_own_flags() {
+        let (mut a, mut b) = (listing(&["1.jpg"]), Explorer::new_pane(1));
+        (a.resort_due, a.filter_due, a.kept_rows, a.gone_at) = (true, true, true, Some(3));
+        a.photo_folder = Some(r"C:\a".into());
+        swap_pane(&mut a, &mut b);
+        assert!(b.resort_due && b.filter_due && b.kept_rows && b.gone_at == Some(3) && b.photo_folder.is_some());
+        assert!(!a.resort_due && !a.filter_due && !a.kept_rows && a.gone_at.is_none() && a.photo_folder.is_none());
+    }
+
+    #[test]
+    fn a_list_sorted_again_stays_where_it_is() {
+        let mut e = listing(&["2.jpg", "1.jpg", "3.jpg"]);
+        e.cursor = Some(r"C:\a\3.jpg".into());
+        (e.scroll, e.max_scroll) = (40.0, 500.0);
+        e.resort_in_place(e.look.sort, e.look.group);
+        assert_eq!((e.reveal, e.scroll, e.max_scroll), (None, 40.0, 500.0));
+        // One that was about to be brought into view still is, where it is now.
+        e.reveal = Some(0);
+        e.resort_in_place(e.look.sort, e.look.group);
+        assert_eq!(e.reveal, e.index_of(Path::new(r"C:\a\3.jpg")));
+        e.reveal = None;
+        e.refilter();
+        assert!(e.reveal.is_some());
+    }
+
+    #[test]
+    fn a_selection_rectangle_starts_over_when_the_rows_change() {
+        let mut e = listing(&["1.jpg", "2.jpg"]);
+        e.marquee = Some(Marquee { start: (0.0, 0.0), pointer: (0.0, 0.0), active: true, before: HashSet::new(), rows: Some(vec![0, 1]) });
+        e.filter_view();
+        assert!(e.marquee.unwrap().rows.is_none());
+    }
+
+    #[test]
+    fn everything_in_a_pane_follows_a_renamed_folder() {
+        let mut e = listing(&["1.jpg"]);
+        let inner = |s: &str| Some(PathBuf::from(format!(r"C:\{s}\1.jpg")));
+        e.cursor = inner("a");
+        e.selected = [explorer::norm(e.cursor.as_deref().unwrap())].into();
+        e.photo_folder = Some(r"C:\a".into());
+        e.tabs.push(TabState { place: Some(Place::Search(Box::new(Place::Folder(r"C:\a\sub".into())), "x".into())), ..TabState::default() });
+        assert!(!e.moved(Path::new(r"C:\ab"), Path::new(r"C:\c")));
+        assert!(e.moved(Path::new(r"c:\A"), Path::new(r"C:\b")));
+        assert_eq!(e.folder(), Some(r"C:\b".into()));
+        assert_eq!((e.cursor.clone(), e.photo_folder.clone()), (inner("b"), Some(r"C:\b".into())));
+        assert!(e.is_selected(Path::new(r"C:\b\1.jpg")));
+        assert_eq!(e.tabs.last().unwrap().place, Some(Place::Search(Box::new(Place::Folder(r"C:\b\sub".into())), "x".into())));
+        // A file renamed in it: the pane stays, and the row itself is left to the rename.
+        assert!(!e.moved(Path::new(r"C:\b\1.jpg"), Path::new(r"C:\b\2.jpg")));
+        assert_eq!(e.cursor, inner("b"));
+    }
+
+    #[test]
+    fn the_widest_text_is_found() {
+        // (A capital W is four times an i; some pairs sit closer together.)
+        let measure = |s: &str| s.chars().map(|c| match c { 'W' => 12.0, 'i' => 3.0, ' ' => 2.0, _ => 7.0 }).sum::<f32>() - s.matches("AV").count() as f32;
+        let mut texts: Vec<String> = (0..5000).map(|n| format!("{n} iiiiiiiiii")).collect();
+        texts.push("WWWWWW".into());
+        assert_eq!(widest(texts.into_iter(), measure), 72.0);
+        assert_eq!(widest(["AV", "Ab"].into_iter().map(String::from), measure), 14.0);
+        assert_eq!(widest(std::iter::empty(), measure), 0.0);
+    }
+}

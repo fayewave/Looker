@@ -528,7 +528,7 @@ impl Viewer {
         if Some(listing.folder.as_path()) != cur.parent() {
             return false;
         }
-        self.index = listing.images.iter().position(|e| &e.path == cur);
+        self.index = listing.index_of(cur);
         self.listing = Some(listing);
         self.schedule_preloads();
         true
@@ -623,7 +623,7 @@ impl Viewer {
         if let Some(l) = &mut self.listing {
             l.rename(from, to);
             let cur = self.current.as_ref().map(|(p, _)| p.clone());
-            self.index = cur.and_then(|c| l.images.iter().position(|e| e.path == c));
+            self.index = cur.and_then(|c| l.index_of(&c));
         }
         self.schedule_preloads();
     }
@@ -638,7 +638,7 @@ impl Viewer {
         l.remove(path);
         if !was_current {
             let cur = self.current.as_ref().map(|(p, _)| p.clone());
-            self.index = cur.and_then(|c| l.images.iter().position(|e| e.path == c));
+            self.index = cur.and_then(|c| l.index_of(&c));
             self.schedule_preloads();
             return Removed::Other;
         }
@@ -673,7 +673,7 @@ impl Viewer {
         let Some(l) = &mut self.listing else { return };
         l.resort(sort);
         let cur = self.current.as_ref().map(|(p, _)| p.clone());
-        self.index = cur.and_then(|c| l.images.iter().position(|e| e.path == c));
+        self.index = cur.and_then(|c| l.index_of(&c));
         self.schedule_preloads();
     }
 

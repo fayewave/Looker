@@ -21,6 +21,8 @@ struct Facts {
     counts: bool,
     /// `all` is being worked out.
     counting: bool,
+    /// It can't be read (no permission, or gone).
+    unreadable: bool,
 }
 
 /// The facts as they come in, and the thread's stop flag (set as this goes).
@@ -62,6 +64,13 @@ pub(super) fn look_into(hwnd: HWND, path: &Path, created: FILETIME) -> Watching 
                 }
             }
             put(&|f| f.own = Some(own));
+        } else {
+            put(&|f| {
+                f.unreadable = true;
+                f.counts = false;
+                f.counting = false;
+            });
+            return crate::fileops::Done::FolderFacts;
         }
         if counting {
             // The counts so far show while the rest is read.
@@ -103,7 +112,7 @@ impl App {
         let Some(w) = self.placeholder.as_ref().and_then(|p| p.facts.as_ref()) else { return Vec::new() };
         let f = *w.facts.lock().unwrap_or_else(|e| e.into_inner());
         let waiting = || if w.since.elapsed() >= PATIENCE { "Calculating\u{2026}".to_string() } else { String::new() };
-        let mut out = vec![("Contains", f.own.map_or_else(String::new, |(folders, files)| contents(folders, files)))];
+        let mut out = vec![("Contains", if f.unreadable { "Can't be read".into() } else { f.own.map_or_else(String::new, |(folders, files)| contents(folders, files)) })];
         if f.counts {
             let of = |say: &dyn Fn(Tally) -> String| match f.all {
                 Some(t) => say(t),

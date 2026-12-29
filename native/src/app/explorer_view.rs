@@ -121,6 +121,38 @@ fn tally<'a>(rows: impl Iterator<Item = &'a explorer::Row>) -> (usize, usize, u6
     rows.fold((0, 0, 0), |(d, f, b), r| if r.is_folder() { (d + 1, f, b + r.size) } else { (d, f + 1, b + r.size) })
 }
 
+/// The status line's counts: of the rows selected, when several are, else of all that show.
+#[derive(Clone, Copy)]
+pub(super) struct Counts {
+    several: bool,
+    of: (usize, usize, u64),
+}
+
+/// What the counts were made from, cheap to compare each frame. A selection that changes without its size changing moves
+/// the cursor or the anchor, or is a new set.
+#[derive(PartialEq)]
+pub(super) struct CountedFor {
+    serial: usize,
+    view: (u64, usize),
+    rows: (usize, usize),
+    selected: (usize, Option<usize>),
+    cursor: Option<PathBuf>,
+    anchor: Option<PathBuf>,
+}
+
+impl CountedFor {
+    fn of(e: &super::explorer::Explorer) -> CountedFor {
+        CountedFor {
+            serial: e.serial,
+            view: (e.view_made, e.view.len()),
+            rows: (e.rows.as_ptr() as usize, e.rows.len()),
+            selected: (e.selected.len(), e.selected.iter().next().map(|k| k.as_ptr() as usize)),
+            cursor: e.cursor.clone(),
+            anchor: e.anchor.clone(),
+        }
+    }
+}
+
 fn side_settings_rect(side: D2D_RECT_F, open: f32) -> D2D_RECT_F {
     let folded = 32.0;
     let h = folded + (BAR_H - folded) * open;
@@ -1300,7 +1332,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
 
     /// The name being changed, in `fr`: no box, the name's own row or cell with the selection and caret in it.
     fn draw_rename_field(&mut self, g: &Gfx, fr: D2D_RECT_F) {
-        self.hits.add(Hit::ExplorerRename, fr);
+        // (As much of it as the list shows.)
+        let shown = self.explorer.list_geom.map_or(fr, |(list, _, _)| D2D_RECT_F { top: fr.top.max(list.top), bottom: fr.bottom.min(list.bottom), ..fr });
+        self.hits.add(Hit::ExplorerRename, shown);
         let focused = self.explorer.field == Some(EField::Rename);
         if let Some((_, f)) = self.explorer.rename.as_mut() {
             let caret = f.draw_text(g, fr, theme::t(), focused, None);
@@ -1427,6 +1461,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         self.explorer.list_geom = Some((list, rh, name_span));
         let view_h = (list.bottom - footer_h - list.top).max(1.0);
         let drawn_h = (list.bottom - list.top).max(1.0);
+        self.fit_groups();
         let n = self.explorer.view.len();
         // A folder opening or closing in the list: how much of what's under it shows, and how far the rows below it are
         // from their places.
@@ -2099,15 +2134,23 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
     /// then their size; with several selected, those; with a filter on, how many of the folder's show.
     pub(super) fn explorer_status(&self) -> Vec<(Option<u16>, String)> {
         let e = &self.explorer;
-        // Drawn every frame: no lists of rows, and the selection looked at only when there's more than one (it ran
-        // every row through `is_selected` each frame, 7 ms in a 100,000-file folder).
-        // (Collapsed groups' rows count.)
-        let rows = || e.found().map(|i| &e.rows[i]);
-        let picked = || rows().filter(|r| e.is_selected(&r.path));
-        let several = e.selected.len() > 1 && picked().nth(1).is_some();
+        // Drawn every frame, so counted only when the rows or the selection changed (24 ms with 100,000 files selected).
+        let now = CountedFor::of(e);
+        let counts = match &*e.counted.borrow() {
+            Some((of, counts)) if *of == now => Some(*counts),
+            _ => None,
+        };
+        let counts = counts.unwrap_or_else(|| {
+            // (Collapsed groups' rows count.)
+            let rows = || e.found().map(|i| &e.rows[i]);
+            let picked = || rows().filter(|r| e.is_selected(&r.path));
+            let several = e.selected.len() > 1 && picked().nth(1).is_some();
+            Counts { several, of: if several { tally(picked()) } else { tally(rows()) } }
+        });
+        *e.counted.borrow_mut() = Some((now, counts));
         let mut out = Vec::new();
-        let (folders, files, bytes) = if several {
-            let tally = tally(picked());
+        let (folders, files, bytes) = if counts.several {
+            let tally = counts.of;
             out.push((Some(0xE73Au16), format!("{} selected", tally.0 + tally.1)));
             tally
         } else {
@@ -2135,7 +2178,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             if e.search_fields && e.search_unread > 0 {
                 out.push((Some(0xE72Cu16), format!("Reading {}", e.search_unread)));
             }
-            tally(rows())
+            counts.of
         };
         if files > 0 || folders == 0 {
             out.push((Some(0xE7C3), files.to_string()));
@@ -2894,8 +2937,17 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let (thumb, held) = (pp.thumb(), pp.thumb_drag.is_some());
         // With a scrollbar the rows stop short of it.
         let row_w = list.right - list.left - if thumb.is_some() { POPUP_GUTTER } else { 0.0 };
-        let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> =
-            pp.shown.iter().enumerate().map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten())).collect();
+        let none = pp.shown.is_empty();
+        // Only the rows in sight.
+        let first = ((scroll - POPUP_PAD) / popup_row()).floor().max(0.0) as usize;
+        let items: Vec<(usize, PathBuf, bool, Option<shell_icons::Kind>)> = pp
+            .shown
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take((list_h / popup_row()).ceil() as usize + 1)
+            .map(|(k, &i)| (k, pp.entries[i].0.clone(), pp.entries[i].1, pp.icons.get(i).cloned().flatten()))
+            .collect();
         let pending = pp.pending;
         let max_scroll = pp.max_scroll;
         g.push_clip(D2D_RECT_F { top: list.top + g.px(), ..list });
@@ -2905,12 +2957,11 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             let shade = |past: f32| (past / 24.0).clamp(0.0, 1.0) * ui::MENU_SHADE;
             g.push_vfade_layer(list, shade(scroll), shade(max_scroll - scroll));
         }
-        if items.is_empty() {
+        if none {
             let msg = if pending { "\u{2026}" } else { "Nothing here" };
             g.text(&wide(msg), &g.fonts.body, rect(list.left + 12.0, top, list.right - list.left - 24.0, popup_row()), rgb(raised.placeholder), Align::Left);
         }
-        let first = ((scroll - POPUP_PAD) / popup_row()).floor().max(0.0) as usize;
-        for (k, path, is_dir, icon) in items.into_iter().skip(first).take((list_h / popup_row()).ceil() as usize + 1) {
+        for (k, path, is_dir, icon) in items {
             let row = rect(list.left, top + k as f32 * popup_row() - scroll, row_w, popup_row());
             self.hits.add(Hit::CrumbPopupRow(k), D2D_RECT_F { top: row.top.max(list.top), bottom: row.bottom.min(list.bottom), ..row });
             let hover = self.fades.hover(Hit::CrumbPopupRow(k), self.hover == Some(Hit::CrumbPopupRow(k)));

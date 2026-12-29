@@ -196,7 +196,14 @@ fn period(w: &str, today: (i32, u32, u32)) -> Option<(i64, i64)> {
     let t = days_from_civil(y, m, d);
     // Monday-based weeks: 1970-01-01 was a Thursday.
     let monday = t - (t + 3).rem_euclid(7);
-    let w = w.replace([' ', '-'], "");
+    // 2026-1-5 as 2026-01-05 (put together as it was, 2026-1-1 read as November).
+    let parts: Vec<&str> = w.split('-').map(str::trim).collect();
+    let w = match parts[..] {
+        [y, ref rest @ ..] if !rest.is_empty() && y.len() == 4 && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) && rest.iter().all(|p| (1..=2).contains(&p.len())) => {
+            rest.iter().fold(y.to_string(), |s, p| format!("{s}{p:0>2}"))
+        }
+        _ => w.replace([' ', '-'], ""),
+    };
     let named = match w.as_str() {
         "today" => Some((t, t)),
         "yesterday" => Some((t - 1, t - 1)),
@@ -227,7 +234,7 @@ fn period(w: &str, today: (i32, u32, u32)) -> Option<(i64, i64)> {
         }
         8 => {
             let mo: u32 = w[4..6].parse().ok().filter(|m| (1..=12).contains(m))?;
-            let da: u32 = w[6..8].parse().ok().filter(|d| (1..=31).contains(d))?;
+            let da: u32 = w[6..8].parse().ok().filter(|d| (1..=month_days(year, mo)).contains(d))?;
             let n = days_from_civil(year, mo, da);
             Some((n, n))
         }
@@ -307,6 +314,10 @@ mod tests {
         assert_eq!(d(1970, 1, 1), 0);
         assert!(date_matches_at(d(2026, 11, 20), "today", today));
         assert!(date_matches_at(d(2026, 11, 19), "yesterday", today));
+        // Without the zeros too (2026-1-1 found all of November).
+        assert!(date_matches_at(d(2026, 1, 1), "2026-1-1", today) && !date_matches_at(d(2026, 11, 3), "2026-1-1", today));
+        assert!(date_matches_at(d(2026, 1, 5), "2026-1-5", today) && date_matches_at(d(2026, 1, 31), "2026-1", today));
+        assert!(date_matches_at(d(2026, 2, 3), "2026-1-30..2026-2-4", today) && !date_matches_at(d(2026, 3, 3), "2026-2-31", today));
         assert!(date_matches_at(d(2026, 11, 16), "thisweek", today)); // Monday
         assert!(!date_matches_at(d(2026, 11, 15), "thisweek", today));
         assert!(date_matches_at(d(2026, 11, 15), "lastweek", today));

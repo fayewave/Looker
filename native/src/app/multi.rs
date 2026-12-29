@@ -842,6 +842,7 @@ impl App {
         let new = &self.settings;
         let mica = old.backdrop != new.backdrop;
         let v = self.view_only;
+        let recents = old.recents != new.recents;
         let sizes = old.explorer_folder_sizes != new.explorer_folder_sizes;
         let (theme, colours, hidden, cache) = (
             old.window_theme(v) != new.window_theme(v),
@@ -854,6 +855,9 @@ impl App {
         }
         if colours {
             self.apply_theme();
+        }
+        if recents {
+            self.home.stale();
         }
         if hidden {
             self.hidden_changed();

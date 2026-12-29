@@ -442,7 +442,7 @@ impl App {
     pub(super) fn grid_marquee_press(&mut self, g: Grid, x: f32, y: f32) {
         let (scroll, _) = self.explorer.scroll_now();
         let add = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
-        let before = if add { self.explorer.all_targets().iter().map(|p| crate::explorer::norm(p)).collect() } else { Default::default() };
+        let before = if add { self.explorer.selected.clone() } else { Default::default() };
         self.explorer.marquee = Some(super::explorer::Marquee { start: g.content_point(x, y, scroll), pointer: (x, y), active: false, before, rows: None });
     }
 
