@@ -1156,6 +1156,7 @@ impl App {
         }
         match ex.place.clone()? {
             crate::explorer::Place::Folder(f) => Some((f, ex.drop_area?)),
+            crate::explorer::Place::RecycleBin => Some((PathBuf::from(crate::explorer::BIN_TARGET), ex.drop_area?)),
             _ => None,
         }
     }

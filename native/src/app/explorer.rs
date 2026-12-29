@@ -2566,6 +2566,7 @@ impl App {
         self.relist_other_panes();
         self.settle_changes();
         self.watch_photos_again();
+        self.tell_others(multi::PathNews::Settled);
         if let Some(p) = self.explorer.place.clone() {
             self.explorer_list(p, true);
         }
@@ -2587,10 +2588,18 @@ impl App {
     /// Looker's own watch on a folder inside one of `paths` ends: Windows won't rename, move or delete a folder while one
     /// inside it is watched. The re-list after the operation watches it again.
     pub(super) fn release_watchers(&mut self, paths: &[PathBuf]) {
+        self.let_go(paths);
+        self.tell_others(multi::PathNews::Release(paths.to_vec()));
+    }
+
+    /// This window's part of `release_watchers`. True when it was watching one.
+    pub(super) fn let_go(&mut self, paths: &[PathBuf]) -> bool {
+        let released = std::cell::Cell::new(false);
         let holds = |f: &Path| paths.iter().any(|p| explorer::within(f, p) && !explorer::same_path(f, p));
         let pass = |e: &mut Explorer| {
             if e.watcher.is_some() && e.folder().is_some_and(|f| holds(&f)) {
                 e.watcher = None;
+                released.set(true);
             }
         };
         pass(&mut self.explorer);
@@ -2600,12 +2609,21 @@ impl App {
         let photos = |a: &mut App| {
             if a.folder_watch.as_ref().is_some_and(|(f, _)| holds(f)) {
                 a.folder_watch = None;
+                released.set(true);
             }
         };
         photos(self);
         if !self.other_band {
             self.for_bands(photos);
         }
+        released.get()
+    }
+
+    /// Another window's work on files is over: what `let_go` let go of is read and watched again.
+    pub(super) fn refresh_let_go(&mut self) {
+        self.relist_other_panes();
+        self.watch_photos_again();
+        self.explorer_changed();
     }
 
     /// The photos' folders whose watch `release_watchers` ended are read and watched again.
@@ -2888,7 +2906,7 @@ impl App {
         self.show_tab_toast(format!("Sort: {field} {}", if sort.descending { "\u{2193}" } else { "\u{2191}" }), false);
     }
 
-    fn relist(&mut self) {
+    pub(super) fn relist(&mut self) {
         if let Some(p) = self.explorer.place.clone() {
             self.explorer_list(p, true);
         }
@@ -3857,7 +3875,12 @@ impl App {
             }
             rows
         };
-        let all: Vec<(usize, String, usize)> = self.folder_types().into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
+        let mut types = self.folder_types();
+        // Open already: its rows stay where they are, or files arriving would slide another type under the pointer.
+        if matches!(self.menu, Some((super::menus::MenuKind::FilterMenu, _))) {
+            keep_places(&mut types, &self.filter_type_keys.borrow());
+        }
+        let all: Vec<(usize, String, usize)> = types.into_iter().enumerate().map(|(i, (k, n))| (i, k, n)).collect();
         // A pick goes by what the menu showed, not by what the folder has by then.
         *self.filter_type_keys.borrow_mut() = all.iter().map(|t| t.1.clone()).collect();
         let any = terms.iter().any(|t| matches!(t, Term::Field(f, _) if f.of_row()));
@@ -5471,6 +5494,10 @@ impl App {
 
     /// Puts the tab in front aside: its place, history, cursor, selection, scroll, filter and column sort.
     pub(super) fn park_tab(&mut self) {
+        // (The tab coming to the front takes the box, with a filter of its own.)
+        if self.explorer.field == Some(EField::Filter) {
+            self.remember_filter();
+        }
         let e = &mut self.explorer;
         let i = e.active_tab;
         let Some(t) = e.tabs.get_mut(i) else { return };
@@ -5698,10 +5725,17 @@ impl App {
         }
     }
 
-    /// A folder renamed or moved: every pane, tab, column and photo in or under it follows.
+    /// A folder renamed or moved: every pane, tab, column and photo in or under it follows, in every window.
     pub(super) fn tabs_moved(&mut self, from: &Path, to: &Path) {
         // (The pane with the keys lists again at the end of the operation.)
-        let mut saved = self.explorer.moved(from, to);
+        self.follow_moved(from, to);
+        self.tell_others(multi::PathNews::Moved(from.to_path_buf(), to.to_path_buf()));
+    }
+
+    /// This window's part of `tabs_moved`. True when the pane with the keys moved: it isn't listed again here.
+    pub(super) fn follow_moved(&mut self, from: &Path, to: &Path) -> bool {
+        let live = self.explorer.moved(from, to);
+        let mut saved = live;
         let mut again = Vec::new();
         for (i, p) in self.dual.as_mut().map_or(&mut [][..], |d| &mut d.parked[..]).iter_mut().enumerate() {
             if p.ex.moved(from, to) {
@@ -5731,6 +5765,7 @@ impl App {
         if !self.other_band {
             self.for_bands(photo);
         }
+        live
     }
 
     /// Rows dragged out of the window: the drag inside ends and Windows' takes the files (copy or link) into
@@ -6604,7 +6639,9 @@ impl App {
         }
         // Folders on a section's heading or between its rows: into the section. Else the folder under the pointer.
         let side = self.side_drop_at(x, y);
-        let target = if side.is_some() { None } else { self.drop_target_at(x, y) };
+        // (Files in an archive aren't deleted by dragging them to the Recycle Bin.)
+        let packed = self.explorer.row_drag.as_ref().is_some_and(|d| d.archive.is_some());
+        let target = if side.is_some() { None } else { self.drop_target_at(x, y).filter(|(t, _)| !packed || !explorer::is_bin_target(t)) };
         // Over an archive's card: into the archive (files only; its own rows aren't dropped back in).
         let into = if target.is_none() { self.archive_drop_at(x, y) } else { None };
         let archive = self.archive.as_ref().map(|a| a.path.clone());
@@ -6637,6 +6674,8 @@ impl App {
                 _ => super::explorer_tree::TreeDrop::List,
             };
             let (dest, area) = match inner {
+                // Anywhere on the Recycle Bin's list deletes them, as on its row in the sidebar.
+                super::explorer_tree::TreeDrop::List if self.explorer.place == Some(Place::RecycleBin) => (Some(PathBuf::from(explorer::BIN_TARGET)), self.explorer.drop_area),
                 super::explorer_tree::TreeDrop::List => (self.write_dest(), self.explorer.drop_area),
                 super::explorer_tree::TreeDrop::Into(dir, folder_row) => {
                     let row = folder_row.and_then(|v| self.hits.rect_of(Hit::ExplorerRow(v))).or_else(|| self.hits.at(x, y).and_then(|h| self.hits.rect_of(h)));
@@ -7504,6 +7543,12 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.change_due, &mut b.change_due);
 }
 
+/// `types` in the order they were in `before`, the ones that weren't there after them.
+fn keep_places(types: &mut [(String, usize)], before: &[String]) {
+    let place: HashMap<&str, usize> = before.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    types.sort_by_key(|(k, _)| place.get(k.as_str()).copied().unwrap_or(usize::MAX));
+}
+
 /// How wide the widest of `texts` is by `measure`. Only the likeliest are measured, going by the widths of their
 /// characters (each measured once): measuring 100,000 of them took seconds.
 pub(super) fn widest(texts: impl Iterator<Item = String>, measure: impl Fn(&str) -> f32) -> f32 {
@@ -7762,6 +7807,13 @@ mod tests {
         // A file renamed in it: the pane stays, and the row itself is left to the rename.
         assert!(!e.moved(Path::new(r"C:\b\1.jpg"), Path::new(r"C:\b\2.jpg")));
         assert_eq!(e.cursor, inner("b"));
+    }
+
+    #[test]
+    fn types_stay_put_while_the_filter_menu_is_open() {
+        let mut now: Vec<(String, usize)> = [("log", 6), ("png", 3), ("md", 2), ("txt", 1)].map(|(k, n)| (k.into(), n)).into();
+        keep_places(&mut now, &["png".into(), "txt".into(), "gone".into()]);
+        assert_eq!(now.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["png", "txt", "log", "md"]);
     }
 
     #[test]

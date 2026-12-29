@@ -1160,6 +1160,8 @@ pub struct App {
     drawing_other: bool,
     /// The other pane's preview is swapped in (app/previews.rs): its band has no info card or strip beside it.
     other_band: bool,
+    /// Another window's work on files made this one stop watching a folder (`multi::PathNews`).
+    let_go: bool,
     /// The panes came back from a save made with the second pane's keys: it gets them once the first pane has
     /// listed its place (`restore_dual`; sooner, the tabs would be saved with the first pane nowhere).
     focus_second: Option<u64>,
@@ -2531,6 +2533,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             dual: None,
             drawing_other: false,
             other_band: false,
+            let_go: false,
             focus_second: None,
             tab_drop: Default::default(),
             pending_folder: None,

@@ -1684,6 +1684,10 @@ impl App {
                     if self.explorer.row_drag.take().is_some() {
                         self.invalidate();
                     }
+                    // Something else took the mouse (a button let go ends it before this): what's picked stays picked.
+                    if self.marquee_release() {
+                        self.pressed = None;
+                    }
                     self.explorer.header_drag = None;
                     self.explorer.thumb_drag = None;
                     self.col_edge_release();
@@ -2449,6 +2453,10 @@ impl App {
                     None
                 }
                 // Windows went dark or light: a theme that matches Windows follows it.
+                multi::WM_PATH_NEWS => {
+                    self.on_path_news();
+                    Some(LRESULT(0))
+                }
                 multi::WM_SETTINGS_SYNC => {
                     self.on_settings_sync();
                     Some(LRESULT(0))

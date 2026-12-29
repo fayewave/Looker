@@ -33,6 +33,20 @@ pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
 /// Posted to every window when a file's tags changed in one (tags.rs): lists showing them are drawn again.
 pub(crate) const WM_TAGS_CHANGED: u32 = WM_APP + 60;
 
+/// Sent to the other windows about files this one is changing: `App::on_path_news` has what.
+pub(super) const WM_PATH_NEWS: u32 = WM_APP + 62;
+
+/// What `tell_others` says.
+#[derive(Clone)]
+pub(super) enum PathNews {
+    /// These are about to be renamed, moved or deleted: watches on folders inside them end.
+    Release(Vec<PathBuf>),
+    /// One was renamed or moved.
+    Moved(PathBuf, PathBuf),
+    /// It's done, or failed: folders let go of are watched again.
+    Settled,
+}
+
 /// Every open Looker window, as integers.
 static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The ones of them that are Looker View windows, oldest first.
@@ -50,6 +64,37 @@ static LEAVING: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     /// The window whose message is being handled (it saved the settings itself, so it isn't sent them back).
     static HANDLING: Cell<isize> = const { Cell::new(0) };
+}
+
+thread_local! {
+    /// What's being told (every window is on this thread).
+    static NEWS: std::cell::RefCell<Option<PathNews>> = const { std::cell::RefCell::new(None) };
+    /// A window let go of a folder and hasn't been told it's over.
+    static LET_GO: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The news being told.
+pub(super) fn path_news() -> Option<PathNews> {
+    NEWS.with(|n| n.borrow().clone())
+}
+
+pub(super) fn note_let_go() {
+    LET_GO.set(true);
+}
+
+/// Every other window hears `news` before this returns. The caller sets its theme again (`App::tell_others`).
+fn tell(me: HWND, news: PathNews) {
+    if matches!(news, PathNews::Settled) && !LET_GO.replace(false) {
+        return;
+    }
+    let others: Vec<isize> = WINDOWS.lock().unwrap().iter().copied().filter(|&h| h != me.0 as isize).collect();
+    let before = NEWS.with(|n| n.replace(Some(news)));
+    for h in others {
+        unsafe {
+            SendMessageW(HWND(h as _), WM_PATH_NEWS, None, None);
+        }
+    }
+    NEWS.with(|n| *n.borrow_mut() = before);
 }
 
 thread_local! {
@@ -817,6 +862,37 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), super::TIMER_LEAVING);
             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    pub(super) fn tell_others(&mut self, news: PathNews) {
+        tell(self.hwnd, news);
+        // (Each window sets its own as it handles a message.)
+        theme::set(self.theme_now);
+    }
+
+    /// Another window is changing files.
+    pub(super) fn on_path_news(&mut self) {
+        match path_news() {
+            Some(PathNews::Release(paths)) => {
+                if self.let_go(&paths) {
+                    self.let_go = true;
+                    note_let_go();
+                }
+            }
+            Some(PathNews::Moved(from, to)) => {
+                self.explorer.history.moved(&from, &to);
+                if self.follow_moved(&from, &to) {
+                    self.relist();
+                    self.columns_refresh();
+                }
+            }
+            Some(PathNews::Settled) => {
+                if std::mem::take(&mut self.let_go) {
+                    self.refresh_let_go();
+                }
+            }
+            None => {}
         }
     }
 

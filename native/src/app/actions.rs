@@ -837,9 +837,8 @@ impl App {
                 }
                 // The list shows it gone at once, as after deleting several (`on_recycled_many`): left to the
                 // folder watcher, places without one (search results, collections, This PC) kept the row.
-                if ok {
-                    self.explorer_refresh();
-                }
+                // (Refused too: `release_watchers` ended watches this starts again.)
+                self.explorer_refresh();
             }
             Done::Renamed { from, to } => self.on_renamed(from, to),
             Done::Wallpaper { ok } => self.show_toast(if ok { "Wallpaper set" } else { "Couldn't set the wallpaper" }, false),
