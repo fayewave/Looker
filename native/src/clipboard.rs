@@ -504,6 +504,59 @@ mod tests {
         assert_eq!(said.get(), 2);
     }
 
+    /// A drag out of an archive that begins on empty stand-ins, dropped on a File Explorer folder (its real drop target)
+    /// once the files are in their places: what lands is the whole files.
+    #[test]
+    #[ignore]
+    fn explorer_takes_files_that_came_during_the_drag() {
+        use windows::Win32::Foundation::POINTL;
+        use windows::Win32::System::Ole::{DROPEFFECT, IDropTarget};
+        use windows::Win32::System::SystemServices::MK_LBUTTON;
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        ole_init();
+        let root = std::env::temp_dir().join(format!("looker-dragout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, part, to) = (root.join("from"), root.join("part"), root.join("to"));
+        for d in [&from, &part.join("album"), &to] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let big = vec![7u8; 3_000_000];
+        std::fs::write(part.join("big.bin"), &big).unwrap();
+        std::fs::write(part.join("album").join("in.txt"), b"inside").unwrap();
+        let tops = [from.join("big.bin"), from.join("album")];
+        std::fs::File::create(&tops[0]).unwrap();
+        std::fs::create_dir(&tops[1]).unwrap();
+        unsafe {
+            let data = shell_data(&tops).unwrap();
+            let folder: IShellItem = SHCreateItemFromParsingName(&windows::core::HSTRING::from(to.as_os_str()), None).unwrap();
+            let target: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject).unwrap();
+            use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK};
+            let all = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            let mut effect: DROPEFFECT = all;
+            target.DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_COPY);
+            // Meanwhile they come.
+            std::fs::remove_dir(&tops[1]).unwrap();
+            std::fs::rename(part.join("big.bin"), &tops[0]).unwrap();
+            std::fs::rename(part.join("album"), &tops[1]).unwrap();
+            effect = all;
+            target.Drop(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
+            let t = std::time::Instant::now();
+            let there = || std::fs::read(to.join("big.bin")).is_ok_and(|b| b == big) && std::fs::read(to.join("album").join("in.txt")).is_ok_and(|b| b == b"inside");
+            while !there() && t.elapsed().as_secs() < 10 {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(there(), "{:?}", std::fs::read_dir(&to).unwrap().flatten().map(|e| (e.file_name(), e.metadata().map(|m| m.len()).ok())).collect::<Vec<_>>());
+        }
+        assert!(tops[0].exists(), "a copy, not a move");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn hdrop_ends_in_a_double_nul() {
         let d = hdrop(Path::new("C:\\a.jpg"));

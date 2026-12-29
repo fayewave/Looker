@@ -478,11 +478,11 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
         let mut file = match std::fs::File::create(&target) {
             Ok(f) => f,
             Err(err) => {
-                done.failed += 1;
                 if disk_full(&err) {
                     done.full = true;
                     break;
                 }
+                done.failed += 1;
                 done.why.get_or_insert(format!("{}: {err}", e.name()));
                 r.skip();
                 continue;
@@ -508,11 +508,11 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
             drop(file);
             let _ = std::fs::remove_file(&target);
             if let Err(err) = res {
-                done.failed += 1;
                 if full {
                     done.full = true;
                     break;
                 }
+                done.failed += 1;
                 done.why.get_or_insert(format!("{name}: {err}"));
             }
         } else {
@@ -533,6 +533,7 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
         }
     }
     if done.full {
+        // (The rest aren't in `failed`: how many they are isn't known without reading on.)
         done.ended = Some("the disk is full".into());
     }
     // Again while some are found: a link can point at another.

@@ -160,8 +160,14 @@ impl Extraction {
         self.encrypted += x.skipped_encrypted;
         self.failed += x.failed;
         for why in x.why.iter().chain(&x.ended) {
-            self.notes.push(format!("{}: {why}", file_name(archive)));
+            let rest = if x.full && x.ended.as_ref() == Some(why) { ", so the other files weren't extracted" } else { "" };
+            self.notes.push(format!("{}: {why}{rest}", file_name(archive)));
         }
+    }
+
+    /// Archives left alone because the disk was full already. (One that can't be read has its line.)
+    fn not_reached<'a>(&mut self, archives: impl Iterator<Item = &'a Path>) {
+        self.notes.extend(archives.map(|a| format!("{}: not extracted", file_name(a))));
     }
 
     fn whole(&self) -> bool {
@@ -341,6 +347,7 @@ impl App {
                     return Done::Extracted(ExtractResult { dests, result: Err("cancelled".into()) });
                 }
                 if full {
+                    all.not_reached(jobs[i + 1..].iter().zip(&lists[i + 1..]).filter(|(_, l)| l.is_some()).map(|((a, _), _)| a.as_path()));
                     break;
                 }
             }
@@ -582,6 +589,12 @@ mod tests {
         let (title, says) = problem(&extracted(Ok((1, 2, 1)), &["p.zip: the disk is full"])).unwrap();
         assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out, 1 couldn't be extracted.\np.zip: the disk is full"));
         assert_eq!(problem(&extracted(Ok((1, 2, 0)), &[])).unwrap().1, "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out.");
+        // The disk filled up in the first of three: the others are named too.
+        let mut x = Extraction::default();
+        x.add(Path::new("C:\\a\\p.zip"), &arc::Extracted { files: 4, ended: Some("the disk is full".into()), full: true, ..Default::default() });
+        x.not_reached([Path::new("C:\\a\\q.zip"), Path::new("C:\\a\\r.zip")].into_iter());
+        let r = Done::Extracted(ExtractResult { dests: vec!["C:\\a\\p".into()], result: Ok(x) });
+        assert_eq!(problem(&r).unwrap().1, "Extracted 4 files to \u{201c}p\u{201d}.\np.zip: the disk is full, so the other files weren't extracted\nq.zip: not extracted\nr.zip: not extracted");
         // Of several archives, one can't be read: said, though the others went well.
         assert_eq!(problem(&extracted(Ok((5, 0, 0)), &["b.zip: damaged"])).unwrap().0, "Some files weren't extracted");
         assert_eq!(problem(&extracted(Ok((0, 0, 0)), &["a.zip: damaged"])), Some(("Couldn't extract", "a.zip: damaged".into())));
