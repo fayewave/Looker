@@ -1013,7 +1013,7 @@ impl App {
         }
         self.explorer.focused = true;
         self.explorer_commit_fields();
-        self.reveal_from_shell(path);
+        self.reveal_from_shell(path, false);
     }
 
     pub(super) fn palette_scroll(&mut self, by: f32) {

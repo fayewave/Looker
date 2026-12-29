@@ -5,6 +5,11 @@ use super::*;
 /// Looker is closing to reopen (`restart_looker`): `run` starts it again once the last window is gone.
 static REOPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Closing was called off (Cancel, or something couldn't be saved): the last window's close, whenever it comes, is just that.
+pub(super) fn forget() {
+    REOPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// After the message loop: start Looker again if it closed to reopen. The new process finds no window and waits on
 /// the single-instance mutex until this one has exited (instance.rs).
 pub(crate) fn reopen_if_asked() {

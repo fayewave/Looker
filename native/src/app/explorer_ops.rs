@@ -1222,7 +1222,7 @@ impl App {
         match (a, kind) {
             (Action::OpenLocation, MenuKind::Rows(_)) => {
                 if let Some(p) = first {
-                    self.reveal_from_shell(p);
+                    self.reveal_from_shell(p, false);
                 }
             }
             (Action::Restore, MenuKind::Rows(_)) => self.bin_restore(paths),

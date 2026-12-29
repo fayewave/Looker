@@ -1479,7 +1479,7 @@ impl App {
         self.adopt_view(v);
         self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
         self.apply_theme();
-        self.layout_changed();
+        self.scale_changed();
         self.show_toast("Looker reset to defaults", false);
     }
 
@@ -2354,6 +2354,11 @@ impl App {
             return;
         }
         self.settings.ui_scale = v;
+        self.scale_changed();
+    }
+
+    /// Another size of everything (Settings, another window's Settings, another monitor's): drawn at it from now on.
+    pub(super) fn scale_changed(&mut self) {
         let dpi = self.ui_dpi();
         if let Some(g) = &mut self.gfx {
             let _ = g.resize(self.client_w, self.client_h, dpi);

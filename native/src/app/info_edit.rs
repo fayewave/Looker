@@ -565,8 +565,8 @@ impl App {
                         }
                     }
                     written_paths.push(path.clone());
-                    if let Some(l) = self.viewer.listing.as_mut() {
-                        l.refresh(&path);
+                    if let Some(stamp) = self.viewer.listing.as_mut().and_then(|l| l.refresh(&path)) {
+                        self.viewer.same_picture(&path, stamp);
                     }
                     if self.current_path() == Some(path.as_path()) {
                         self.forget_exif();
@@ -651,6 +651,7 @@ impl App {
                 self.info_card.edits.close_after = true;
                 if !self.save_info_edits() {
                     self.info_card.edits.close_after = false;
+                    reopen::forget();
                 }
             }
             Choice::Discard => {
@@ -661,7 +662,7 @@ impl App {
                     let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
-            Choice::Cancel => {}
+            Choice::Cancel => reopen::forget(),
         }
     }
 }

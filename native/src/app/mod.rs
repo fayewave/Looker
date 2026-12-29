@@ -164,6 +164,8 @@ const WM_GPU_READY: u32 = WM_APP + 3;
 const WM_GPU_LOST: u32 = WM_APP + 61;
 /// A hand-over from another launch (boxed `instance::Launch`), posted to itself out of the sender's WM_COPYDATA.
 const WM_ACTIVATED: u32 = WM_APP + 52;
+/// A window asks what to do with its unsaved work (Windows wanted to shut down: `hold_shutdown`).
+const WM_ASK_UNSAVED: u32 = WM_APP + 63;
 const TIMER_UPGRADE: usize = 1;
 /// A closed window, hidden, looks whether the files being changed are done (multi.rs `finish_first`).
 const TIMER_LEAVING: usize = 58;
@@ -782,7 +784,7 @@ fn monitor_placement(settings: &Settings) -> Placement {
         let rect = RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom };
         unsafe {
             let mon = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
-            if !mon.is_invalid() {
+            if !mon.is_invalid() && can_reach(&rect) {
                 let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                 let _ = GetMonitorInfoW(mon, &mut mi);
                 let (mut dx, mut dy) = (96u32, 96u32);
@@ -792,6 +794,28 @@ fn monitor_placement(settings: &Settings) -> Placement {
         }
     }
     default_placement()
+}
+
+/// A window left at `r` can be used: a fair size, and enough of its title bar on a monitor to move it by (one was off
+/// past the edge, or on a monitor since unplugged).
+fn can_reach(r: &RECT) -> bool {
+    let bar = RECT { bottom: r.top + 40, ..*r };
+    unsafe {
+        let mon = MonitorFromRect(&bar, MONITOR_DEFAULTTONULL);
+        if mon.is_invalid() {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        bar_in(&bar, &mi.rcWork) && r.bottom - r.top >= 200
+    }
+}
+
+/// Enough of a title bar at `bar` is inside `work`.
+fn bar_in(bar: &RECT, work: &RECT) -> bool {
+    let wide = bar.right.min(work.right) - bar.left.max(work.left);
+    let tall = bar.bottom.min(work.bottom) - bar.top.max(work.top);
+    wide >= 160 && tall >= 20
 }
 
 /// Default window: 1200 × 800 DIPs centred on the primary monitor's work area.
@@ -1148,7 +1172,8 @@ pub struct App {
     drag_ghost: Option<dragghost::DragGhost>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
-    saving_rotation: bool,
+    /// The file its rotation is being saved into.
+    rotating: Option<PathBuf>,
     /// The rotation was saved: keep the preview until the re-decoded file's first frame lands.
     rotation_saved: bool,
     /// A drag-select in a text box, from this caret position.
@@ -1322,6 +1347,21 @@ pub struct App {
     zoom_scrub: Option<(f32, bool)>,
     /// A drag on the text size stepper's number: where it began, and the size then.
     text_size_drag: Option<(f32, f32)>,
+    /// The folder of the last file another app had Looker select, and when (`reveal_from_shell`).
+    shell_select: Option<(PathBuf, std::time::Instant)>,
+    /// The file shown that was gone at the last listing, waited for a moment (`on_listed`).
+    gone_wait: Option<PathBuf>,
+    /// The key going down is held (its message repeats).
+    key_held: bool,
+    /// What the last left click (or press) was on, and the middle button's press.
+    click_on: Option<Hit>,
+    middle_on: Option<Hit>,
+    /// The left button is coming up: its ReleaseCapture isn't something else taking the mouse.
+    letting_go: bool,
+    /// The right button's press only stopped a drag: its release does nothing.
+    right_stopped: bool,
+    /// Wheel movement towards the next notch, for what goes a step a notch.
+    notch_acc: f64,
     /// The interface size stepper's number held: where (device pixels) and the size then.
     ui_scale_drag: Option<(f32, f32)>,
     /// The spacing's number dragged: where the press began, and the spacing then.
@@ -1423,6 +1463,8 @@ impl App {
             }
             self.reset_view(nw, nh);
             self.schedule_upgrade();
+        } else if out.sharpen {
+            self.schedule_upgrade();
         }
         if out.redraw {
             self.invalidate();
@@ -1432,7 +1474,7 @@ impl App {
     /// The current file's size and times, from the file system (after a navigation, or a save into it).
     fn read_file_info(&mut self) {
         let Some(path) = self.current_path() else { return };
-        self.info = std::fs::metadata(path).ok().map(|m| {
+        self.info = crate::reach::ask(path, |p| std::fs::metadata(p).ok()).flatten().map(|m| {
             let ft = |t: u64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
             FileInfo { size: m.len(), modified: ft(m.last_write_time()), created: ft(m.creation_time()), accessed: ft(m.last_access_time()) }
         });
@@ -1492,7 +1534,8 @@ impl App {
 
     fn show_path(&mut self, path: PathBuf) {
         self.begin_navigation();
-        let stamp = crate::engine::stamp(&path);
+        // (A share that doesn't answer: the folder's listing has the time, `Viewer::recheck`.)
+        let stamp = crate::reach::ask(&path, crate::engine::stamp).unwrap_or(0);
         let out = self.viewer.show(path, stamp, self.gfx.as_ref());
         self.apply(out);
         self.current_changed();
@@ -1584,6 +1627,16 @@ impl App {
         if self.viewer.image_count() < 2 {
             return;
         }
+        // The slideshow with a filter on: the next photo it lets through.
+        self.sync_strip_filter();
+        if let Some(cur) = self.strip_selected().filter(|_| self.slideshow.stepping && self.viewer_filtered()) {
+            let n = self.strip_len() as isize;
+            let next = (1..n).map(|k| ((cur as isize + delta * k) % n + n) % n).find_map(|i| self.strip_item(i as usize)?.3);
+            if let Some(i) = next {
+                self.go_to(i);
+            }
+            return;
+        }
         self.begin_navigation();
         let out = self.viewer.step(delta, self.gfx.as_ref());
         self.apply(out);
@@ -1663,17 +1716,42 @@ impl App {
         if listing.broken && self.viewer.listing.as_ref().is_some_and(|l| crate::explorer::same_path(&l.folder, &folder)) {
             return;
         }
+        // With a filter on, what's shown for a photo that's gone is the next file it lets through.
+        let gone = self.viewer.current.as_ref().map(|(p, _)| p.clone()).filter(|p| p.parent().is_some_and(|d| crate::explorer::same_path(d, &folder)) && listing.index_of(p).is_none());
+        // Some apps save by deleting the file and writing it again: it gets a moment to come back.
+        if let Some(p) = gone.as_ref().filter(|p| self.gone_wait.as_ref() != Some(p)) {
+            self.gone_wait = Some(p.clone());
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_FOLDER, 400, None);
+            }
+            return;
+        }
+        self.gone_wait = None;
+        let next = gone.and_then(|p| {
+            self.sync_strip_filter();
+            self.filtered_neighbour(&p, |q| listing.rank_of(q).is_some())
+        });
         if self.viewer.set_listing(listing) {
+            // (Its own rotation or edit being saved shows it itself.)
+            if self.rotating.is_none() && self.edit.is_none() && self.viewer.recheck() {
+                self.forget_exif();
+                self.listed_file_info();
+            }
             if self.viewer.index.is_none() {
                 let n = self.viewer.image_count();
-                if n == 0 {
+                if n == 0 || matches!(next, Some(None)) {
                     self.folder_watch = None;
                     self.close_to_empty();
                     return;
                 }
-                if let Some(i) = before {
+                let next = next.flatten();
+                let to = next.as_ref().and_then(|(p, _)| self.viewer.listing.as_ref()?.index_of(p));
+                if let Some(i) = to.or(before) {
                     self.viewer.index = None;
                     self.go_to(i.min(n - 1));
+                }
+                if let Some((file, false)) = next {
+                    self.show_placeholder(file);
                 }
             }
             if self.folder_watch.as_ref().is_none_or(|(f, _)| !crate::explorer::same_path(f, &folder)) {
@@ -1724,7 +1802,8 @@ impl App {
             crate::instance::Launch::Explorer => return self.new_window(Some(crate::explorer::Place::Computer)),
         };
         let Some(path) = path else { return self.new_window(None) };
-        if path.is_file() {
+        // (One on a share that doesn't answer yet opens, and says so itself.)
+        if crate::reach::ask(&path, Path::is_file) != Some(false) {
             self.open_viewer_window(path);
         }
     }
@@ -1869,13 +1948,18 @@ impl App {
 
     /// Opens Explorer on the item's folder with the item selected.
     fn reveal_path(&self, path: &Path) {
-        unsafe {
+        let path = HSTRING::from(path.as_os_str());
+        // (On a thread: a share that doesn't answer held the window for 20 s.)
+        let show = move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-            if SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+            if SHParseDisplayName(&path, None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
                 let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
                 CoTaskMemFree(Some(pidl as _));
             }
-        }
+            CoUninitialize();
+        };
+        let _ = std::thread::Builder::new().name("reveal".into()).spawn(show);
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -2204,7 +2288,14 @@ impl App {
             return;
         }
         let r = self.normal_rect;
-        let maximized = self.fullscreen.is_none() && unsafe { IsZoomed(self.hwnd).as_bool() };
+        // Full screen or minimized, it opens again as it was before that.
+        let maximized = match &self.fullscreen {
+            Some(wp) => wp.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            None => unsafe {
+                let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                IsZoomed(self.hwnd).as_bool() || (IsIconic(self.hwnd).as_bool() && GetWindowPlacement(self.hwnd, &mut wp).is_ok() && wp.flags.contains(WPF_RESTORETOMAXIMIZED))
+            },
+        };
         self.settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized });
         settings::save(&self.settings);
     }
@@ -2239,6 +2330,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if msg == WM_NCDESTROY && !app.is_null() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             crate::drivespace::forget(hwnd);
+            crate::search::stop_window(hwnd);
             if multi::count() > 0 {
                 (*app).viewer.pool.stop();
                 drop(Box::from_raw(app));
@@ -2366,11 +2458,11 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
         if settings.strip_visible { settings.strip_height } else { 0.0 },
     );
     // (An online-only file is downloaded first: `Viewer::show`.)
-    if crate::folder::online_only(p) {
+    if crate::reach::ask(p, crate::folder::online_only) != Some(false) {
         return Vec::new();
     }
     let sharp = Viewer::sharp_bucket_for(bw, bh);
-    let stamp = crate::engine::stamp(p);
+    let stamp = crate::reach::ask(p, crate::engine::stamp).unwrap_or(0);
     let mut keys = Vec::new();
     if Viewer::uses_low_tier(sharp) && crate::engine::low_tier_pays(p) {
         keys.push(Key::new(p, stamp, crate::engine::low_for(sharp)));
@@ -2527,7 +2619,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             tab_guest: None,
             drag_ghost: None,
             turns: 0,
-            saving_rotation: false,
+            rotating: None,
             rotation_saved: false,
             text_drag: None,
             caret_rect: None,
@@ -2620,6 +2712,14 @@ fn open_window(o: Opening) -> Option<*mut App> {
             pan_drag: None,
             zoom_scrub: None,
             text_size_drag: None,
+            shell_select: None,
+            gone_wait: None,
+            key_held: false,
+            click_on: None,
+            middle_on: None,
+            letting_go: false,
+            right_stopped: false,
+            notch_acc: 0.0,
             ui_scale_drag: None,
             spacing_drag: None,
             slide_drag: None,
@@ -2818,6 +2918,22 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         // that time waited 3 s for a window that never came (instance.rs).
         let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
         std::process::exit(0);
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_needs_its_title_bar_on_a_monitor() {
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let bar = |left: i32, top: i32| RECT { left, top, right: left + 1200, bottom: top + 40 };
+        assert!(bar_in(&bar(100, 100), &work));
+        assert!(bar_in(&bar(-8, -8), &work), "snapped to a corner, its frame is just outside");
+        assert!(!bar_in(&bar(1900, 100), &work), "20 px left of it");
+        assert!(!bar_in(&bar(100, 1030), &work), "under the taskbar");
+        assert!(!bar_in(&bar(100, -300), &work), "above the screen");
     }
 }
 

@@ -679,6 +679,8 @@ pub const INFO_MIN: f32 = 260.0;
 /// The explorer card's narrowest: a tad wider than the info card's, so its columns and footer fit.
 pub const EXPLORER_MIN: f32 = 450.0;
 pub const INFO_MAX: f32 = 640.0;
+/// A pane's tabs read back at launch.
+pub const MAX_TABS: usize = 250;
 
 /// Where Looker opens with no tabs to bring back, and where a new tab or Win+E opens (Settings > General).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1249,11 +1251,11 @@ pub fn parse(text: &str) -> Settings {
             "network_order" => s.network_order = order_list(v),
             "sidebar_hidden" => s.sidebar_hidden = order_list(v),
             "sidebar_added" => s.sidebar_added = order_list(v),
-            "tab" if !v.is_empty() && s.tabs.len() < 64 => s.tabs.push(v.to_string()),
+            "tab" if !v.is_empty() && s.tabs.len() < MAX_TABS => s.tabs.push(v.to_string()),
             "tab_active" => s.tab_active = v.parse().unwrap_or(0),
-            "tab2" if !v.is_empty() && s.tabs2.len() < 64 => s.tabs2.push(v.to_string()),
+            "tab2" if !v.is_empty() && s.tabs2.len() < MAX_TABS => s.tabs2.push(v.to_string()),
             "tab_active2" => s.tab_active2 = v.parse().unwrap_or(0),
-            "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+            "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(MAX_TABS).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
             "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
             "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(11),
@@ -1277,13 +1279,13 @@ pub fn parse(text: &str) -> Settings {
                 }
                 let t = &mut s.tabs_more[n - 3];
                 match what {
-                    0 if !v.is_empty() && t.0.len() < 64 => t.0.push(v.to_string()),
+                    0 if !v.is_empty() && t.0.len() < MAX_TABS => t.0.push(v.to_string()),
                     1 => t.1 = v.parse().unwrap_or(0),
-                    2 => t.2 = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+                    2 => t.2 = v.split(',').filter(|k| !k.is_empty()).take(MAX_TABS).map(|k| crate::explorer::Layout::parse(k).0).collect(),
                     _ => {}
                 }
             }
-            "tab_layouts" => s.tab_layouts = v.split(',').filter(|k| !k.is_empty()).take(64).map(|k| crate::explorer::Layout::parse(k).0).collect(),
+            "tab_layouts" => s.tab_layouts = v.split(',').filter(|k| !k.is_empty()).take(MAX_TABS).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "explorer_dates" => {
                 s.date_show_date = v.contains('d');
                 s.date_show_time = v.contains('t');
@@ -1863,6 +1865,14 @@ fn order_list(v: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn more_than_64_tabs_come_back() {
+        let text: String = (0..100).map(|i| format!("tab=C:\\{i}\ntab2=D:\\{i}\n")).collect();
+        let s = parse(&text);
+        assert_eq!((s.tabs.len(), s.tabs2.len()), (100, 100));
+        assert_eq!(s.tabs[99], r"C:\99");
+    }
 
     #[test]
     fn added_folders_follow_a_rename() {

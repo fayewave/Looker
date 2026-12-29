@@ -705,6 +705,11 @@ fn saved_note(name: &str, utf8: bool) -> String {
 }
 
 impl TextView {
+    /// What was being dragged is let go of; the text and what is selected stay.
+    pub fn drop_drag(&mut self) {
+        self.drag = None;
+    }
+
     fn read_only_note(&self) -> String {
         if self.error.is_some() {
             format!("{} couldn't be read, so it can't be saved", self.title())
@@ -1386,7 +1391,7 @@ impl TextView {
         if self.untitled > 0 {
             return Poll::Same;
         }
-        let now = disk_stamp(&self.path);
+        let now = crate::reach::ask(&self.path, disk_stamp).unwrap_or((0, 0));
         if now == (0, 0) {
             return Poll::Same;
         }
@@ -3421,17 +3426,30 @@ impl App {
         }
     }
 
-    /// Every second while a text file is up: changed on disk by something else? With no edits here it reloads
+    /// Every second while any pane shows a text file, whether or not it has the keys. Once after the last one goes, for
+    /// what was typed in its last second.
+    pub(super) fn on_text_timer(&mut self) {
+        let bands = |a: &App| a.dual.as_ref().is_some_and(|d| d.bands.iter().any(|b| b.preview.text_shown()));
+        self.text_poll();
+        if bands(self) {
+            self.for_bands(|a| a.text_poll());
+        }
+        if !self.text.shown && !bands(self) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_TEXT);
+            }
+        }
+    }
+
+    /// A text file is up: changed on disk by something else? With no edits here it reloads
     /// (the caret and scroll kept as near as they can be); with edits, the foot says so.
     pub(super) fn text_poll(&mut self) {
         // The session too, so unsaved edits survive a crash.
         self.save_session(false);
-        let Some(tv) = self.text.cur_mut() else {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_TEXT);
-            }
+        if !self.text.shown {
             return;
-        };
+        }
+        let Some(tv) = self.text.cur_mut() else { return };
         match tv.poll() {
             Poll::Same => return,
             Poll::Changed | Poll::Appended | Poll::Opened => {}

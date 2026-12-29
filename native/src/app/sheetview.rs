@@ -1180,6 +1180,11 @@ impl App {
             VK_END if ctrl => (r, c) = (lr, lc),
             VK_TAB => c = if shift { left.saturating_sub(1) } else { (right + 1).min(xlsx::MAX_COLS - 1) },
             VK_RETURN => r = if shift { top.saturating_sub(1) } else { (bottom + 1).min(xlsx::MAX_ROWS - 1) },
+            // (With a cell picked these would delete or rename the whole file.)
+            VK_DELETE | VK_F2 => {
+                self.show_toast("Looker shows spreadsheets but can't edit them", false);
+                return true;
+            }
             _ => return false,
         }
         let (r, c) = merged_top(s, r, c);

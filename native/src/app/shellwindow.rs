@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, RECT, SHANDLE_PTR, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE, WPARAM};
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CoCreateInstance, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl, IServiceProvider, IServiceProvider_Impl,
     ITypeInfo,
 };
 use windows::Win32::System::Ole::{IOleWindow_Impl, OLEMENUGROUPWIDTHS};
@@ -75,7 +75,7 @@ fn write_line(ms: u128, line: &str) {
     let _ = std::fs::write(&path, text);
 }
 
-/// A file a "Show in folder" asked to select (boxed `PathBuf` in the LPARAM).
+/// A file a "Show in folder" asked to select (boxed `PathBuf` in the LPARAM, the shell's `SVSI_` flags in the WPARAM).
 pub const WM_SHELL_SELECT: u32 = WM_APP + 26;
 
 /// The `IFolderView` service, which the shell asks the window's document for (as an `IShellView`).
@@ -145,7 +145,16 @@ impl Registered {
         if let Ok(mut f) = self.folder.lock() {
             *f = folder.to_path_buf();
         }
-        let forms = pidl_variants(folder);
+        // (A share that doesn't answer held the window for 13 s: it isn't listed until it does.)
+        let forms = crate::reach::ask(folder, |p| unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let forms = pidl_variants(p);
+            if com {
+                CoUninitialize();
+            }
+            forms
+        })
+        .unwrap_or_default();
         unsafe {
             while self.cookies.len() > forms.len().max(1) {
                 if let Some(c) = self.cookies.pop() {
@@ -183,10 +192,10 @@ impl Drop for Registered {
 }
 
 impl Window_Impl {
-    fn post_select(&self, path: PathBuf) {
+    fn post_select(&self, path: PathBuf, flags: u32) {
         let ptr = Box::into_raw(Box::new(path));
         unsafe {
-            if PostMessageW(Some(HWND(self.hwnd as _)), WM_SHELL_SELECT, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+            if PostMessageW(Some(HWND(self.hwnd as _)), WM_SHELL_SELECT, WPARAM(flags as usize), LPARAM(ptr as isize)).is_err() {
                 drop(Box::from_raw(ptr));
             }
         }
@@ -466,7 +475,7 @@ impl IShellView_Impl for Window_Impl {
         Ok(())
     }
     /// An item of the folder showing (an ID list relative to it): selected in Looker's explorer.
-    fn SelectItem(&self, item: *const ITEMIDLIST, _: u32) -> windows::core::Result<()> {
+    fn SelectItem(&self, item: *const ITEMIDLIST, flags: u32) -> windows::core::Result<()> {
         let folder = self.folder();
         unsafe {
             let parent = ILCreateFromPathW(&HSTRING::from(folder.as_os_str()));
@@ -486,7 +495,7 @@ impl IShellView_Impl for Window_Impl {
             }
             let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
             log(&format!("select {}", String::from_utf16_lossy(&buf[..len])));
-            self.post_select(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            self.post_select(PathBuf::from(String::from_utf16_lossy(&buf[..len])), flags);
         }
         Ok(())
     }

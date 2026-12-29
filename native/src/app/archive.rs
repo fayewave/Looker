@@ -1179,6 +1179,15 @@ impl App {
                 self.archive_copy();
                 return true;
             }
+            // The keys act on what's picked, never on the archive around it.
+            _ if (vk == VK_DELETE || k.is(Cmd::Delete)) && !a.selected.is_empty() => {
+                self.show_toast("Looker can't delete files inside an archive", false);
+                return true;
+            }
+            _ if k.is(Cmd::Rename) && !a.selected.is_empty() => {
+                self.show_toast("Looker can't rename files inside an archive", false);
+                return true;
+            }
             _ => return false,
         }
         self.invalidate();

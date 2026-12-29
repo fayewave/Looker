@@ -104,6 +104,8 @@ pub struct Listing {
     /// Rank of each image among *all* visible files, for the "3 / 128" counter.
     pub rank: Vec<usize>,
     pub total_files: usize,
+    /// Another number each time the files or their order change (what's worked out from them is then out of date).
+    pub order: u64,
     pub sort: Sort,
 }
 
@@ -194,6 +196,8 @@ impl Listing {
             }
         }
         self.total_files = self.files.len();
+        static ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.order = ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -250,7 +254,7 @@ pub fn list(folder: &Path, sort: Sort, showing: Option<&Path>) -> Listing {
             files.push(file_of(p.to_path_buf(), &md));
         }
     }
-    let mut l = Listing { folder: folder.to_path_buf(), broken, files, images: Vec::new(), rank: Vec::new(), total_files: 0, sort };
+    let mut l = Listing { folder: folder.to_path_buf(), broken, files, images: Vec::new(), rank: Vec::new(), total_files: 0, order: 0, sort };
     l.resort(sort);
     l
 }
@@ -258,6 +262,20 @@ pub fn list(folder: &Path, sort: Sort, showing: Option<&Path>) -> Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's worked out from the order (the strip's filter) is known to be out of date, the number of files the same.
+    #[test]
+    fn another_order_has_another_number() {
+        let mut l = listing(Sort::default());
+        let mut seen = vec![l.order];
+        l.resort(Sort { field: SortField::Size, descending: true });
+        seen.push(l.order);
+        l.rename(Path::new("img9.jpg"), Path::new("img2.jpg"));
+        seen.push(l.order);
+        l.remove(Path::new("img1.jpg"));
+        seen.push(l.order);
+        assert!(seen.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
+    }
 
     fn file(name: &str, stamp: u64, size: u64) -> File {
         File { path: PathBuf::from(name), name: HSTRING::from(name), stamp, size, created: 0, accessed: 0, supported: !name.ends_with(".txt"), cloud: false }
@@ -271,6 +289,7 @@ mod tests {
             images: Vec::new(),
             rank: Vec::new(),
             total_files: 0,
+            order: 0,
             sort,
         };
         l.resort(sort);

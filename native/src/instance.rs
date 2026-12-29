@@ -38,11 +38,24 @@ pub enum Launch {
 
 /// The command line's launch.
 pub fn launch() -> Launch {
-    let mut args = std::env::args_os().skip(1);
+    launch_of(std::env::args_os().skip(1))
+}
+
+fn launch_of(mut args: impl Iterator<Item = std::ffi::OsString>) -> Launch {
     match args.next() {
         Some(a) if a == "--explorer" => Launch::Explorer,
         Some(a) if a == "--folder" => args.next().map_or(Launch::Explorer, |p| Launch::Folder(folder_arg(&p))),
-        a => Launch::File(a.map(PathBuf::from).filter(|p| p.is_file())),
+        None => Launch::File(None),
+        Some(a) => {
+            // In full: typed in a terminal, it's from the folder that's in, which the running Looker isn't.
+            let p = folder_arg(&a);
+            let p = std::path::absolute(&p).unwrap_or(p);
+            if crate::reach::is_dir(&p) == Some(true) {
+                return Launch::Folder(p);
+            }
+            // (One on a share that doesn't answer yet opens, and says so itself.)
+            Launch::File(Some(p).filter(|p| crate::reach::ask(p, std::path::Path::is_file) != Some(false)))
+        }
     }
 }
 
@@ -86,7 +99,8 @@ pub fn claim_or_forward(launch: &Launch) -> bool {
     let start = std::time::Instant::now();
     let (mut no_window, mut refused) = (0, 0);
     // A deadline, not a count: the wait's 50 ms rounds up to the system timer's 15.6 ms ticks.
-    while start.elapsed() < std::time::Duration::from_secs(3) {
+    // (Longer for one whose window is there but busy: a second Looker would open beside it.)
+    while start.elapsed() < std::time::Duration::from_secs(if refused > 0 { 15 } else { 3 }) {
         match forward(kind, &payload) {
             Forward::Taken => return false,
             Forward::NoWindow => no_window += 1,
@@ -158,4 +172,22 @@ pub fn received(cds: &COPYDATASTRUCT) -> Option<Launch> {
         (COPYDATA_FOLDER, None) => Launch::Explorer,
         (_, p) => Launch::File(p),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_typed_in_a_terminal_are_from_its_folder() {
+        let launch = |a: &[&str]| launch_of(a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>().into_iter());
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(launch(&["Cargo.toml"]), Launch::File(Some(here.join("Cargo.toml"))));
+        assert_eq!(launch(&["src"]), Launch::Folder(here.join("src")));
+        assert_eq!(launch(&["."]), Launch::Folder(here));
+        assert_eq!(launch(&["no such file.jpg"]), Launch::File(None));
+        assert_eq!(launch(&[]), Launch::File(None));
+        assert_eq!(launch(&["--explorer"]), Launch::Explorer);
+        assert_eq!(launch(&["--folder", "C:\""]), Launch::Folder(PathBuf::from("C:\\")));
+    }
 }

@@ -20,7 +20,7 @@ pub(super) struct Preview {
     edit: Option<edit::Edit>,
     edit_pending: Option<super::edit::EditPending>,
     turns: u8,
-    saving_rotation: bool,
+    rotating: Option<PathBuf>,
     rotation_saved: bool,
     text_drag: Option<usize>,
     caret_rect: Option<D2D_RECT_F>,
@@ -77,8 +77,7 @@ impl Preview {
         pool.set_window(app.hwnd);
         pool.set_space(app.viewer.pool.output().space.clone());
         let mut viewer = Viewer::new(app.hwnd, pool);
-        viewer.anim_timer = crate::viewer::TIMER_ANIM2;
-        viewer.stale_timer = crate::viewer::TIMER_STALE2;
+        viewer.own_timers();
         viewer.set_budget(((app.settings.cache_mb as usize) << 20) / 2);
         Box::new(Preview {
             viewer,
@@ -88,7 +87,7 @@ impl Preview {
             edit: None,
             edit_pending: None,
             turns: 0,
-            saving_rotation: false,
+            rotating: None,
             rotation_saved: false,
             text_drag: None,
             caret_rect: None,
@@ -137,7 +136,7 @@ impl Preview {
         swap(&mut self.edit, &mut app.edit);
         swap(&mut self.edit_pending, &mut app.edit_pending);
         swap(&mut self.turns, &mut app.turns);
-        swap(&mut self.saving_rotation, &mut app.saving_rotation);
+        swap(&mut self.rotating, &mut app.rotating);
         swap(&mut self.rotation_saved, &mut app.rotation_saved);
         swap(&mut self.text_drag, &mut app.text_drag);
         swap(&mut self.caret_rect, &mut app.caret_rect);
@@ -178,6 +177,16 @@ impl Preview {
     /// Its folder is being watched for changes (the folder timer runs for it too).
     pub(super) fn watching(&self) -> bool {
         self.folder_watch.is_some()
+    }
+
+    /// It's on a text file (the text timer runs for it too).
+    pub(super) fn text_shown(&self) -> bool {
+        self.text.shown
+    }
+
+    /// Its unsaved text goes into the stash: its pane or the window is closing.
+    pub(super) fn close_text(&mut self) {
+        self.text.close();
     }
 
     /// Its colour space follows the window's.

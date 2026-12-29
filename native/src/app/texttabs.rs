@@ -282,6 +282,9 @@ pub(super) struct TextDocs {
     pub(super) last_find: Option<(String, bool, bool)>,
     /// The unsaved documents as last put in the stash: each one's id and version.
     session_mark: Vec<(u64, u64)>,
+    /// A document whose tab went to another pane or window, unsaved edits and all (`give_away`), and when: it's drawn
+    /// here until the Inspector has closed, but its edits are the other place's.
+    given: Option<(u64, std::time::Instant)>,
     /// Windows' spell checker, made the first time it's wanted (None inside: no checker for the language).
     pub(super) spell: Option<Option<crate::spell::Spell>>,
     /// The spell check of the lines on screen, on its own thread (started the first time it's wanted).
@@ -299,7 +302,7 @@ impl Drop for TextDocs {
 
 impl TextDocs {
     pub(super) fn new() -> TextDocs {
-        TextDocs { owner: NEXT_ID.fetch_add(1, Ordering::Relaxed), docs: Vec::new(), active: 0, viewer: None, shown: false, last_find: None, session_mark: Vec::new(), spell: None, spell_worker: None, checker: None }
+        TextDocs { owner: NEXT_ID.fetch_add(1, Ordering::Relaxed), docs: Vec::new(), active: 0, viewer: None, shown: false, last_find: None, session_mark: Vec::new(), given: None, spell: None, spell_worker: None, checker: None }
     }
 
     pub(super) fn cur(&self) -> Option<&TextView> {
@@ -314,6 +317,69 @@ impl TextDocs {
         // (Not read yet: nothing of this one's in it.)
         if let Some(all) = STASH.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             all.iter_mut().filter(|s| s.owner == self.owner).for_each(|s| s.owner = 0);
+        }
+    }
+
+    /// Puts its unsaved edits in the stash and writes it, when they changed since last time (`force`: whatever).
+    pub(super) fn stash(&mut self, force: bool) {
+        let given = self.given.map(|g| g.0);
+        let unsaved = || self.docs.iter().filter(|d| Some(d.id) != given && d.dirty() && !(d.untitled > 0 && d.is_empty()));
+        let mark: Vec<(u64, u64)> = unsaved().map(|d| (d.id, d.session_version())).collect();
+        if mark == self.session_mark && !(force && !mark.is_empty()) {
+            return;
+        }
+        let Some(dir) = session_dir() else { return };
+        let mine: Vec<Stash> = unsaved()
+            .map(|d| Stash {
+                owner: self.owner,
+                id: d.id,
+                path: d.path.clone(),
+                untitled: d.untitled,
+                text: Arc::new(d.units().to_vec()),
+                encoding: d.saved_as().0,
+                eol: d.saved_as().1,
+                caret: d.edit_caret(),
+                disk: Some(d.edited_from()),
+            })
+            .collect();
+        // (Numbered while the stash is held, so a later number always has the later contents.)
+        let (all, seq) = with_stash(|all| {
+            all.retain(|s| s.owner != self.owner);
+            all.extend(mine);
+            (all.clone(), SESSION_GEN.fetch_add(1, Ordering::Relaxed) + 1)
+        });
+        // Writing a big buffer (a 30 MB log: ~75 ms) on its own thread, every second while typing; closing the
+        // window writes at once, after any write still going.
+        if force {
+            write_stash(&dir, &all, seq);
+        } else {
+            std::thread::spawn(move || write_stash(&dir, &all, seq));
+        }
+        self.session_mark = mark;
+    }
+
+    /// Going away (its window or its pane closes): the unsaved edits stay in the stash, for wherever the file opens next.
+    pub(super) fn close(&mut self) {
+        self.stash(true);
+        self.release();
+    }
+
+    /// The tab showing `path` is moving to another pane or window: its unsaved edits are that one's to open.
+    pub(super) fn give_away(&mut self, path: &Path) {
+        let Some(id) = self.docs.iter().find(|d| d.untitled == 0 && d.path == path && d.dirty()).map(|d| d.id) else { return };
+        self.stash(true);
+        with_stash(|all| all.iter_mut().filter(|s| s.owner == self.owner && s.id == id).for_each(|s| s.owner = 0));
+        self.given = Some((id, std::time::Instant::now()));
+    }
+
+    /// A document given away goes once another file shows here, or the Inspector is open again (`open`, a moment after).
+    fn drop_given(&mut self, moved_on: bool, open: bool) {
+        let Some((id, at)) = self.given else { return };
+        if moved_on || (open && at.elapsed().as_secs() >= 1) {
+            self.given = None;
+            self.docs.retain(|d| d.id != id);
+            self.active = 0;
+            self.viewer = None;
         }
     }
 
@@ -340,7 +406,7 @@ impl TextDocs {
 
     /// The other documents with unsaved edits, here or left by a window that has closed: id and name.
     fn unsaved(&self) -> Vec<(u64, String)> {
-        let mut out: Vec<(u64, String)> = self.docs.iter().enumerate().filter(|(i, d)| *i != self.active && d.dirty()).map(|(_, d)| (d.id, d.title())).collect();
+        let mut out: Vec<(u64, String)> = self.docs.iter().enumerate().filter(|(i, d)| *i != self.active && d.dirty() && self.given.is_none_or(|g| g.0 != d.id)).map(|(_, d)| (d.id, d.title())).collect();
         with_stash(|all| out.extend(all.iter().filter(|s| s.owner == 0).map(|s| (s.id, s.title()))));
         out
     }
@@ -387,6 +453,7 @@ impl App {
         let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| self.placeholder.is_none() && text_ext(p)).map(Path::to_path_buf);
         let was_shown = self.text.shown;
         self.text.shown = want.is_some();
+        self.text.drop_given(want != self.text.viewer, !self.preview_closed());
         if want != self.text.viewer {
             self.text.viewer = want.clone();
             if let Some(p) = want {
@@ -398,14 +465,12 @@ impl App {
             }
         }
         if self.text.shown != was_shown {
-            unsafe {
-                if self.text.shown {
+            if self.text.shown {
+                // (`on_text_timer` stops it, once no pane shows a text file.)
+                unsafe {
                     SetTimer(Some(self.hwnd), super::textview::TIMER_TEXT, 1000, None);
-                } else {
-                    let _ = KillTimer(Some(self.hwnd), super::textview::TIMER_TEXT);
                 }
-            }
-            if !self.text.shown {
+            } else {
                 self.text_blur();
             }
         }
@@ -426,49 +491,17 @@ impl App {
         id
     }
 
-    /// The window is closing: unsaved edits go into the stash (nothing is written to the files themselves, as
-    /// Notepad does).
-    pub(super) fn close_text(&mut self) {
-        self.save_session(true);
-        self.text.release();
+    /// The window is closing: every pane's unsaved edits go into the stash (nothing is written to the files themselves,
+    /// as Notepad does).
+    pub(super) fn close_texts(&mut self) {
+        self.text.close();
+        for b in self.dual.iter_mut().flat_map(|d| d.bands.iter_mut()) {
+            b.preview.close_text();
+        }
     }
 
-    /// Puts this window's unsaved edits in the stash and writes it, when they changed since last time (`force`:
-    /// whatever).
     pub(super) fn save_session(&mut self, force: bool) {
-        let unsaved = || self.text.docs.iter().filter(|d| d.dirty() && !(d.untitled > 0 && d.is_empty()));
-        let mark: Vec<(u64, u64)> = unsaved().map(|d| (d.id, d.session_version())).collect();
-        if mark == self.text.session_mark && !(force && !mark.is_empty()) {
-            return;
-        }
-        let Some(dir) = session_dir() else { return };
-        let mine: Vec<Stash> = unsaved()
-            .map(|d| Stash {
-                owner: self.text.owner,
-                id: d.id,
-                path: d.path.clone(),
-                untitled: d.untitled,
-                text: Arc::new(d.units().to_vec()),
-                encoding: d.saved_as().0,
-                eol: d.saved_as().1,
-                caret: d.edit_caret(),
-                disk: Some(d.edited_from()),
-            })
-            .collect();
-        // (Numbered while the stash is held, so a later number always has the later contents.)
-        let (all, seq) = with_stash(|all| {
-            all.retain(|s| s.owner != self.text.owner);
-            all.extend(mine);
-            (all.clone(), SESSION_GEN.fetch_add(1, Ordering::Relaxed) + 1)
-        });
-        // Writing a big buffer (a 30 MB log: ~75 ms) on its own thread, every second while typing; closing the
-        // window writes at once, after any write still going.
-        if force {
-            write_stash(&dir, &all, seq);
-        } else {
-            std::thread::spawn(move || write_stash(&dir, &all, seq));
-        }
-        self.text.session_mark = mark;
+        self.text.stash(force);
     }
 
     // --- Documents ----------------------------------------------------------------------------------
@@ -585,7 +618,7 @@ impl App {
             let n = self.text.next_untitled();
             self.text.docs.push(s.open(n, &self.font_spec()));
         }
-        let ids: Vec<u64> = self.text.docs.iter().filter(|d| d.dirty() && !d.read_only).map(|d| d.id).collect();
+        let ids: Vec<u64> = self.text.docs.iter().filter(|d| d.dirty() && !d.read_only && self.text.given.is_none_or(|g| g.0 != d.id)).map(|d| d.id).collect();
         let (mut saved, mut left, mut failed) = (Vec::new(), Vec::new(), None);
         for id in ids {
             let Some(i) = self.text.docs.iter().position(|d| d.id == id) else { continue };

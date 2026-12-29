@@ -763,6 +763,8 @@ pub(super) struct Explorer {
     pub(super) device_open: Option<(PathBuf, PathBuf)>,
     /// A file to select once the folder showing is listed ("Show in folder" from another app).
     pub(super) reveal_next: Option<PathBuf>,
+    /// The others to select with it (several files shown in their folder at once).
+    pub(super) reveal_with: Vec<PathBuf>,
     /// Looker's window in the shell's list of folder windows (`shellwindow.rs`), while folders open in Looker: once
     /// per folder its panes show (every pane, not only the one with the keys: a "Show in folder" for the other
     /// pane's folder went unfound, relaunched it and hung its caller 20 s). Stays with the window's `Explorer`
@@ -995,7 +997,16 @@ pub(super) struct Explorer {
 
 impl Explorer {
     /// Keeps tabs just closed for Ctrl+Shift+T, the last 25 closings.
-    fn remember_closed(&mut self, gone: Vec<(usize, TabState)>) {
+    /// The other files shown in the folder with the one just selected are selected too.
+    fn select_with(&mut self) {
+        for p in std::mem::take(&mut self.reveal_with) {
+            if self.index_of(&p).is_some() {
+                self.selected.insert(explorer::norm(&p));
+            }
+        }
+    }
+
+    pub(super) fn remember_closed(&mut self, gone: Vec<(usize, TabState)>) {
         if gone.is_empty() {
             return;
         }
@@ -1042,6 +1053,7 @@ impl Explorer {
             search: None,
             device_open: None,
             reveal_next: None,
+            reveal_with: Vec::new(),
             shell_windows: Vec::new(),
             reveal: None,
             scroll: 0.0,
@@ -2448,6 +2460,7 @@ impl App {
             let came_from = e.came_from.take();
             let current = self.viewer.current.as_ref().map(|(p, _)| p.clone());
             let reveal = e.reveal_next.take();
+            let shown = reveal.is_some();
             // (Its own row when it's in a folder open in the list, else the folder here that it's in.)
             let came_from = came_from.and_then(|c| c.ancestors().find(|a| e.index_of(a).is_some()).map(Path::to_path_buf));
             let target = [reveal, current, came_from].into_iter().flatten().find(|c| e.index_of(c).is_some());
@@ -2457,6 +2470,9 @@ impl App {
             }
             e.anchor = target.clone();
             e.cursor = target;
+            if shown {
+                e.select_with();
+            }
         } else if let Some(r) = e.reveal_next.take().filter(|r| e.index_of(r).is_some()) {
             // A tab brought forward re-lists as a refresh: "Show in folder" into a tab behind still selects its file
             // (not the tab's old selection).
@@ -2464,6 +2480,7 @@ impl App {
             e.selected = [explorer::norm(&r)].into();
             e.anchor = Some(r.clone());
             e.cursor = Some(r);
+            e.select_with();
         } else if let Some(c) = e.cursor.clone() {
             if e.index_of(&c).is_none() {
                 e.cursor = None;
@@ -5399,10 +5416,21 @@ impl App {
     /// pane with the keys' tab in front, another pane's tab in front (that pane takes the keys), a tab behind in the
     /// pane with the keys, a tab behind in another pane (that pane and tab come forward). Nowhere: the folder opens
     /// in the pane with the keys.
-    pub(super) fn reveal_from_shell(&mut self, file: PathBuf) {
+    /// `more`: along with the file asked for just before it.
+    pub(super) fn reveal_from_shell(&mut self, file: PathBuf, more: bool) {
         let Some(dir) = file.parent().map(Path::to_path_buf) else { return };
         self.bring_folder_forward(&dir);
         let here = self.explorer.folder().is_some_and(|f| explorer::same_path(&f, &dir));
+        let first = self.shell_select.replace((dir.clone(), Instant::now()));
+        if more && here && first.is_some_and(|(d, at)| explorer::same_path(&d, &dir) && at.elapsed().as_secs() < 2) {
+            self.explorer.reveal_with.push(file);
+            if self.explorer.reveal_next.is_none() {
+                self.explorer.select_with();
+            }
+            self.invalidate();
+            return;
+        }
+        self.explorer.reveal_with.clear();
         if here {
             // (A filter that hides it goes.)
             let e = &mut self.explorer;
@@ -5629,10 +5657,19 @@ impl App {
     }
 
     pub(super) fn close_tab(&mut self, i: usize) {
+        self.close_tab_as(i, true);
+    }
+
+    /// Tab `i` has gone to another window: nothing for Ctrl+Shift+T to open again.
+    pub(super) fn leave_tab(&mut self, i: usize) {
+        self.close_tab_as(i, false);
+    }
+
+    fn close_tab_as(&mut self, i: usize, keep: bool) {
         let n = self.explorer.tabs.len();
         // A pane's last tab closes the pane (two showing).
         if n == 1 && i == 0 && self.dual_on() {
-            self.close_live_pane();
+            self.close_live_pane(keep);
             return;
         }
         if n == 1 && i == 0 && !self.view_only {
@@ -5652,7 +5689,9 @@ impl App {
         let e = &mut self.explorer;
         e.strip.animate();
         let gone = e.tabs.remove(i);
-        e.remember_closed(vec![(i, gone)]);
+        if keep {
+            e.remember_closed(vec![(i, gone)]);
+        }
         if i == e.active_tab {
             // Its right neighbour comes to the front, else its left.
             let heir = i.min(e.tabs.len() - 1);
@@ -5758,7 +5797,13 @@ impl App {
             self.save_tabs();
         }
         // A photo in it opens from where it is now.
+        let renamed = from.parent().zip(to.parent()).is_some_and(|(a, b)| explorer::same_path(a, b));
         let photo = |a: &mut App| {
+            // The file itself renamed: it stays up under its new name.
+            let shown = a.placeholder.as_ref().map(|p| p.path.as_path()).into_iter().chain(a.current_path()).find(|c| explorer::same_path(c, from)).map(Path::to_path_buf);
+            if let Some(was) = shown.filter(|_| renamed) {
+                return a.photo_renamed(&was, to);
+            }
             let now = a.current_path().filter(|c| !explorer::same_path(c, from)).and_then(|c| explorer::rebase(c, from, to));
             if let Some(now) = now {
                 a.open(now);
@@ -7489,6 +7534,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.search, &mut b.search);
     std::mem::swap(&mut a.device_open, &mut b.device_open);
     std::mem::swap(&mut a.reveal_next, &mut b.reveal_next);
+    std::mem::swap(&mut a.reveal_with, &mut b.reveal_with);
     std::mem::swap(&mut a.reveal, &mut b.reveal);
     std::mem::swap(&mut a.scroll, &mut b.scroll);
     std::mem::swap(&mut a.anim, &mut b.anim);

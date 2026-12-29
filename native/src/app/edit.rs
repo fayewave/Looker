@@ -21,6 +21,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use super::actions::{Choice, DialogKind};
 use super::*;
 use crate::photoedit::{self, Params};
 
@@ -149,6 +150,8 @@ pub(super) struct Edit {
     pub focus: Option<Hit>,
     pub focus_visible: bool,
     pub saving: bool,
+    /// The window closes once it's saved (`ask_edit_close`).
+    pub close_after: bool,
     /// Where the last frame put the image: its middle on screen and DIPs per image pixel.
     centre: (f32, f32),
     k: f32,
@@ -589,6 +592,7 @@ impl App {
             focus: None,
             focus_visible: false,
             saving: false,
+            close_after: false,
             centre: (0.0, 0.0),
             k: 1.0,
             view: crate::motion::Ease::at([1.0, 0.0, 0.0]),
@@ -767,12 +771,66 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn on_edited(&mut self, path: PathBuf, out: Result<PathBuf, String>, copy: bool) {
-        if let Some(e) = &mut self.edit {
-            e.saving = false;
+    /// Closing with an edit not saved: Save, Don't save or Cancel. Returns whether the close waits.
+    pub(super) fn ask_edit_close(&mut self) -> bool {
+        let Some(e) = self.edit.as_mut().filter(|e| e.saving || e.changed()) else { return false };
+        if e.saving {
+            e.close_after = true;
+            return true;
         }
+        if self.dialog.is_some() {
+            return true;
+        }
+        let name = file_name(&e.path);
+        let (save, body) = if photoedit::writable(&e.path) {
+            ("Save", format!("Do you want to save your edit to {name}?"))
+        } else {
+            ("Save a copy", format!("Do you want to save your edit of {name}? Looker can't save over this file, so it makes a copy."))
+        };
+        let buttons = vec![ui::DialogButton::new(save, Choice::Confirm), ui::DialogButton::new("Don't save", Choice::Discard), ui::DialogButton::new("Cancel", Choice::Cancel)];
+        self.pressed = None;
+        self.open_dialog_ui(DialogKind::EditClose, ui::Dialog::new("Looker".into(), body, buttons, 0, false));
+        true
+    }
+
+    pub(super) fn edit_close_answer(&mut self, choice: Choice) {
+        match choice {
+            Choice::Confirm => {
+                let Some(e) = &mut self.edit else { return };
+                e.close_after = true;
+                let copy = !photoedit::writable(&e.path);
+                self.edit_save(copy);
+                // (Nothing to save after all.)
+                if let Some(e) = self.edit.as_mut().filter(|e| !e.saving) {
+                    e.close_after = false;
+                }
+            }
+            Choice::Discard => {
+                self.cancel_edit();
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            _ => reopen::forget(),
+        }
+    }
+
+    pub(super) fn on_edited(&mut self, path: PathBuf, out: Result<PathBuf, String>, copy: bool) {
+        let close = self.edit.as_mut().is_some_and(|e| {
+            e.saving = false;
+            std::mem::take(&mut e.close_after)
+        });
         match out {
-            Err(e) => self.show_toast(format!("Couldn't save: {e}"), false),
+            Ok(_) if close => {
+                self.edit = None;
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            Err(e) => {
+                reopen::forget();
+                self.show_toast(format!("Couldn't save: {e}"), false);
+            }
             Ok(out) => {
                 self.edit = None;
                 self.pressed = None;
@@ -1356,6 +1414,26 @@ impl App {
 
     /// Edit mode's input: the crop's handles, the sliders, the panel's buttons and keys. None lets the window's
     /// own handling run (painting, hover, the title bar).
+    /// The mouse was taken mid-press (Alt+Tab, another button): what was dragged stays where it got to, as one step.
+    pub(super) fn edit_capture_lost(&mut self) {
+        if !self.pressed.is_some_and(is_edit_hit) {
+            return;
+        }
+        self.pressed = None;
+        if let Some(e) = &mut self.edit {
+            if e.resizing() {
+                e.glide = true;
+            }
+            e.drag = None;
+            e.curve_drag = None;
+            e.before = e.before_key;
+            if let Some(b) = e.press.take() {
+                e.record(b, None);
+            }
+        }
+        self.invalidate();
+    }
+
     pub(super) fn edit_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         self.edit.as_ref()?;
         if self.dialog.is_some() || self.menu.is_some() {

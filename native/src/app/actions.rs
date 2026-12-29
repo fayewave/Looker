@@ -58,6 +58,8 @@ pub(super) enum DialogKind {
     TextClose(u64),
     /// Closing the window with the info card's edits unsaved: Save, Don't save, Cancel.
     InfoClose,
+    /// Closing the window during a photo edit: Save (or Save a copy), Don't save, Cancel.
+    EditClose,
     /// The info card's Discard all.
     InfoDiscard,
     /// A preset page's Rename and Delete, for the preset at this place in the list (`presets.rs`).
@@ -115,7 +117,7 @@ impl App {
     // --- Rotation preview ---------------------------------------------------------------------------
 
     pub(super) fn can_rotate(&self) -> bool {
-        !self.saving_rotation
+        self.rotating.is_none()
             && self.placeholder.is_none()
             && !self.current_path().is_some_and(crate::explorer::is_recycled)
             && self.viewer.current_entry().is_some_and(|e| {
@@ -140,12 +142,12 @@ impl App {
     /// Bakes the preview into the file. The turned preview stays up until the re-decode of the saved file
     /// lands, so nothing flips back in between.
     pub(super) fn save_rotation(&mut self) {
-        if self.turns == 0 || self.saving_rotation {
+        if self.turns == 0 || self.rotating.is_some() {
             return;
         }
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         let degrees = self.turns as i32 * 90;
-        self.saving_rotation = true;
+        self.rotating = Some(path.clone());
         self.invalidate();
         fileops::spawn(self.hwnd, false, move || {
             let r = fileops::rotate(&path, degrees);
@@ -156,19 +158,34 @@ impl App {
         });
     }
 
-    fn on_rotated(&mut self, path: PathBuf, ok: bool) {
-        self.saving_rotation = false;
+    /// This preview's part of `on_rotated`.
+    fn rotated(&mut self, path: &Path, ok: bool) {
+        let mine = self.rotating.as_deref() == Some(path);
+        if mine {
+            self.rotating = None;
+        }
         if !ok {
-            self.show_toast("Couldn't save rotation", false);
             return;
         }
+        // Renamed while it was being saved: still the photo up, turned (moving on to another drops the turn).
+        let path = if mine && self.turns != 0 { self.current_path().unwrap_or(path).to_path_buf() } else { path.to_path_buf() };
         let stamp = self.viewer.listing.as_mut().and_then(|l| l.refresh(&path)).unwrap_or_else(|| crate::engine::stamp(&path));
         self.viewer.forget(&path);
         if self.current_path() == Some(path.as_path()) {
-            self.rotation_saved = true;
+            self.rotation_saved = mine;
             let out = self.viewer.show(path, stamp, self.gfx.as_ref());
             self.apply(out);
             self.current_changed();
+        }
+    }
+
+    /// A rotation was saved, or couldn't be: every preview showing the file takes it, wherever the keys are by now.
+    fn on_rotated(&mut self, path: PathBuf, ok: bool) {
+        self.rotated(&path, ok);
+        self.for_bands(|a| a.rotated(&path, ok));
+        if !ok {
+            self.show_toast("Couldn't save rotation", false);
+            return;
         }
         self.show_toast("Rotation saved", false);
     }
@@ -341,23 +358,26 @@ impl App {
 
     pub(super) fn on_renamed(&mut self, from: PathBuf, to: Result<PathBuf, String>) {
         match to {
-            Ok(to) if to != from => {
-                self.info_moved(&from, &to);
-                self.viewer.renamed(&from, &to);
-                self.video_renamed(&from, &to); // plays on under its new name, not from the start
-                // The covering file keeps covering under its new name.
-                if let Some(p) = self.placeholder.as_mut().filter(|p| p.path == from) {
-                    p.path = to.clone();
-                    self.file_title(&to);
-                }
-                if self.current_path() == Some(to.as_path()) {
-                    self.current_changed();
-                }
-                self.invalidate();
-            }
+            Ok(to) if to != from => self.photo_renamed(&from, &to),
             Ok(_) => {}
             Err(e) => self.show_tab_toast(e, false),
         }
+    }
+
+    /// This preview goes on showing a file under its new name.
+    pub(super) fn photo_renamed(&mut self, from: &Path, to: &Path) {
+        self.info_moved(from, to);
+        self.viewer.renamed(from, to);
+        self.video_renamed(from, to); // plays on under its new name, not from the start
+        // The covering file keeps covering under its new name.
+        if let Some(p) = self.placeholder.as_mut().filter(|p| p.path == from) {
+            p.path = to.to_path_buf();
+            self.file_title(to);
+        }
+        if self.current_path() == Some(to) {
+            self.current_changed();
+        }
+        self.invalidate();
     }
 
     // --- Dialog plumbing ----------------------------------------------------------------------------
@@ -695,6 +715,9 @@ impl App {
         if let DialogKind::InfoClose = kind {
             return self.info_close_answer(choice);
         }
+        if let DialogKind::EditClose = kind {
+            return self.edit_close_answer(choice);
+        }
         if let DialogKind::PresetUnsaved(list, then) = kind {
             return self.preset_leave_answer(list, then, choice);
         }
@@ -702,7 +725,7 @@ impl App {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::PresetUnsaved(..) => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::EditClose | DialogKind::PresetUnsaved(..) => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
@@ -803,11 +826,19 @@ impl App {
             self.show_toast("Couldn't delete", false);
             return;
         }
+        // The other columns' previews showing it move on too.
+        if !self.other_band {
+            self.for_bands(|a| {
+                if a.current_path() == Some(path.as_path()) || a.placeholder.as_ref().is_some_and(|p| p.path == path) {
+                    a.on_recycled(path.clone(), true);
+                }
+            });
+        }
         // The covering file: the strip's next file takes its place when the strip lists them all, else the
         // photo underneath comes back.
         if self.placeholder.as_ref().is_some_and(|p| p.path == path) {
             let rank = self.viewer.listing.as_ref().and_then(|l| l.rank_of(&path)).filter(|_| self.strip_lists_all()).and_then(|r| self.strip_cell_of(r));
-            self.viewer.remove(&path, self.gfx.as_ref());
+            self.viewer.remove(&path, None, self.gfx.as_ref());
             self.placeholder = None;
             self.sync_strip_filter();
             let n = self.strip_len();
@@ -818,14 +849,27 @@ impl App {
             self.invalidate();
             return;
         }
+        let mut next = None;
         if self.current_path() == Some(path.as_path()) {
+            // With a filter on, the next file it lets through, not one it hides.
+            self.sync_strip_filter();
+            next = self.filtered_neighbour(&path, |_| true);
             self.begin_navigation();
         }
-        match self.viewer.remove(&path, self.gfx.as_ref()) {
+        if let Some(None) = next {
+            self.viewer.remove(&path, None, self.gfx.as_ref());
+            return self.close_to_empty();
+        }
+        let next = next.flatten();
+        let photo = next.as_ref().filter(|n| n.1).map(|n| n.0.as_path());
+        match self.viewer.remove(&path, photo, self.gfx.as_ref()) {
             Removed::Other => self.invalidate(),
             Removed::Current(out) => {
                 self.apply(out);
                 self.current_changed();
+                if let Some((file, false)) = next {
+                    self.show_placeholder(file);
+                }
             }
             Removed::Emptied => self.close_to_empty(),
         }
@@ -850,7 +894,14 @@ impl App {
                 // (Refused too: `release_watchers` ended watches this starts again.)
                 self.explorer_refresh();
             }
-            Done::Renamed { from, to } => self.on_renamed(from, to),
+            Done::Renamed { from, to } => {
+                if let Some(to) = to.as_ref().ok().filter(|to| **to != from) {
+                    self.explorer.tags.moved(&from, to);
+                    self.explorer.history.moved(&from, to);
+                    self.tabs_moved(&from, to);
+                }
+                self.on_renamed(from, to);
+            }
             Done::Wallpaper { ok } => self.show_toast(if ok { "Wallpaper set" } else { "Couldn't set the wallpaper" }, false),
             Done::Copied { path, image } => {
                 if clipboard::set_image(self.hwnd, &path, image.as_ref()) {

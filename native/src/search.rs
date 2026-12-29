@@ -57,6 +57,18 @@ pub fn stop_pane(hwnd: HWND, key: u64) {
     }
 }
 
+/// The window has closed: its panes' searches stop.
+pub fn stop_window(hwnd: HWND) {
+    if let Ok(mut r) = RUNNING.lock() {
+        r.retain(|((w, _), stop)| {
+            if *w == hwnd.0 as isize {
+                stop.store(true, Ordering::Relaxed);
+            }
+            *w != hwnd.0 as isize
+        });
+    }
+}
+
 /// A new search for a pane, its last one stopped: what will stop this one.
 fn begin(hwnd: HWND, key: u64) -> Arc<AtomicBool> {
     stop_pane(hwnd, key);

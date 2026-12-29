@@ -33,12 +33,13 @@ use crate::pages::Layout;
 
 pub const TIMER_SETTLE: usize = 4;
 pub const TIMER_ANIM: usize = 3;
-/// The second preview's viewer's animation timer (app/previews.rs).
-pub const TIMER_ANIM2: usize = 20;
 /// The previous file's picture, kept up while the next one decodes, goes after `STALE_MS` (each viewer its own).
 pub const TIMER_STALE: usize = 21;
-pub const TIMER_STALE2: usize = 22;
+/// The timers of every other preview's viewer (`Viewer::own_timers`): three each from here up, never used twice.
+pub const OWN_TIMERS: usize = 0x10000;
 const STALE_MS: u32 = 400;
+/// A file that couldn't be read is tried again this long after, when it's opened again or its folder changes.
+const TRY_AGAIN: Duration = Duration::from_secs(2);
 const BURST_WINDOW: Duration = Duration::from_millis(200);
 const LOW_SETTLE: Duration = Duration::from_millis(50);
 const SHARP_SETTLE: Duration = Duration::from_millis(120);
@@ -191,6 +192,8 @@ pub struct Outcome {
     /// A new image is on screen: reset the zoom to fit this native size.
     pub reset_view: Option<(u32, u32)>,
     pub redraw: bool,
+    /// The picture was replaced at the zoom it has: it may need a sharper decode.
+    pub sharpen: bool,
 }
 
 impl Outcome {
@@ -199,6 +202,7 @@ impl Outcome {
             self.reset_view = o.reset_view;
         }
         self.redraw |= o.redraw;
+        self.sharpen |= o.sharpen;
     }
 }
 
@@ -295,7 +299,13 @@ pub struct Viewer {
     deferred: Vec<(Key, Instant)>,
     /// The preload window last scheduled, for deciding whether a finished preload is still wanted.
     window: HashSet<Key>,
-    failed: HashMap<(PathBuf, u64), String>,
+    failed: HashMap<(PathBuf, u64), Failure>,
+    /// Photos with a picture up whose sharper decode failed: they stay as sharp as they got until opened again.
+    stuck: HashSet<(PathBuf, u64)>,
+    /// The current file was rewritten (`recheck`): its new picture takes the old one's place, at the zoom it has.
+    in_place: bool,
+    /// The current file's size as the last listing had it.
+    size_was: Option<u64>,
     /// Photos whose tiled full-size upload failed (out of GPU memory): zoom stops at the biggest single bitmap.
     untiled: HashSet<(PathBuf, u64)>,
     pub listing: Option<Listing>,
@@ -310,8 +320,9 @@ pub struct Viewer {
     pub anim_frame: usize,
     /// Its animation timer's id: each preview's viewer has its own.
     pub anim_timer: usize,
-    /// Its stale-picture timer's id (`TIMER_STALE`/`TIMER_STALE2`).
+    /// Its stale-picture timer's id, and its settle timer's.
     pub stale_timer: usize,
+    pub settle_timer: usize,
     /// Space stopped the animation on its current frame.
     anim_paused: bool,
     forward: bool,
@@ -334,6 +345,9 @@ impl Viewer {
             deferred: Vec::new(),
             window: HashSet::new(),
             failed: HashMap::new(),
+            stuck: HashSet::new(),
+            in_place: false,
+            size_was: None,
             listing: None,
             index: None,
             current: None,
@@ -343,12 +357,20 @@ impl Viewer {
             anim_frame: 0,
             anim_timer: TIMER_ANIM,
             stale_timer: TIMER_STALE,
+            settle_timer: TIMER_SETTLE,
             anim_paused: false,
             forward: true,
             last_nav: None,
             sharp: engine::bucket_for(LOW_DIM),
             fit_box: (LOW_DIM, LOW_DIM),
         }
+    }
+
+    /// Timers of its own, for a preview beside the window's first one (sharing them, two of these stopped each other's).
+    pub fn own_timers(&mut self) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(OWN_TIMERS);
+        let n = NEXT.fetch_add(3, Ordering::Relaxed);
+        (self.anim_timer, self.stale_timer, self.settle_timer) = (n, n + 1, n + 2);
     }
 
     /// Decodes submitted before the viewer existed (the launch image, from `main`).
@@ -430,7 +452,13 @@ impl Viewer {
         self.last_nav = Some(now);
         self.current = Some((path.clone(), stamp));
         self.fetch = None;
-        self.error = self.failed.get(&(path.clone(), stamp)).cloned();
+        let id = (path.clone(), stamp);
+        self.stuck.remove(&id);
+        self.in_place = false;
+        if self.failed.get(&id).is_some_and(Failure::may_pass) {
+            self.failed.remove(&id); // locked by another app, still being copied: it may open now
+        }
+        self.error = self.failed.get(&id).map(|f| f.why.clone());
         if self.error.is_some() {
             self.shown = None; // "Can't display", not the previous photo
         }
@@ -488,7 +516,7 @@ impl Viewer {
     /// may have come down since).
     fn online_only(&self, path: &Path) -> bool {
         let listed = self.listing.as_ref().zip(self.index).and_then(|(l, i)| l.images.get(i)).filter(|e| e.path == path);
-        listed.is_none_or(|e| e.cloud) && crate::folder::online_only(path)
+        listed.is_none_or(|e| e.cloud) && crate::reach::ask(path, crate::folder::online_only).unwrap_or(false)
     }
 
     /// The current file isn't on this PC yet (or couldn't be downloaded): nothing may open it.
@@ -528,10 +556,49 @@ impl Viewer {
         if Some(listing.folder.as_path()) != cur.parent() {
             return false;
         }
+        self.size_was = self.listing.as_ref().zip(self.index).and_then(|(l, i)| l.images.get(i)).filter(|e| &e.path == cur).map(|e| e.size);
         self.index = listing.index_of(cur);
         self.listing = Some(listing);
         self.schedule_preloads();
         true
+    }
+
+    /// After a new listing: the current file is decoded again if it was rewritten since it was read (saved in another
+    /// app, or only half copied then), or if it couldn't be read. The picture up stays until the new one lands. Whether
+    /// the file was rewritten.
+    pub fn recheck(&mut self) -> bool {
+        let was = self.size_was.take();
+        let (Some((cur, stamp)), Some(l), Some(i)) = (self.current.clone(), self.listing.as_mut(), self.index) else { return false };
+        let Some(e) = l.images.get(i).filter(|e| !e.cloud && self.fetch.is_none()) else { return false };
+        let (path, mut now, mut size) = (e.path.clone(), e.stamp, e.size);
+        if now != stamp || was.is_some_and(|w| w != size) {
+            // (A folder's own record of a file can be behind the file's.)
+            now = l.refresh(&path).unwrap_or(now);
+            size = l.images.get(i).map_or(size, |e| e.size);
+        }
+        let rewritten = now != stamp || was.is_some_and(|w| w != size);
+        let again = self.failed.get(&(cur.clone(), stamp)).is_some_and(Failure::may_pass);
+        if !rewritten && !again {
+            return false;
+        }
+        self.forget(&cur);
+        self.deferred.clear();
+        if let Some(s) = self.shown.clone().filter(|s| now == stamp && s.key.path == cur) {
+            // The same write time over other contents: what's up is an old one all the same.
+            self.shown = Some(Rc::new(s.rekeyed(Key::new(&cur, !now, s.key.bucket))));
+        }
+        self.current = Some((cur.clone(), now));
+        self.in_place = true;
+        self.request(Key::new(&cur, now, self.sharp), Duration::ZERO);
+        rewritten
+    }
+
+    /// The current file was rewritten with the same picture in it (its details were saved): the decodes stand.
+    pub fn same_picture(&mut self, path: &Path, stamp: u64) {
+        self.rekey(path, path, Some(stamp));
+        if let Some((_, s)) = self.current.as_mut().filter(|(p, _)| p == path) {
+            *s = stamp;
+        }
     }
 
     /// The decode cache's memory budget (Settings).
@@ -543,6 +610,7 @@ impl Viewer {
     pub fn clear_cache(&mut self) {
         self.cache.clear();
         self.failed.clear();
+        self.stuck.clear();
     }
 
     /// The colour space changed (colour.rs): every decode is for the old one. Decodes the current image again;
@@ -574,13 +642,14 @@ impl Viewer {
             self.cache.remove(&k);
         }
         self.failed.retain(|(p, _), _| p != path);
+        self.stuck.retain(|(p, _)| p != path);
     }
 
     /// The file crashed its decode host after its first picture was up (a document's later page): it's "Can't display" from
     /// now on, its decodes dropped. Whether it's the current one.
     pub fn set_aside(&mut self, path: &Path, stamp: u64, why: &str) -> bool {
         self.forget(path);
-        self.failed.insert((path.to_path_buf(), stamp), why.to_string());
+        self.failed.insert((path.to_path_buf(), stamp), Failure { why: why.to_string(), at: Instant::now(), crashed: true });
         let current = self.current.as_ref().is_some_and(|(p, s)| p == path && *s == stamp);
         if current {
             self.shown = None;
@@ -592,33 +661,24 @@ impl Viewer {
     /// A file was renamed: its decodes move to the new name, so the pixels on screen stay put and nothing is
     /// decoded again, and the folder re-sorts with the current image still current.
     pub fn renamed(&mut self, from: &Path, to: &Path) {
-        let mut moved: Vec<(Rc<Entry>, Rc<Entry>)> = Vec::new();
-        let keys: Vec<Key> = self.cache.keys().filter(|k| k.path == from).cloned().collect();
-        for k in keys {
-            let Some(old) = self.cache.remove(&k) else { continue };
-            let key = Key::new(to, k.stamp, k.bucket);
-            let new = Rc::new(old.rekeyed(key.clone()));
-            self.cache.insert(key, new.clone(), new.bytes());
-            moved.push((old, new));
-        }
-        if let Some(s) = self.shown.clone().filter(|s| s.key.path == from) {
-            let new = moved
-                .iter()
-                .find(|(o, _)| Rc::ptr_eq(o, &s))
-                .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| Rc::new(s.rekeyed(Key::new(to, s.key.stamp, s.key.bucket))));
-            self.shown = Some(new);
-        }
+        self.rekey(from, to, None);
         let failed: Vec<_> = self.failed.keys().filter(|(p, _)| p == from).cloned().collect();
         for (p, stamp) in failed {
             if let Some(e) = self.failed.remove(&(p, stamp)) {
                 self.failed.insert((to.to_path_buf(), stamp), e);
             }
         }
-        if let Some((p, _)) = &mut self.current {
+        // (Still decoding under its old name: that one no longer counts, so it's asked for again.)
+        let undecoded = self.current_entry().is_none() && self.error.is_none();
+        let mut again = None;
+        if let Some((p, s)) = &mut self.current {
             if p == from {
                 *p = to.to_path_buf();
+                again = Some(*s).filter(|_| undecoded && self.fetch.is_none());
             }
+        }
+        if let Some(s) = again {
+            self.request(Key::new(to, s, self.sharp), Duration::ZERO);
         }
         if let Some(l) = &mut self.listing {
             l.rename(from, to);
@@ -628,9 +688,49 @@ impl Viewer {
         self.schedule_preloads();
     }
 
+    /// The decodes of `from` go by `to`'s name now, and by another write time if given.
+    fn rekey(&mut self, from: &Path, to: &Path, stamp: Option<u64>) {
+        let mut moved: Vec<(Rc<Entry>, Rc<Entry>)> = Vec::new();
+        let keys: Vec<Key> = self.cache.keys().filter(|k| k.path == from).cloned().collect();
+        for k in keys {
+            let Some(old) = self.cache.remove(&k) else { continue };
+            let key = Key::new(to, stamp.unwrap_or(k.stamp), k.bucket);
+            let new = Rc::new(old.rekeyed(key.clone()));
+            self.cache.insert(key, new.clone(), new.bytes());
+            moved.push((old, new));
+        }
+        if let Some(s) = self.shown.clone().filter(|s| s.key.path == from) {
+            let new = moved
+                .iter()
+                .find(|(o, _)| Rc::ptr_eq(o, &s))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| Rc::new(s.rekeyed(Key::new(to, stamp.unwrap_or(s.key.stamp), s.key.bucket))));
+            self.shown = Some(new);
+        }
+    }
+
+    /// A decode didn't work out (or its picture couldn't go to the graphics card). A photo with some picture keeps that;
+    /// one without is "Can't display". True when that changed what's drawn.
+    fn decode_failed(&mut self, key: Key, why: String) -> bool {
+        let id = (key.path, key.stamp);
+        let up = self.current_entry().is_some_and(|e| e.key.path == id.0 && e.key.stamp == id.1);
+        if up || self.cache.values().any(|c| c.key.path == id.0 && c.key.stamp == id.1) {
+            self.stuck.insert(id);
+            return false;
+        }
+        let shows = self.current.as_ref() == Some(&id) && !self.has_pending_for_current();
+        if shows {
+            self.error = Some(why.clone());
+            self.shown = None;
+        }
+        self.failed.insert(id, Failure { why, at: Instant::now(), crashed: false });
+        shows
+    }
+
     /// A file was deleted. When it was the current image, whatever slid into its place is shown (the
-    /// previous one when it was last), or nothing when the folder has no images left.
-    pub fn remove(&mut self, path: &Path, gfx: Option<&Gfx>) -> Removed {
+    /// previous one when it was last), or nothing when the folder has no images left. `next`: the one to show instead (a
+    /// filter leaves out some).
+    pub fn remove(&mut self, path: &Path, next: Option<&Path>, gfx: Option<&Gfx>) -> Removed {
         self.forget(path);
         let was_current = self.current.as_ref().is_some_and(|(p, _)| p == path);
         let Some(l) = &mut self.listing else { return if was_current { Removed::Emptied } else { Removed::Other } };
@@ -645,7 +745,7 @@ impl Viewer {
         if l.images.is_empty() {
             return Removed::Emptied;
         }
-        let j = old.unwrap_or(0).min(l.images.len() - 1);
+        let j = next.and_then(|p| l.index_of(p)).unwrap_or(old.unwrap_or(0).min(l.images.len() - 1));
         self.index = None;
         self.forward = true;
         Removed::Current(self.show_index(j, gfx))
@@ -714,7 +814,7 @@ impl Viewer {
         if let Some(due) = self.deferred.iter().map(|d| d.1).min() {
             let ms = due.saturating_duration_since(Instant::now()).as_millis().max(1) as u32;
             unsafe {
-                SetTimer(Some(self.hwnd), TIMER_SETTLE, ms, None);
+                SetTimer(Some(self.hwnd), self.settle_timer, ms, None);
             }
         }
     }
@@ -722,7 +822,7 @@ impl Viewer {
     /// The burst settled on this image: submit what was held back.
     pub fn on_settle_timer(&mut self) {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SETTLE);
+            let _ = KillTimer(Some(self.hwnd), self.settle_timer);
         }
         let now = Instant::now();
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred).into_iter().partition(|d| d.1 <= now);
@@ -823,7 +923,9 @@ impl Viewer {
             self.shown = Some(better);
             return Outcome { redraw: true, ..Default::default() };
         }
-        self.request(key, Duration::ZERO);
+        if !self.stuck.contains(&(key.path.clone(), key.stamp)) {
+            self.request(key, Duration::ZERO);
+        }
         Outcome::default()
     }
 
@@ -874,25 +976,22 @@ impl Viewer {
                     }
                     let t = crate::trace::perf_on().then(Instant::now);
                     let (w, h, n) = (img.width, img.height, img.frames.len());
-                    let Some(entry) = upload(g, done.key.clone(), img) else { continue };
+                    let Some(entry) = upload(g, done.key.clone(), img) else {
+                        out.redraw |= self.decode_failed(done.key, NOT_UPLOADED.into());
+                        continue;
+                    };
                     if let Some(t) = t {
                         let ms = t.elapsed().as_secs_f64() * 1e3;
                         crate::trace::perf(format!("upload {w}x{h}x{n} {} in {ms:.1} ms", if is_current { "current" } else { "preload" }));
                     }
                     let entry = Rc::new(entry);
+                    self.failed.remove(&(done.key.path.clone(), done.key.stamp));
                     self.cache.insert(done.key.clone(), entry.clone(), entry.bytes());
                     if is_current {
                         out.merge(self.consider(entry));
                     }
                 }
-                Err(e) => {
-                    if is_current && self.current_entry().is_none() && !self.has_pending_for_current() {
-                        self.error = Some(e.clone());
-                        self.shown = None;
-                        out.redraw = true;
-                    }
-                    self.failed.insert((done.key.path, done.key.stamp), e);
-                }
+                Err(e) => out.redraw |= self.decode_failed(done.key, e),
             }
         }
         if let Some(g) = gfx {
@@ -968,10 +1067,8 @@ impl Viewer {
                 // Too big for the GPU's memory in tiles: the biggest single bitmap stays the sharpest it gets.
                 crate::trace::perf(format!("tiled upload {w}x{h} failed"));
                 self.untiled.insert((s.key.path.clone(), s.key.stamp));
-            } else {
-                self.failed.insert((s.key.path.clone(), s.key.stamp), NOT_UPLOADED.into());
             }
-            return Outcome::default();
+            return Outcome { redraw: self.decode_failed(s.key, NOT_UPLOADED.into()), ..Default::default() };
         };
         if crate::trace::perf_on() {
             let n = tiles.as_ref().map_or(1, |t| t.tiles.len());
@@ -999,7 +1096,14 @@ impl Viewer {
         let mut out = Outcome { redraw: true, ..Default::default() };
         match self.current_entry() {
             None => {
-                out.reset_view = Some((entry.native_w, entry.native_h));
+                // The file rewritten, the same size: at the zoom and place it was.
+                let same = std::mem::take(&mut self.in_place)
+                    && self.shown.as_ref().is_some_and(|s| s.key.path == entry.key.path && (s.native_w, s.native_h, s.pages) == (entry.native_w, entry.native_h, entry.pages));
+                if same {
+                    out.sharpen = true;
+                } else {
+                    out.reset_view = Some((entry.native_w, entry.native_h));
+                }
                 self.error = None;
                 self.shown = Some(entry);
                 self.restart_animation();
@@ -1078,7 +1182,8 @@ impl Viewer {
     /// current image is requested again.
     pub fn reupload(&mut self, gfx: &Gfx) {
         // What couldn't go on the old device is tried again on this one.
-        self.failed.retain(|_, e| e != NOT_UPLOADED);
+        self.failed.retain(|_, f| f.why != NOT_UPLOADED);
+        self.stuck.clear();
         if self.error.as_deref() == Some(NOT_UPLOADED) {
             self.error = None;
         }
@@ -1148,6 +1253,21 @@ struct Staging {
     slowest: f64,
 }
 
+/// Why a file can't be shown, and since when.
+struct Failure {
+    why: String,
+    at: Instant,
+    /// It crashed what read it: never tried again.
+    crashed: bool,
+}
+
+impl Failure {
+    /// Long enough ago to be worth another try.
+    fn may_pass(&self) -> bool {
+        !self.crashed && self.at.elapsed() >= TRY_AGAIN
+    }
+}
+
 /// Why a photo isn't shown when the graphics device wouldn't take it.
 const NOT_UPLOADED: &str = "Couldn't upload the picture";
 
@@ -1189,5 +1309,142 @@ fn entry_of(g: &Gfx, key: Key, img: Decoded, frames: Vec<(ID2D1Bitmap1, u32)>) -
         bpp: if g.space().is_scrgb() { 8 } else { 4 },
         generation: img.generation,
         tiles: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folder::{self, Sort};
+
+    /// A viewer with no window or workers of note, on `file` of a folder of its own.
+    fn on(name: &str, files: &[&str]) -> (PathBuf, Viewer) {
+        let dir = std::env::temp_dir().join(format!("looker-viewer-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), "not a picture").unwrap();
+        }
+        let pool = Pool::start(1);
+        pool.stop();
+        let mut v = Viewer::new(HWND::default(), pool);
+        let file = dir.join(files[0]);
+        v.show(file.clone(), engine::stamp(&file), None);
+        v.set_listing(folder::list(&dir, Sort::default(), None));
+        (dir, v)
+    }
+
+    /// A decode of the current file, as if it had landed.
+    fn picture(v: &Viewer, w: u32, h: u32) -> Rc<Entry> {
+        let (path, stamp) = v.current.clone().unwrap();
+        Rc::new(Entry {
+            key: Key::new(&path, stamp, v.sharp),
+            frames: RefCell::new(Vec::new()),
+            width: w,
+            height: h,
+            native_w: w,
+            native_h: h,
+            format: Format::Jpeg,
+            taken: None,
+            pages: 0,
+            vector: false,
+            histogram: None,
+            layout: None,
+            page_scale: 1.0,
+            pages_resident: RefCell::new(Vec::new()),
+            pixels: RefCell::new(None),
+            colour: crate::imaging::Colour::Srgb,
+            bpp: 4,
+            generation: 0,
+            tiles: None,
+        })
+    }
+
+    #[test]
+    fn a_rewritten_file_is_decoded_again_in_place() {
+        let (dir, mut v) = on("rewritten", &["a.jpg"]);
+        let list = || folder::list(&dir, Sort::default(), None);
+        assert!(v.consider(picture(&v, 40, 30)).reset_view.is_some());
+        v.set_listing(list());
+        assert!(!v.recheck(), "nothing changed");
+        // Saved by another app: the old picture stays up until the new one lands, at the zoom it had.
+        let before = v.current.clone().unwrap();
+        std::fs::write(dir.join("a.jpg"), "another picture").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(10);
+        std::fs::File::options().write(true).open(dir.join("a.jpg")).unwrap().set_modified(later).unwrap();
+        v.set_listing(list());
+        assert!(v.recheck());
+        assert_ne!(v.current.clone().unwrap().1, before.1);
+        assert!(v.current_entry().is_none() && v.shown.is_some());
+        let out = v.consider(picture(&v, 40, 30));
+        assert!(out.reset_view.is_none() && out.redraw && out.sharpen);
+        // The same write time, more of it (a copy that was half done).
+        std::fs::write(dir.join("a.jpg"), "another picture, all of it").unwrap();
+        std::fs::File::options().write(true).open(dir.join("a.jpg")).unwrap().set_modified(later).unwrap();
+        v.set_listing(list());
+        assert!(v.recheck());
+        assert!(v.current_entry().is_none() && v.shown.is_some());
+        assert!(v.consider(picture(&v, 80, 60)).reset_view.is_some(), "another size is fitted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_read_is_tried_again() {
+        let (dir, mut v) = on("failed", &["a.jpg", "b.jpg"]);
+        let (a, stamp) = v.current.clone().unwrap();
+        v.pending.clear();
+        let key = Key::new(&a, stamp, v.sharp);
+        assert!(v.decode_failed(key.clone(), "locked".into()));
+        assert_eq!(v.error.as_deref(), Some("locked"));
+        v.show(a.clone(), stamp, None);
+        assert!(v.error.is_some(), "not at once");
+        v.failed.get_mut(&(a.clone(), stamp)).unwrap().at = Instant::now() - TRY_AGAIN;
+        v.show(a.clone(), stamp, None);
+        assert!(v.error.is_none() && v.has_pending_for_current());
+        // One whose reader crashed isn't.
+        v.set_aside(&a, stamp, "crashed");
+        v.failed.get_mut(&(a.clone(), stamp)).unwrap().at = Instant::now() - TRY_AGAIN;
+        v.show(a.clone(), stamp, None);
+        assert_eq!(v.error.as_deref(), Some("crashed"));
+        // A sharper decode that fails leaves the picture up.
+        v.failed.clear();
+        v.show(a.clone(), stamp, None);
+        v.consider(picture(&v, 40, 30));
+        assert!(!v.decode_failed(key, "no memory".into()));
+        assert!(v.error.is_none() && v.shown.is_some() && v.failed.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_photo_gives_way_to_the_one_asked_for() {
+        let (dir, mut v) = on("deleted", &["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+        assert!(matches!(v.remove(&dir.join("a.jpg"), Some(&dir.join("d.jpg")), None), Removed::Current(_)));
+        assert_eq!(v.current.as_ref().unwrap().0, dir.join("d.jpg"));
+        assert!(matches!(v.remove(&dir.join("d.jpg"), None, None), Removed::Current(_)));
+        assert_eq!(v.current.as_ref().unwrap().0, dir.join("c.jpg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_renamed_while_decoding_is_asked_for_by_its_new_name() {
+        let (dir, mut v) = on("renamed", &["a.jpg"]);
+        v.renamed(&dir.join("a.jpg"), &dir.join("z.jpg"));
+        assert_eq!(v.current.as_ref().unwrap().0, dir.join("z.jpg"));
+        assert!(v.has_pending_for_current());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_preview_has_timers_of_its_own() {
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let mut v = Viewer::new(HWND::default(), Pool::start(1));
+            ids.extend([v.anim_timer, v.stale_timer, v.settle_timer]);
+            v.own_timers();
+            ids.extend([v.anim_timer, v.stale_timer, v.settle_timer]);
+            v.pool.stop();
+        }
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3 + 9);
     }
 }

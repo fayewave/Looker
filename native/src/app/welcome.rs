@@ -835,6 +835,9 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_KEYUP | WM_CHAR | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_CONTEXTMENU => Some(LRESULT(0)),
+            // Nothing under it hears of Alt's commands or the mouse's Back; Alt+F4 still closes the window.
+            WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) != VK_F4 => Some(LRESULT(0)),
+            WM_SYSCHAR | WM_XBUTTONDOWN | WM_XBUTTONUP => Some(LRESULT(0)),
             _ => None,
         }
     }

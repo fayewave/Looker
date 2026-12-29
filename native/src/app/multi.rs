@@ -737,7 +737,7 @@ impl App {
             let _ = GetWindowRect(self.hwnd, &mut r);
         }
         let rect = match self.settings.rename_window {
-            Some(w) if unsafe { !MonitorFromRect(&RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, MONITOR_DEFAULTTONULL).is_invalid() } => {
+            Some(w) if super::can_reach(&RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom }) => {
                 RECT { left: w.left, top: w.top, right: w.right, bottom: w.bottom }
             }
             _ => {
@@ -827,7 +827,8 @@ impl App {
         }
         let place = self.tab_place(i);
         let inspected = self.inspected(i);
-        self.close_tab(i);
+        self.give_text(inspected.as_ref());
+        self.leave_tab(i);
         if inspected.is_some() {
             self.leave_inspector();
         }
@@ -946,6 +947,9 @@ impl App {
         }
         if mica {
             self.apply_mica();
+        }
+        if old.ui_scale != self.settings.ui_scale {
+            self.scale_changed();
         }
         self.invalidate();
     }

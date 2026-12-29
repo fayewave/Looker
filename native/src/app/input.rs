@@ -105,6 +105,84 @@ impl App {
         }
     }
 
+    /// A box or the text editor has the keys (or something over the window that keeps them all).
+    fn typing(&self) -> bool {
+        self.dialog.is_some()
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.batch.is_some()
+            || self.page_open()
+            || self.page_entry.is_some()
+            || self.explorer.field.is_some()
+            || self.doc_find_focused()
+            || self.info_editing()
+            || self.text_focused()
+    }
+
+    /// Whole notches the wheel has turned (up is positive): a precision wheel or touchpad sends parts of one.
+    fn notches(&mut self, delta: f64) -> i32 {
+        if self.notch_acc * delta < 0.0 {
+            self.notch_acc = 0.0;
+        }
+        self.notch_acc += delta;
+        let n = (self.notch_acc / 120.0).trunc();
+        self.notch_acc -= n * 120.0;
+        n as i32
+    }
+
+    /// Something else took the mouse in the middle of a drag (Alt+Tab, a dialog, the right button): nothing goes on
+    /// following the pointer. What was being resized or scrolled stays where it got to; what was being moved goes back.
+    fn drop_drags(&mut self) {
+        self.cancel_tab_drag();
+        self.explorer.strip.drag = None;
+        self.splitter_release();
+        self.explorer.section_drag = None;
+        self.explorer.side_row_drag = None;
+        self.preset_drag = None;
+        self.archive_release(true);
+        self.text_drag = None;
+        self.zoom_scrub = None;
+        self.text_scroll_release();
+        if let Some(tv) = self.text.cur_mut() {
+            tv.drop_drag();
+        }
+        self.sheet_release();
+        self.doc_scroll_release();
+        self.page_map_scroll_release();
+        self.doc_select_release();
+        self.palette_edge_up();
+        self.palette_thumb_up();
+        self.popup_thumb_up();
+        self.style_drag_end();
+        self.motion_release();
+        self.explorer.cols.hthumb = None;
+        let steppers = [&mut self.ui_scale_drag, &mut self.text_size_drag];
+        let mut changed = steppers.into_iter().fold(false, |c, d| d.take().is_some() | c);
+        changed |= self.spacing_drag.take().is_some();
+        changed |= self.volume_step_drag.take().is_some() | self.scroll_step_drag.take().is_some() | self.slide_drag.take().is_some();
+        if changed || self.pressed == Some(Hit::VideoVolume) {
+            settings::save(&self.settings);
+        }
+        self.pressed = None;
+        self.invalidate();
+    }
+
+    /// The wheel over another pane does what it does over the one with the keys: its list, its Inspector, its document.
+    fn wheel_other_pane(&mut self, i: usize, msg: u32, wp: WPARAM, lp: LPARAM) {
+        let Some(hits) = self.dual.as_ref().and_then(|d| d.parked.get(i)).map(|p| p.all_hits()) else { return };
+        self.with_parked(i, |a| {
+            let was = std::mem::replace(&mut a.hits, hits);
+            unsafe {
+                a.handle(msg, wp, lp);
+            }
+            a.hits = was;
+        });
+        if wp.0 & 0x8 != 0 {
+            // (A view changed there was saved with that pane's own panels for the window's.)
+            settings::save(&self.settings);
+        }
+    }
+
     /// A key going down, wherever the keyboard is: each place it can be takes it or lets it go on to the next. `sys`: it
     /// came with Alt held (or is F10), so only a command can have it, never a text box or a list.
     fn key_down(&mut self, vk: VIRTUAL_KEY, sys: bool) -> Option<LRESULT> {
@@ -112,6 +190,20 @@ impl App {
         // For the text boxes: AltGr, which types, is Ctrl+Alt (AltGr+V pasted, AltGr+Z undid).
         let (ctrl, shift) = (k.ctrl && !k.alt, k.shift);
         if vk == VK_ESCAPE && self.cancel_tab_drag() {
+            return Some(LRESULT(0));
+        }
+        // Escape stops a drag of files wherever it began (out of an archive it closed the window).
+        if vk == VK_ESCAPE && self.explorer.row_drag.as_ref().is_some_and(|d| d.active && d.external.is_none()) {
+            self.pressed = None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.explorer.row_drag = None;
+            self.invalidate();
+            return Some(LRESULT(0));
+        }
+        // Held down, these go once.
+        if self.key_held && [Cmd::Delete, Cmd::NewWindow, Cmd::Fullscreen, Cmd::CloseTab, Cmd::Slideshow, Cmd::Print].iter().any(|c| k.is(*c)) && !self.typing() {
             return Some(LRESULT(0));
         }
         if matches!(vk, VK_SHIFT | VK_CONTROL) && self.explorer.row_drag.as_ref().is_some_and(|d| d.active) {
@@ -466,6 +558,7 @@ impl App {
                     None
                 }
                 WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+                    self.close_menu(); // (it stayed where it was as the window moved)
                     if let Some(c) = caption_for(wp.0 as u32) {
                         self.cap_pressed = Some(c);
                         self.invalidate();
@@ -872,6 +965,7 @@ impl App {
                 }
                 WM_LBUTTONDOWN => {
                     let (x, y) = self.dip_from_lparam(lp);
+                    self.click_on = None;
                     self.hide_tooltip();
                     self.pane_press_focus(x, y);
                     if self.menu.is_none() && self.dialog.is_none() && !self.page_open() {
@@ -1081,6 +1175,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_LBUTTONUP => {
+                    self.click_on = self.pressed;
                     let dropped = self.explorer_row_release() | self.header_release() | self.section_release() | self.side_row_release() | self.marquee_release() | self.tab_release();
                     self.archive_release(dropped);
                     self.col_edge_release();
@@ -1089,7 +1184,9 @@ impl App {
                     self.preview_grip_up();
                     self.splitter_release();
                     self.explorer.thumb_drag = None;
+                    self.letting_go = true;
                     let _ = ReleaseCapture();
+                    self.letting_go = false;
                     let (x, y) = self.dip_from_lparam(lp);
                     // A preset's row dragged to another place: moved there, and no click.
                     let reordered = self.preset_row_release();
@@ -1311,6 +1408,13 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_RBUTTONDOWN => {
+                    // With the left button down, it stops what that's dragging, as in File Explorer.
+                    self.right_stopped = wp.0 & 0x1 != 0 && self.pressed.is_some();
+                    if self.right_stopped {
+                        let _ = ReleaseCapture();
+                        self.drop_drags();
+                        return Some(LRESULT(0));
+                    }
                     let (x, y) = self.dip_from_lparam(lp);
                     self.pane_press_focus(x, y);
                     // A right press on a row may become a right-drag (its drop asks what to do).
@@ -1332,6 +1436,16 @@ impl App {
                     }
                     None
                 }
+                WM_MBUTTONDOWN => {
+                    let (x, y) = self.dip_from_lparam(lp);
+                    self.pane_press_focus(x, y);
+                    self.middle_on = self.hit(x, y);
+                    None
+                }
+                WM_MBUTTONUP if self.middle_on.take().is_none_or(|h| {
+                    let (x, y) = self.dip_from_lparam(lp);
+                    self.hit(x, y) != Some(h)
+                }) => Some(LRESULT(0)),
                 WM_MBUTTONUP if self.dialog.is_none() && self.menu.is_none() && !self.page_open() => {
                     let (x, y) = self.dip_from_lparam(lp);
                     self.pane_press_focus(x, y);
@@ -1355,6 +1469,7 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
+                WM_RBUTTONUP if std::mem::take(&mut self.right_stopped) => Some(LRESULT(0)),
                 WM_RBUTTONUP => {
                     // A preset page's rows: Rename, Duplicate, Delete (and the subtitle styles' Use as default).
                     if self.dialog.is_none() && ((self.styles_shown() && self.page_open()) || self.batch.is_some()) {
@@ -1511,8 +1626,14 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_LBUTTONDBLCLK => {
-                    self.clean_cancel();
                     let (x, y) = self.dip_from_lparam(lp);
+                    // The first click was on something else (it closed what was over this, or the list moved under it): a press
+                    // of its own. A box the first click opened still picks a word.
+                    let now = self.hit(x, y);
+                    if now != self.click_on && !matches!(now, Some(Hit::MenuField | Hit::InfoField | Hit::DialogField | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::PaletteField | Hit::BatchField(_))) {
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
+                    }
+                    self.clean_cancel();
                     match self.hit(x, y) {
                         // A menu's scrollbar pressed twice quickly: a press like the first.
                         h @ Some(Hit::MenuThumb(_)) => {
@@ -1667,13 +1788,8 @@ impl App {
                             self.after_zoom();
                         }
                     } else {
-                        // A double-click on a button is two clicks (on the seek bar, a second press).
-                        let h = self.hit(x, y);
-                        self.pressed = h;
-                        SetCapture(self.hwnd);
-                        if h == Some(Hit::VideoSeek) {
-                            self.scrub_start(x);
-                        }
+                        // A double-click on a button is two clicks, and on what can be dragged a second press.
+                        return self.handle(WM_LBUTTONDOWN, wp, lp);
                     }
                     Some(LRESULT(0))
                 }
@@ -1705,17 +1821,32 @@ impl App {
                     self.page_thumb_release();
                     self.popup_edge_up();
                     self.menu_drag_release();
+                    if !self.letting_go {
+                        self.edit_capture_lost();
+                        self.drop_drags();
+                    }
                     None
                 }
                 // A sideways wheel (or a touchpad's sideways swipe) over a text file scrolls it sideways.
+                WM_MOUSEHWHEEL if self.dialog.is_some() || self.palette.is_some() || self.batch.is_some() || self.page_open() => Some(LRESULT(0)),
                 WM_MOUSEHWHEEL => {
                     let delta = self.roll(((wp.0 >> 16) & 0xFFFF) as i16 as f32);
                     let (x, y) = self.screen_to_dip(lp);
-                    if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextHScroll)) {
-                        self.text_hwheel(delta);
-                    }
-                    if self.columns_on() && matches!(self.hit(x, y), Some(Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColumnEdge(_) | Hit::ColumnHScroll | Hit::ExplorerRow(_) | Hit::ExplorerList)) {
-                        self.scroll_columns_sideways(delta);
+                    match self.hit(x, y) {
+                        Some(Hit::TextView | Hit::TextHScroll) => self.text_hwheel(delta),
+                        Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll) => self.sheet_wheel(-delta, false, true),
+                        Some(Hit::SheetTab(_) | Hit::SheetTabs) => self.sheet_tabs_wheel(-delta),
+                        Some(Hit::AudioWave | Hit::AudioScroll) => self.audio_wheel(-delta, x, false, true),
+                        Some(Hit::Tab(_) | Hit::TabClose(_) | Hit::TabNew) => self.tabs_wheel(-delta),
+                        Some(Hit::Strip | Hit::StripCell(_)) => self.scroll_strip(-delta),
+                        Some(Hit::Viewport) if self.current_doc().is_some() && self.placeholder.is_none() => {
+                            self.view.glide(-delta as f64 / 120.0 * DOC_WHEEL_STEP, 0.0);
+                            self.invalidate();
+                        }
+                        Some(Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColumnEdge(_) | Hit::ColumnHScroll | Hit::ExplorerRow(_) | Hit::ExplorerList) if self.columns_on() => self.scroll_columns_sideways(delta),
+                        Some(Hit::ExplorerRow(_) | Hit::ExplorerList | Hit::GroupHead(_)) if self.explorer.grid.as_ref().is_some_and(|g| g.across) => self.scroll_explorer(-delta),
+                        Some(Hit::OtherPane(i)) => self.wheel_other_pane(i as usize, msg, wp, lp),
+                        _ => {}
                     }
                     Some(LRESULT(0))
                 }
@@ -1758,22 +1889,37 @@ impl App {
                     self.close_menu();
                     self.hide_tooltip();
                     let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f64;
+                    // Ctrl as the message carries it too (MK_CONTROL): a touchpad's pinch comes as Ctrl+wheel with no key down.
+                    let ctrl = wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0;
                     let (x, y) = self.screen_to_dip(lp);
+                    if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
+                        self.wheel_other_pane(i as usize, msg, wp, lp);
+                        return Some(LRESULT(0));
+                    }
+                    if matches!(self.hit(x, y), Some(Hit::Tab(_) | Hit::TabClose(_) | Hit::TabNew)) {
+                        self.tabs_wheel(roll);
+                        return Some(LRESULT(0));
+                    }
                     // Over the text size stepper the wheel steps it (VEIL Transient's), not the page.
-                    if self.page_open() && matches!(self.hit(x, y), Some(Hit::TextSizeStep(_))) {
-                        self.text_size_step(if delta > 0.0 { 1 } else { 0 });
-                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::UiScaleStep(_))) {
-                        self.ui_scale_step(if delta > 0.0 { 1 } else { 0 });
-                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SpacingStep(_))) {
-                        self.spacing_step(if delta > 0.0 { 1 } else { 0 });
-                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::SlideStep(_))) {
-                        self.slideshow_step(if delta > 0.0 { 1 } else { 0 });
-                    } else if self.page_open() && matches!(self.hit(x, y), Some(Hit::VolumeStep(_))) {
-                        self.volume_step(if delta > 0.0 { 1 } else { 0 });
-                    } else if let (true, Some(Hit::ScrollStep(w, _))) = (self.page_open(), self.hit(x, y)) {
-                        self.scroll_speed_step(w, if delta > 0.0 { 1 } else { 0 });
-                    } else if let (true, Some(Hit::StyleStep(n, _))) = (self.page_open(), self.hit(x, y)) {
-                        self.style_step(n, if delta > 0.0 { 1 } else { 0 });
+                    let stepper = self.hit(x, y).filter(|h| {
+                        self.page_open() && matches!(h, Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SpacingStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_) | Hit::ScrollStep(..) | Hit::StyleStep(..))
+                    });
+                    if let Some(h) = stepper {
+                        let n = self.notches(delta);
+                        let k = (n > 0) as u8;
+                        for _ in 0..n.abs() {
+                            match h {
+                                Hit::TextSizeStep(_) => self.text_size_step(k),
+                                Hit::UiScaleStep(_) => self.ui_scale_step(k),
+                                Hit::SpacingStep(_) => self.spacing_step(k),
+                                Hit::SlideStep(_) => self.slideshow_step(k),
+                                Hit::VolumeStep(_) => self.volume_step(k),
+                                Hit::ScrollStep(w, _) => self.scroll_speed_step(w, k),
+                                Hit::StyleStep(n, _) => self.style_step(n, k),
+                                _ => {}
+                            }
+                        }
+                        return Some(LRESULT(0));
                     } else if self.page_open() {
                         self.scroll_page(roll);
                         return Some(LRESULT(0));
@@ -1794,8 +1940,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     // Ctrl+wheel over the explorer's files: the view smaller or bigger (Explorer's).
-                    // (Ctrl as the wheel message carries it: MK_CONTROL in its low word.)
-                    if (wp.0 & 0x8 != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0)
+                    if ctrl
                         && matches!(
                             self.hit(x, y),
                             Some(Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::RowArrow(_) | Hit::RowSize(_) | Hit::GroupHead(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_) | Hit::ColHeader(_) | Hit::ExplorerCard)
@@ -1817,10 +1962,6 @@ impl App {
                             self.scroll_column(p as usize, roll);
                             return Some(LRESULT(0));
                         }
-                    }
-                    if let Some(Hit::OtherPane(i)) = self.hit(x, y) {
-                        self.with_parked(i as usize, |a| a.scroll_explorer(roll));
-                        return Some(LRESULT(0));
                     }
                     if matches!(
                         self.hit(x, y),
@@ -1859,7 +2000,6 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::SheetCard | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll | Hit::SheetHScroll)) {
-                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                         self.sheet_wheel(if ctrl { delta as f32 } else { roll }, ctrl, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
@@ -1868,13 +2008,12 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::TextView | Hit::TextScroll | Hit::TextHScroll)) {
-                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                         self.text_wheel(if ctrl { delta as f32 } else { roll }, ctrl, GetKeyState(VK_SHIFT.0 as i32) < 0);
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::AudioWave | Hit::AudioScroll)) {
                         // Shift scrolls along the sound; by itself it's the volume, with Ctrl the zoom.
-                        let (ctrl, shift) = (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0);
+                        let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                         self.audio_wheel(if shift && !ctrl { roll } else { delta as f32 }, x, ctrl, shift);
                         return Some(LRESULT(0));
                     }
@@ -1887,7 +2026,6 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     if matches!(self.hit(x, y), Some(Hit::Viewport | Hit::DocScroll)) && self.view.has_content() {
-                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                         // Over a video the wheel is its volume; Ctrl+wheel still zooms.
                         if self.video_shown() && !ctrl {
                             self.volume_wheel(delta as f32);
@@ -1960,7 +2098,17 @@ impl App {
                     self.invalidate();
                     None
                 }
-                WM_KEYDOWN => self.key_down(VIRTUAL_KEY(wp.0 as u16), false),
+                WM_KEYDOWN => {
+                    let page = self.page_open();
+                    self.key_held = lp.0 & (1 << 30) != 0;
+                    let r = self.key_down(VIRTUAL_KEY(wp.0 as u16), false);
+                    self.key_held = false;
+                    // Settings opened with a letter: its character isn't typed into Settings' search box.
+                    if !page && self.page_open() && char_waiting(self.hwnd) {
+                        keys::eat_char(true);
+                    }
+                    r
+                }
                 WM_TIMER => {
                     match wp.0 {
                         TIMER_UPGRADE => self.upgrade(),
@@ -1984,7 +2132,7 @@ impl App {
                             let _ = KillTimer(Some(self.hwnd), wp.0);
                             self.reregister_shell_windows();
                         }
-                        textview::TIMER_TEXT => self.text_poll(),
+                        textview::TIMER_TEXT => self.on_text_timer(),
                         TIMER_EXPLORER => self.explorer_changed_due(),
                         explorer::TIMER_LOADING => {
                             let _ = KillTimer(Some(self.hwnd), explorer::TIMER_LOADING);
@@ -2017,7 +2165,7 @@ impl App {
                                 self.invalidate();
                             }
                         }
-                        viewer::TIMER_ANIM | viewer::TIMER_ANIM2 => {
+                        id if id == self.viewer.anim_timer || id == viewer::TIMER_ANIM || (id >= viewer::OWN_TIMERS && id % 3 == viewer::OWN_TIMERS % 3) => {
                             // Whichever preview's viewer it is (app/previews.rs); a stray one (its preview gone) stops.
                             let id = wp.0;
                             let stepped = if self.viewer.anim_timer == id {
@@ -2033,7 +2181,7 @@ impl App {
                                 }
                             }
                         }
-                        viewer::TIMER_STALE | viewer::TIMER_STALE2 => {
+                        id if id == self.viewer.stale_timer || id == viewer::TIMER_STALE || (id >= viewer::OWN_TIMERS && id % 3 == (viewer::OWN_TIMERS + 1) % 3) => {
                             let id = wp.0;
                             let changed = if self.viewer.stale_timer == id {
                                 Some(self.viewer.on_stale_timer())
@@ -2048,9 +2196,16 @@ impl App {
                                 }
                             }
                         }
-                        viewer::TIMER_SETTLE => {
-                            self.viewer.on_settle_timer();
-                            self.for_bands(|a| a.viewer.on_settle_timer());
+                        id if id == self.viewer.settle_timer || id == viewer::TIMER_SETTLE || id >= viewer::OWN_TIMERS => {
+                            let known = if self.viewer.settle_timer == id {
+                                self.viewer.on_settle_timer();
+                                true
+                            } else {
+                                self.find_band(|a| (a.viewer.settle_timer == id).then(|| a.viewer.on_settle_timer())).is_some()
+                            };
+                            if !known {
+                                let _ = KillTimer(Some(self.hwnd), id);
+                            }
                         }
                         TIMER_TRACE => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TRACE);
@@ -2103,7 +2258,16 @@ impl App {
                     }
                     Some(LRESULT(0))
                 }
-                WM_SYSKEYDOWN if self.dialog.is_none() && self.menu.is_none() && self.text_focused() && matches!(VIRTUAL_KEY(wp.0 as u16), VK_F | VK_E | VK_V) => {
+                WM_SYSKEYDOWN
+                    if self.dialog.is_none()
+                        && self.menu.is_none()
+                        && self.palette.is_none()
+                        && self.batch.is_none()
+                        && !self.page_open()
+                        && self.text_focused()
+                        && matches!(VIRTUAL_KEY(wp.0 as u16), VK_F | VK_E | VK_V)
+                        && !Chord::now(VIRTUAL_KEY(wp.0 as u16)).used() =>
+                {
                     let k = match VIRTUAL_KEY(wp.0 as u16) {
                         VK_F => 0,
                         VK_E => 1,
@@ -2115,7 +2279,9 @@ impl App {
                 // A command with Alt (Alt+P the preview, Alt+Left back) runs from wherever the keyboard is, but a menu or a
                 // popup over the window has it first.
                 WM_SYSKEYDOWN if self.menu.is_none() && self.dialog.is_none() && self.palette.is_none() && self.batch.is_none() && !self.picker_live() && Chord::now(VIRTUAL_KEY(wp.0 as u16)).used() => {
+                    self.key_held = lp.0 & (1 << 30) != 0;
                     let r = self.key_down(VIRTUAL_KEY(wp.0 as u16), true);
+                    self.key_held = false;
                     keys::eat_char(r.is_some());
                     r
                 }
@@ -2151,7 +2317,7 @@ impl App {
                 }
                 super::shellwindow::WM_SHELL_SELECT => {
                     let p = Box::from_raw(lp.0 as *mut PathBuf);
-                    self.reveal_from_shell(*p);
+                    self.reveal_from_shell(*p, wp.0 as u32 & SVSI_DESELECTOTHERS.0 as u32 == 0);
                     Some(LRESULT(0))
                 }
                 crate::search::WM_SEARCH => {
@@ -2188,13 +2354,19 @@ impl App {
                 }
                 // Mouse buttons 4 and 5: Back / Forward. Over the explorer (or in browse mode, or with no file up)
                 // through its folders; viewing a file, through the files shown, as a browser's pages.
+                WM_XBUTTONUP if self.palette.is_some() || self.batch.is_some() || self.page_open() || self.picker_live() => Some(LRESULT(1)),
+                WM_XBUTTONUP if self.menu.is_some() => {
+                    self.close_menu();
+                    Some(LRESULT(1))
+                }
                 WM_XBUTTONUP if self.dialog.is_none() => {
-                    let (x, _) = self.dip_from_lparam(lp);
+                    let (x, y) = self.dip_from_lparam(lp);
+                    // (The pane under the pointer, as a click there.)
+                    self.pane_press_focus(x, y);
                     let viewing = self.viewer.current.is_some() && !self.browsing();
                     let explorer = self.explorer_shown() && (!viewing || x < self.explorer_rect().right);
                     let back = (wp.0 >> 16) & 0xFFFF == 1;
                     // Over an archive: its folders first, then (with nowhere left to go) the files viewed.
-                    let (_, y) = self.dip_from_lparam(lp);
                     let over_archive = self.archive_shown() && matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)));
                     if over_archive && self.archive_history(back) {
                     } else if explorer {
@@ -2383,6 +2555,8 @@ impl App {
                     self.dpi = (wp.0 & 0xFFFF) as u32;
                     let r = &*(lp.0 as *const RECT);
                     let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    // (The same size in pixels sends no WM_SIZE.)
+                    self.scale_changed();
                     self.check_colour();
                     Some(LRESULT(0))
                 }
@@ -2434,6 +2608,7 @@ impl App {
                 }
                 WM_ENTERSIZEMOVE => {
                     self.size_moving = true;
+                    self.close_menu();
                     None
                 }
                 WM_EXITSIZEMOVE => {
@@ -2443,6 +2618,14 @@ impl App {
                     None
                 }
                 WM_DISPLAYCHANGE => {
+                    // Another resolution: full screen fills it again.
+                    if self.fullscreen.is_some() {
+                        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                        if GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                            let r = mi.rcMonitor;
+                            let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
                     self.check_colour();
                     None
                 }
@@ -2526,6 +2709,17 @@ impl App {
                     Some(LRESULT(0))
                 }
                 // A batch rename window: remembers how it was left, nothing else of a window's.
+                // Windows' Open or Save dialog is up over it, and answers to it: it stays until that's closed.
+                WM_CLOSE if !IsWindowEnabled(self.hwnd).as_bool() => {
+                    reopen::forget();
+                    Some(LRESULT(0))
+                }
+                // A photo double-clicked a moment ago is still to open: its window first (it stayed hidden, and Looker running).
+                WM_CLOSE if self.viewer_due.is_some() => {
+                    self.viewer_open_due();
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    Some(LRESULT(0))
+                }
                 WM_CLOSE if self.rename_owner.is_some() => {
                     self.rename_window_closing();
                     None
@@ -2535,21 +2729,42 @@ impl App {
                 // Closed already, and hidden until the file work is done.
                 WM_CLOSE if self.leaving => multi::work_left().then_some(LRESULT(0)),
                 WM_CLOSE => {
-                    if self.ask_info_close() {
+                    if self.ask_edit_close() || self.ask_info_close() {
+                        // (Minimized, the question would wait unseen.)
+                        if IsIconic(self.hwnd).as_bool() {
+                            let _ = ShowWindowAsync(self.hwnd, if multi::test_run() { SW_SHOWNOACTIVATE } else { SW_RESTORE });
+                        }
                         return Some(LRESULT(0));
                     }
                     multi::close_renamer_of(self.hwnd);
-                    self.close_text(); // unsaved edits are saved, as when moving to another file
+                    self.close_texts(); // unsaved edits are saved, as when moving to another file
                     self.stop_jobs_for_close();
                     self.save_placement();
                     self.finish_first().then_some(LRESULT(0))
                 }
-                // Windows is shutting down or signing out: the process may end without another message, so the
-                // settings writer finishes now.
+                // Windows is about to shut down, sign out or replace Looker's files: not over something unsaved or file work
+                // still going. Windows shows why and offers to go on anyway.
+                WM_QUERYENDSESSION if lp.0 as u32 & ENDSESSION_CRITICAL == 0 && self.hold_shutdown() => Some(LRESULT(0)),
+                // Windows is shutting down or signing out: the process may end without another message, so what a close
+                // keeps is written now.
+                WM_ASK_UNSAVED => {
+                    if self.edit.as_ref().is_none_or(|e| !e.saving) && !self.ask_edit_close() {
+                        self.ask_info_close();
+                    }
+                    Some(LRESULT(0))
+                }
                 WM_ENDSESSION => {
                     if wp.0 != 0 {
+                        if self.rename_owner.is_some() {
+                            self.rename_window_closing();
+                        } else if self.job.is_none() && !self.leaving {
+                            self.close_texts();
+                            self.save_placement();
+                        }
                         self.keep_places();
                         crate::settings::flush();
+                    } else {
+                        let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonDestroy(self.hwnd);
                     }
                     None
                 }
@@ -2571,6 +2786,32 @@ impl App {
             }
         }
     }
+}
+
+impl App {
+    /// Something here would be lost if Windows shut down now: it hears why, and the window asks what to do with it.
+    fn hold_shutdown(&mut self) -> bool {
+        let why = if self.edit.as_ref().is_some_and(|e| e.saving || e.changed()) {
+            w!("A photo edit isn't saved yet.")
+        } else if self.info_unsaved_files() > 0 {
+            w!("The photo details you changed aren't saved yet.")
+        } else if multi::work_left() {
+            w!("Looker is still working on your files.")
+        } else {
+            return false;
+        };
+        unsafe {
+            let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonCreate(self.hwnd, why);
+            let _ = PostMessageW(Some(self.hwnd), WM_ASK_UNSAVED, WPARAM(0), LPARAM(0));
+        }
+        true
+    }
+}
+
+/// A character this key press makes is already on its way (`TranslateMessage` posts it before the key is handled).
+fn char_waiting(hwnd: HWND) -> bool {
+    let mut m = MSG::default();
+    unsafe { PeekMessageW(&mut m, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE).as_bool() }
 }
 
 /// "class (pid n)" of a window, for the launch log (which window took or gave the focus).

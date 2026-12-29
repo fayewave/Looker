@@ -768,6 +768,13 @@ impl Parked {
         &mut self.fades
     }
 
+    /// All it drew, its preview's over its list's.
+    pub fn all_hits(&self) -> ui::Hits<Hit> {
+        let mut out = ui::Hits::new();
+        self.hits.iter().chain(&self.band_hits).for_each(|&(h, r)| out.add(h, r));
+        out
+    }
+
     pub fn set_band_hits(&mut self, hits: Vec<(Hit, D2D_RECT_F)>) {
         self.band_hits = hits;
     }
@@ -1554,6 +1561,7 @@ impl App {
                     if let Some(v) = b.preview.video_mut().filter(|_| self.settings.video_resume) {
                         v.keep_place(&v.path);
                     }
+                    b.preview.close_text();
                 }
             }
         }
@@ -1621,6 +1629,9 @@ impl App {
             self.picture_pane(live, true);
         }
         let inspected = self.inspected(from);
+        if !copied && !emptied {
+            self.give_text(inspected.as_ref());
+        }
         let t = if !lone {
             if from == self.explorer.active_tab {
                 self.park_tab();
@@ -1722,6 +1733,7 @@ impl App {
             self.park_tab();
         }
         let inspected = self.inspected(from);
+        self.give_text(inspected.as_ref());
         let t = if alone {
             self.explorer.watcher = None;
             self.explorer.active_tab = 0;
@@ -1755,10 +1767,14 @@ impl App {
         }
     }
 
-    /// The pane with the keys closes (its last tab closed): the pane beside it takes the keys and its room.
-    pub(super) fn close_live_pane(&mut self) {
+    /// The pane with the keys closes (its last tab closed): the pane beside it takes the keys and its room. `keep`: and
+    /// its closed tabs, this one too, for Ctrl+Shift+T.
+    pub(super) fn close_live_pane(&mut self, keep: bool) {
         if !self.dual_on() {
             return;
+        }
+        if keep && !self.explorer.tabs.is_empty() {
+            self.park_tab();
         }
         let me = self.explorer.pane_key();
         self.finish_fold_beside(me);
@@ -1774,8 +1790,15 @@ impl App {
         crate::foldersize::request(crate::foldersize::Owner { hwnd: self.hwnd.0 as isize, pane: me }, Vec::new());
         self.size_fx.forget_pane(me);
         crate::syncstatus::show(self.hwnd.0 as isize, me, Vec::new());
-        self.explorer.tabs.clear();
+        let tabs = std::mem::take(&mut self.explorer.tabs);
+        let closed = std::mem::take(&mut self.explorer.closed_tabs);
         self.focus_key(heir);
+        for c in closed {
+            self.explorer.remember_closed(c);
+        }
+        if keep {
+            self.explorer.remember_closed(tabs.into_iter().enumerate().collect());
+        }
         self.fold_pane(me, Instant::now());
         self.save_tabs();
     }
@@ -1795,6 +1818,7 @@ impl App {
 
     /// Pane `key` (parked, empty now) folds away, the pane beside it sliding over its room.
     fn fold_pane(&mut self, key: u64, now: Instant) {
+        crate::search::stop_pane(self.hwnd, key);
         // (Through `change_tree`: a pane folding away is out of the columns at once, so a column it was the bottom
         // of is the pane above it's now.)
         self.finish_fold_beside(key);

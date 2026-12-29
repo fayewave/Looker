@@ -212,9 +212,17 @@ impl View {
 
     /// Viewport resized or DPI changed: refit in Fit mode, else keep the zoom and re-clamp. No animation.
     pub fn set_viewport(&mut self, vw: f64, vh: f64, raster: f64) {
+        let (old, had) = ((self.vw, self.vh, self.raster), self.has_content());
         self.vw = vw;
         self.vh = vh;
         self.raster = if raster > 0.0 { raster } else { 1.0 };
+        if had && self.mode != Mode::Fit && !nearly(old.2, self.raster) {
+            // Another monitor, or another size of the interface: 100 % stays 100 %, about the middle of the view.
+            let k = old.2 / self.raster;
+            self.target.scale *= k;
+            self.target.x = vw / 2.0 - (old.0 / 2.0 - self.target.x) * k;
+            self.target.y = vh / 2.0 - (old.1 / 2.0 - self.target.y) * k;
+        }
         if self.mode == Mode::Fit {
             self.apply_fit();
         } else {
@@ -410,6 +418,22 @@ fn clamp_axis(offset: f64, content: f64, viewport: f64, keep_extent: f64, free: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_size_stays_actual_on_another_monitor() {
+        let mut v = View::new();
+        v.reset(1000.0, 800.0, 4000.0, 3000.0, 1.0, None);
+        v.actual_size_at(500.0, 400.0);
+        assert_eq!((v.target.scale, v.target.x, v.target.y), (1.0, -1500.0, -1100.0));
+        // The same window at 200 %: half the DIPs, one image pixel still one screen pixel, the same middle.
+        v.set_viewport(500.0, 400.0, 2.0);
+        assert_eq!((v.target.scale, v.target.x, v.target.y), (0.5, -750.0, -550.0));
+        // Fitted, it's fitted again.
+        v.fit();
+        v.set_viewport(1000.0, 800.0, 1.0);
+        assert_eq!(v.target.scale, v.default_scale());
+    }
+
 
     #[test]
     fn zoomed_in_far_an_edge_still_reaches_the_middle() {

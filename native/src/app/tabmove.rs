@@ -100,6 +100,13 @@ impl App {
         Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: shown() })
     }
 
+    /// The unsaved text its tab's Inspector has goes with it (it opened from the file, without them).
+    pub(super) fn give_text(&mut self, i: Option<&Inspected>) {
+        if let Some((p, false)) = i.and_then(|i| i.file.as_ref()) {
+            self.text.give_away(p);
+        }
+    }
+
     /// A tab left with the Inspector: it closes here, for the tabs that stay (they had it too).
     pub(super) fn leave_inspector(&mut self) {
         if !self.preview_closed() {
@@ -199,6 +206,7 @@ impl App {
         self.explorer.strip.animate();
         match target {
             Some(h) => {
+                self.give_text(inspected.as_ref());
                 let boxed = Box::into_raw(Box::new(MovedTab { place, inspected, at: p, grab }));
                 unsafe {
                     if PostMessageW(Some(h), WM_TAB_ADOPT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
@@ -211,7 +219,7 @@ impl App {
                         let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     }
                 } else {
-                    self.close_tab(idx);
+                    self.leave_tab(idx);
                     if left {
                         self.leave_inspector();
                     }
@@ -219,7 +227,8 @@ impl App {
             }
             // Its own window, unless it's the only tab (then the window stays where it is: drag it by the strip).
             None if !last => {
-                self.close_tab(idx);
+                self.give_text(inspected.as_ref());
+                self.leave_tab(idx);
                 if left {
                     self.leave_inspector();
                 }

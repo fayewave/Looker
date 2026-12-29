@@ -23,6 +23,10 @@ pub(super) const WASH: f32 = 0.20;
 pub(super) const WASH_BELOW: f32 = 72.0;
 /// A tab's widest (they narrow to fit the strip): 220 since 4.0.109.0 (was 240, and 180 before 4.0.50.0).
 const TAB_W: f32 = 220.0;
+/// As narrow as they get: an icon, and in front the close button too. More than fit then scroll.
+const TAB_MIN: f32 = 64.0;
+/// Narrower than this, only the tab in front has a close button (it took most of the others: a click on one closed it).
+const CLOSE_FROM: f32 = 100.0;
 /// How far the pointer moves from the press, either way, before a press on a tab becomes a drag of it
 /// (4 started the drag at the slightest nudge; a tab is pressed far more often than it's moved).
 const DRAG_START: f32 = 10.0;
@@ -76,6 +80,11 @@ pub(super) struct TabStrip {
     /// The tabs' width.
     w: Spring,
     pub pitch: f32,
+    /// More tabs than fit: how far along they've scrolled, how far they can, and what was last brought into view for
+    /// (the tab in front, how many there are, the room, a tab's width).
+    scroll: Spring,
+    scroll_max: f32,
+    seen: Option<(u64, usize, f32, f32)>,
     /// Places and width ease until then (a tab opened, closed or dropped); otherwise they're set at once.
     pub anim_until: Instant,
     pub drag: Option<TabDrag>,
@@ -106,6 +115,9 @@ impl Default for TabStrip {
             items: Vec::new(),
             w: Spring::at(0.0, TAB_SPRING),
             pitch: 0.0,
+            scroll: Spring::at(0.0, TAB_SPRING),
+            scroll_max: 0.0,
+            seen: None,
             anim_until: Instant::now(),
             drag: None,
             tips: Vec::new(),
@@ -126,6 +138,29 @@ impl TabStrip {
     /// Tabs opened, closed or reordered: they ease to their new places.
     pub(super) fn animate(&mut self) {
         self.anim_until = Instant::now() + ANIM;
+    }
+
+    /// Where the row stands this frame: the tab in front comes into view when it changes, or the room or the row does;
+    /// otherwise it stays as scrolled. `edge`: a dragged tab held at the left (-1) or right (1) end of the room.
+    fn scroll_row(&mut self, front: (u64, usize), n: usize, room: f32, tw: f32, edge: f32, animate: bool, now: Instant) -> f32 {
+        self.scroll.step(now);
+        self.scroll_max = (tw * n as f32 - room).max(0.0);
+        let key = (front.0, n, room, tw);
+        let mut to = self.scroll.target();
+        if edge != 0.0 {
+            to = self.scroll.value(now) + edge * EDGE_STEP;
+        } else if self.seen != Some(key) {
+            let left = front.1 as f32 * tw;
+            to = to.min(left).max(left + tw - room);
+        }
+        let to = to.clamp(0.0, self.scroll_max);
+        if self.seen.is_none() || edge != 0.0 || !animate {
+            self.scroll.jump(to);
+        } else if to != self.scroll.target() {
+            self.scroll.set(to, now);
+        }
+        self.seen = Some(key);
+        self.scroll.value(now)
     }
 
     /// The row made to hold `want`, left to right. Those that left stay where they were, closing; those that moved
@@ -187,6 +222,8 @@ impl TabStrip {
     }
 }
 
+/// How far the row moves each frame under a tab held at the strip's end.
+const EDGE_STEP: f32 = 7.0;
 /// How long the outline of where a dragged tab would land takes to fade out.
 pub(super) const GHOST_SECS: f32 = 0.24;
 /// How much of a dragged tab's own place shows while it's off the strip.
@@ -293,8 +330,8 @@ impl App {
         }
         let slots = n + incoming.is_some() as usize;
         let fit = ((strip.right - strip.left - 12.0 - plus_w) / (TAB_W * slots.max(1) as f32)).min(1.0);
-        let tw_target = (TAB_W * fit).max(40.0);
-        let x0 = strip.left + 6.0;
+        let tw_target = (TAB_W * fit).max(TAB_MIN);
+        let (left_end, room) = (strip.left + 6.0, strip.right - strip.left - 12.0 - plus_w);
         // The tabs' width eases with their places when one opens or closes (squeezed into a narrow strip, it
         // changes: it used to snap there); a window resize sets it at once, and so does the strip's
         // first frame (`pitch` still 0: it grew from nothing as a window opened with its tabs restored).
@@ -308,14 +345,21 @@ impl App {
         }
         // Never wider together than the strip, which narrows under them as a pane opens beside it.
         let shares: f32 = st.items.iter().map(|it| it.w.value(now).clamp(0.0, 1.0)).sum();
-        let tw = st.w.value(now).min((strip.right - strip.left - 12.0 - plus_w) / shares.max(1.0)).max(40.0);
+        let tw = st.w.value(now).min(room / shares.max(1.0)).max(TAB_MIN);
         st.pitch = tw_target;
+        let edge = match st.drag.as_ref().filter(|d| d.active && d.in_band) {
+            Some(d) if d.x < left_end + 20.0 => -1.0,
+            Some(d) if d.x > left_end + room - 20.0 => 1.0,
+            _ => 0.0,
+        };
+        let held = tabs.get(front).map_or((0, 0), |f| (f.id, front));
+        let x0 = left_end - st.scroll_row(held, slots, room, tw_target, edge, !first, now);
         // The tabs in their slots, left to right: a dragged one in the slot it would land in, an incoming one in its.
         let drag = st.drag.as_ref().filter(|d| d.active && d.in_band && d.idx < n).map(|d| (d.idx, d.x - d.grab));
         let mut order: Vec<usize> = (0..n).collect();
         let mut drag_x = 0.0;
         if let Some((di, left)) = drag {
-            drag_x = left.clamp(x0, (strip.right - tw - 6.0 - plus_w).max(x0));
+            drag_x = left.clamp(left_end, (strip.right - tw - 6.0 - plus_w).max(left_end));
             let slot = (((drag_x - x0) / tw).round().max(0.0) as usize).min(n - 1);
             order.retain(|&k| k != di);
             order.insert(slot, di);
@@ -340,7 +384,7 @@ impl App {
         }
         let pin = st.pin.value(now);
         let was_held = st.held.take();
-        let mut moving = drag.is_some() || incoming.is_some() || st.w.moving(now);
+        let mut moving = drag.is_some() || incoming.is_some() || st.w.moving(now) || st.scroll.moving(now);
         let mut end = 0.0;
         for it in &mut st.items {
             it.w.step(now);
@@ -410,6 +454,7 @@ impl App {
                     } else {
                         g.fill_tab(D2D_RECT_F { bottom: body.bottom - 1.0, ..body }, TAB_R, 0.0, gfx::rgba(t.ink, 0.05));
                     }
+                    let closable = closable && (it.front || tw >= CLOSE_FROM);
                     tab_face(g, spec, D2D_RECT_F { right: body.left + tw - 7.0, ..body }, closable, t.text);
                     if closable {
                         g.text(&[0xE8BB], &g.fonts.small_icons, close_box(body.left + tw - 7.0, body).1, rgb(t.label), Align::Center);
@@ -433,8 +478,13 @@ impl App {
             st.held = Some((id, x));
             shown.push((di, x0 + x, it.share));
         }
+        let drawn = self.hits.len();
         for &(k, x, share) in &shown {
             let tab = &tabs[k];
+            // (Scrolled out of the strip.)
+            if x + tw * share <= strip.left || x >= strip.right - plus_w {
+                continue;
+            }
             let is_dragged = dragged_id == Some(tab.id);
             let body = rect(x + 3.5, strip.top + 4.0, tw * share - 7.0, tab_h);
             // As it is at its full width: one opening shows more and more of it.
@@ -450,6 +500,7 @@ impl App {
                 continue;
             }
             let on = k == front;
+            let closable = closable && (on || tw >= CLOSE_FROM);
             let id = Hit::Tab(k as u8);
             if !is_dragged {
                 self.hits.add(id, body);
@@ -528,6 +579,8 @@ impl App {
             }
         }
         g.pop_clip();
+        // (Not over the pane beside it, nor the +.)
+        self.hits.clip_since(drawn, lane);
         // How each looked, for when it closes.
         for it in &mut st.items {
             if let Some(k) = tabs.iter().position(|s| s.id == it.id) {
@@ -541,6 +594,16 @@ impl App {
         st.area = Some((strip, tw_target));
         self.nav_button(g, rect(px + 4.0, strip.top + 5.0, 26.0, STRIP_H - 9.0), Hit::TabNew, 0xE710, true, false);
         (strip.bottom, moving)
+    }
+
+    /// The wheel over the tabs scrolls them when there are more than fit.
+    pub(super) fn tabs_wheel(&mut self, delta: f32) {
+        let st = &mut self.explorer.strip;
+        let to = (st.scroll.target() - delta / 120.0 * st.pitch * 2.0).clamp(0.0, st.scroll_max);
+        if to != st.scroll.target() {
+            st.scroll.set(to, Instant::now());
+            self.invalidate();
+        }
     }
 
     /// A press on a tab at (x, y): moving on drags it.
@@ -600,6 +663,21 @@ mod tests {
         let later = now + Duration::from_secs(2);
         st.arrange(&[1, 3], 100.0, None, true, later);
         assert_eq!(ids(&st), [(1, false), (3, false)]);
+    }
+
+    #[test]
+    fn more_tabs_than_fit_scroll_to_the_one_in_front() {
+        let now = Instant::now();
+        let mut st = TabStrip::default();
+        // Ten 100 wide in 450: the last one's right edge at the end of the room, the first at its start.
+        assert_eq!(st.scroll_row((10, 9), 10, 450.0, 100.0, 0.0, false, now), 550.0);
+        assert_eq!(st.scroll_row((1, 0), 10, 450.0, 100.0, 0.0, false, now), 0.0);
+        // Scrolled away from it by the wheel, it stays there.
+        st.scroll.jump(300.0);
+        assert_eq!(st.scroll_row((1, 0), 10, 450.0, 100.0, 0.0, false, now), 300.0);
+        // One in view already doesn't move the row, and with room for all there's nothing to scroll.
+        assert_eq!(st.scroll_row((5, 4), 10, 450.0, 100.0, 0.0, false, now), 300.0);
+        assert_eq!(st.scroll_row((5, 4), 4, 450.0, 100.0, 0.0, false, now), 0.0);
     }
 
     #[test]

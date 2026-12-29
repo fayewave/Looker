@@ -148,7 +148,7 @@ pub(super) struct Strip {
     /// The explorer's filter on over the strip's folder: the folder's cells it lets through (indices into the
     /// unfiltered cells, in order), and what they were worked out from (`sync_strip_filter`).
     map: Option<Vec<usize>>,
-    map_key: Option<(String, usize, usize, usize, usize)>,
+    map_key: Option<(String, usize, usize, u64)>,
 }
 
 impl Strip {
@@ -341,8 +341,8 @@ impl App {
         // filter from the strip); its rows stay as they were while it's shut.
         let on = !text.trim().is_empty() && same_folder;
         let key = on.then(|| {
-            let l = self.viewer.listing.as_ref().map_or((0, 0), |l| (l.files().as_ptr() as usize, l.files().len()));
-            (text.clone(), self.explorer.serial, self.explorer.found_len(), l.0, l.1)
+            let order = self.viewer.listing.as_ref().map_or(0, |l| l.order);
+            (text.clone(), self.explorer.serial, self.explorer.found_len(), order)
         });
         if key == self.strip.map_key {
             return;
@@ -395,7 +395,7 @@ impl App {
     }
 
     /// Cell `i`: (path, stamp, cloud, the image index when Looker can open it).
-    fn strip_item(&self, i: usize) -> Option<(PathBuf, u64, bool, Option<usize>)> {
+    pub(super) fn strip_item(&self, i: usize) -> Option<(PathBuf, u64, bool, Option<usize>)> {
         let i = match &self.strip.map {
             Some(m) => *m.get(i)?,
             None => i,
@@ -403,6 +403,16 @@ impl App {
         let l = self.viewer.listing.as_ref()?;
         let f = l.files().get(i)?;
         Some((f.path.clone(), f.stamp, f.cloud, l.image_at_rank(i)))
+    }
+
+    /// With the filter on and `path` going (deleted): the file of the strip's to show next, the one after it, else the one
+    /// before (of those `there`). Outer None: no filter, or it leaves `path` out. Inner None: nothing else is let through.
+    pub(super) fn filtered_neighbour(&self, path: &Path, there: impl Fn(&Path) -> bool) -> Option<Option<(PathBuf, bool)>> {
+        let l = self.viewer.listing.as_ref()?;
+        self.strip.map.as_ref()?;
+        let i = self.strip_cell_of(l.rank_of(path)?)?;
+        let next = (i + 1..self.strip_len()).chain((0..i).rev()).filter_map(|k| self.strip_item(k)).find(|(p, ..)| there(p));
+        Some(next.map(|(p, _, _, image)| (p, image.is_some())))
     }
 
     /// The cell that is current: the photo's, or the other file covering it.
