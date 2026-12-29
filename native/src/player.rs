@@ -942,6 +942,13 @@ impl Player {
         }
     }
 
+    /// Paused: the picture on screen comes from `due` once more.
+    pub fn show_again(&mut self) {
+        let Some((_, pts, dur)) = self.shown.filter(|_| !self.playing() && self.settled()) else { return };
+        // (Just into it, as `back_one`: times are rounded to the microsecond.)
+        self.reposition(pts + (dur / 4).clamp(0, 50_000), true);
+    }
+
     /// Goes to the picture before the one on screen, for one of `steps`. Aims a quarter into it: times are rounded to
     /// the microsecond, so "just before this one" can fall on the boundary and land on this one again, and the time
     /// said meanwhile (`position`) is already its own.

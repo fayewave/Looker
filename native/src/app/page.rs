@@ -21,6 +21,10 @@ use crate::theme::{self, ThemeId};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 const SIDEBAR_W: f32 = 210.0;
+/// The section list's in a narrow window, where the card is less than this wide; the pane's sides are closer too.
+const SIDEBAR_NARROW: f32 = 176.0;
+const NARROW_CARD: f32 = 640.0;
+const PANE_SIDE_NARROW: f32 = 20.0;
 fn item_h() -> f32 { crate::gfx::tsr(34.0) }
 /// The gap between the sidebar's sections.
 const ITEM_GAP: f32 = 2.0;
@@ -274,6 +278,20 @@ pub(super) struct Page {
     notes: Option<Notes>,
     /// The releases whose changes were opened, by version.
     note_folds: std::collections::HashMap<&'static str, NoteFold>,
+    /// The keyboard's (pagekeys.rs): the controls Tab stops at as last drawn, the one it's on and its place among them, whether it
+    /// shows its ring, the first hit of the card's own, and where the rows are cut off.
+    pub(super) stops: Vec<super::pagekeys::Stop>,
+    pub(super) kb: Option<Hit>,
+    pub(super) kb_at: usize,
+    pub(super) kb_on: bool,
+    pub(super) hits_from: usize,
+    pub(super) rows_view: D2D_RECT_F,
+    /// The section list's scroll in a low window: where it is, how far it goes, its right edge, and the section last brought into
+    /// view.
+    nav: Ease<1>,
+    nav_max: f32,
+    nav_right: f32,
+    nav_shown: Option<Section>,
     /// Keybinds: the command (and which of its two) waiting for a key, and why the last key tried for one was no good.
     pub(super) recording: Option<(Cmd, u8)>,
     pub(super) key_note: Option<(Cmd, String)>,
@@ -329,6 +347,16 @@ impl Page {
             theme_list: None,
             theme_boxes: Default::default(),
             cards: Vec::new(),
+            stops: Vec::new(),
+            kb: None,
+            kb_at: 0,
+            kb_on: false,
+            hits_from: 0,
+            rows_view: D2D_RECT_F::default(),
+            nav: Ease::at([0.0]),
+            nav_max: 0.0,
+            nav_right: 0.0,
+            nav_shown: None,
             recording: None,
             key_note: None,
             notes: None,
@@ -386,7 +414,7 @@ impl Page {
         Page { mode: Mode::Styles, ..Page::new(Section::Video) }
     }
 
-    fn max_scroll(&self) -> f32 {
+    pub(super) fn max_scroll(&self) -> f32 {
         (self.content_h - self.view_h).max(0.0)
     }
 
@@ -506,6 +534,8 @@ pub(super) struct Find {
     pub(super) words: Vec<String>,
     /// More words for the next row only (`Rows::keys`): what people might call it.
     pub(super) keys: &'static str,
+    /// The section's and the group's names whose rows these are, lower-cased: they find all of them.
+    names: (String, String),
     /// The section's name is still to be drawn above its first match.
     pub(super) head_due: bool,
     pub(super) heads: Vec<(Section, Head)>,
@@ -516,17 +546,18 @@ pub(super) struct Find {
 const SUB_INSET: f32 = 20.0;
 
 /// Where a row that doesn't match a search is put: far above anything shown.
-const LIMBO: f32 = -1.0e6;
+pub(super) const LIMBO: f32 = -1.0e6;
 
 impl Find {
     pub(super) fn new(query: &str) -> Find {
-        Find { words: query.to_lowercase().split_whitespace().map(str::to_string).collect(), keys: "", head_due: false, heads: Vec::new(), found: 0 }
+        Find { words: query.to_lowercase().split_whitespace().map(str::to_string).collect(), keys: "", names: Default::default(), head_due: false, heads: Vec::new(), found: 0 }
     }
 
-    /// Every word typed is somewhere in `label`, `hint` or the row's keys.
+    /// Every word typed is somewhere in `label`, `hint` or the row's keys, or begins one of its section's or group's name.
     fn matches(&self, label: &str, hint: &str) -> bool {
         let hay = format!("{label} {hint} {}", self.keys).to_lowercase();
-        self.words.iter().all(|w| hay.contains(w.as_str()))
+        let named = |w: &str| [&self.names.0, &self.names.1].iter().any(|n| n.split(|c: char| !c.is_alphanumeric()).any(|n| n.starts_with(w)));
+        self.words.iter().all(|w| hay.contains(w.as_str())) || self.words.iter().all(|w| named(w))
     }
 }
 
@@ -553,6 +584,7 @@ impl Rows {
         self.section = sec;
         if let Some(f) = &mut self.find {
             f.head_due = true;
+            f.names = (sec.label().to_lowercase(), String::new());
         }
     }
 
@@ -599,44 +631,58 @@ impl Rows {
 
     /// A row whose control is a switch: its text runs nearly to the edge.
     pub(super) fn switch_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + REVERT_ROOM, 0.0)
+        self.row_room(g, label, hint, ui::SWITCH_W + 32.0 + REVERT_ROOM)
     }
 
     /// A row whose control is a text button.
     pub(super) fn button_row(&mut self, g: &Gfx, label: &str, hint: &str) -> D2D_RECT_F {
-        self.row_room(g, label, hint, 168.0, 0.0)
+        self.row_room(g, label, hint, 168.0)
     }
 
-    /// A row with `label` (and a hint under it, if any), `room` for its control at the right and `extra` under its label.
-    /// Returns the label part.
-    pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32, extra: f32) -> D2D_RECT_F {
+    /// A row with `label` (and a hint under it, if any), and `room` for its control at the right. Where that leaves the label too
+    /// little, the control goes under it. Returns where the control goes: the row, or the strip under its text.
+    pub(super) fn row_room(&mut self, g: &Gfx, label: &str, hint: &str, room: f32) -> D2D_RECT_F {
         if !self.admit(g, label, hint) {
             return self.limbo(crate::gfx::tsr(ROW_H));
         }
         let t = theme::raised();
-        // The label and hint run up to the control's room; a long hint wraps and the row grows (they were cut
-        // short with an ellipsis at half the width).
-        let tw = (self.w - self.inset - room).max(100.0);
-        let hint_h = if hint.is_empty() { 0.0 } else { g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil() };
+        let wide_w = self.w - self.inset;
+        let label_w = wide(label);
+        let label_len = g.measure(&label_w, &g.fonts.body);
+        let under = wide_w - room < crate::gfx::tsr(LABEL_LEAST) && (label_len > wide_w - room || !hint.is_empty());
+        // The label and hint run up to the control's room; a long one wraps and the row grows.
+        let tw = if under { wide_w } else { wide_w - room };
         // The label's line, and the row, grow with the text size.
         let (row_h, line) = (crate::gfx::tsr(ROW_H), crate::gfx::tsr(19.0));
-        let block = line + hint_h;
-        let h = if hint.is_empty() { row_h } else { (row_h + 10.0).max(block + 19.0) };
-        let card_h = h + if extra > 0.0 { extra + 10.0 } else { 0.0 };
+        let wraps = label_len > tw;
+        let label_h = if wraps { g.measure_height(&label_w, &g.fonts.body_wrap, tw).ceil() } else { line };
+        let hint_h = if hint.is_empty() { 0.0 } else { g.measure_height(&wide(hint), &g.fonts.caption_wrap, tw).ceil() };
+        let block = label_h + hint_h;
+        let h = match (under, hint.is_empty() && !wraps) {
+            (true, _) => block + 13.0,
+            (_, true) => row_h,
+            _ => (row_h + if hint.is_empty() { 0.0 } else { 10.0 }).max(block + 19.0),
+        };
         let lit = self.lit.get(self.cards.len()).copied().unwrap_or(0.0);
-        let card = self.band(g, card_h, lit);
+        let card = self.band(g, h + if under { UNDER_H } else { 0.0 }, lit);
         self.cards.push(card);
-        let r = rect(self.x + self.inset, card.top, self.w - self.inset, h);
-        if hint.is_empty() {
-            g.text(&wide(label), &g.fonts.body, rect(r.left, r.top, tw, h), row_ink(t), Align::Left);
-        } else {
-            // The label and hint centred in the row, a DIP high: the room above the label's capitals then matches
-            // the room under the hint's baseline (they sat 6 from the top and 13 from the bottom).
-            let top = r.top + ((h - block) / 2.0 - 1.0).round();
-            g.text(&wide(label), &g.fonts.body, rect(r.left, top, tw, line + 1.0), row_ink(t), Align::Left);
-            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + line, tw, hint_h), rgb(t.label), Align::Left);
+        let r = rect(self.x + self.inset, card.top, wide_w, h);
+        if hint.is_empty() && !wraps && !under {
+            g.text(&label_w, &g.fonts.body, rect(r.left, r.top, tw, h), row_ink(t), Align::Left);
+            return r;
         }
-        r
+        // The label and hint centred in the row, a DIP high: the room above the label's capitals then matches
+        // the room under the hint's baseline (they sat 6 from the top and 13 from the bottom).
+        let top = if under { r.top + 9.0 } else { r.top + ((h - block) / 2.0 - 1.0).round() };
+        if wraps {
+            g.text(&label_w, &g.fonts.body_wrap, rect(r.left, top, tw, label_h), row_ink(t), Align::Left);
+        } else {
+            g.text(&label_w, &g.fonts.body, rect(r.left, top, tw, line + 1.0), row_ink(t), Align::Left);
+        }
+        if !hint.is_empty() {
+            g.text(&wide(hint), &g.fonts.caption_wrap, rect(r.left, top + label_h, tw, hint_h), rgb(t.label), Align::Left);
+        }
+        if under { rect(r.left, r.bottom, wide_w, UNDER_H) } else { r }
     }
 
     /// A line or two about the group whose heading is `head`: under its name, or over its rows in a narrow pane.
@@ -699,7 +745,8 @@ impl Rows {
     /// A group's name. Returns where it is (for a link by it).
     pub(super) fn heading(&mut self, g: &Gfx, text: &str) -> Head {
         // A search's results are headed by their sections' names instead (`admit`).
-        if self.searching() {
+        if let Some(f) = &mut self.find {
+            f.names.1 = text.to_lowercase();
             return Head { r: self.limbo(20.0), beside: false };
         }
         let head = self.group(g);
@@ -733,6 +780,9 @@ const NAMES_W: f32 = 190.0;
 const NAMES_LEAST: f32 = 600.0;
 /// A link by a group's name.
 const LINK_H: f32 = 24.0;
+/// The least a row's label gets beside its control (else the control is under it, in a strip this tall).
+const LABEL_LEAST: f32 = 110.0;
+const UNDER_H: f32 = 40.0;
 /// How far a row's wash reaches past its text on either side.
 const WASH: f32 = 10.0;
 
@@ -801,7 +851,7 @@ impl App {
 
     /// After the rows drew: their cards kept for the next frame, and each a hit under the rows' own (added since
     /// `hits_at`), so moving onto or off one redraws.
-    pub(super) fn keep_cards(&mut self, rows: &mut Rows, hits_at: usize, open: bool) {
+    pub(super) fn keep_cards(&mut self, rows: &mut Rows, hits_at: usize, view: D2D_RECT_F, open: bool) {
         rows.y = rows.y.max(rows.floor);
         if open {
             for (i, c) in rows.cards.iter().enumerate().take(1024).rev() {
@@ -811,6 +861,7 @@ impl App {
         if let Some(p) = &mut self.page {
             p.cards = std::mem::take(&mut rows.cards);
         }
+        self.keep_stops(hits_at, view);
     }
 }
 
@@ -849,6 +900,7 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         self.pressed = None;
+        folders::look_again();
         let swap = self.page.as_ref().is_some_and(|p| p.mode != Mode::Settings) && self.page_settled();
         if swap {
             self.begin_switch_fade();
@@ -1116,7 +1168,14 @@ impl App {
 
     pub(super) fn scroll_page(&mut self, delta: f32) {
         self.close_theme_list();
+        let x = self.mouse.0;
         if let Some(p) = &mut self.page {
+            // Over the section list, when it scrolls: that.
+            if p.mode == Mode::Settings && p.nav_max > 0.0 && x < p.nav_right {
+                let to = (p.nav.target()[0] - delta / 120.0 * WHEEL_STEP).clamp(0.0, p.nav_max);
+                p.nav.set([to], Instant::now());
+                return self.invalidate();
+            }
             p.target = (p.target - delta / 120.0 * WHEEL_STEP).clamp(0.0, p.max_scroll());
             self.invalidate();
         }
@@ -1160,7 +1219,7 @@ impl App {
         let Some(g) = &self.gfx else { return };
         let (items, sel) = self.choices_for(which);
         let entries = items.iter().enumerate().map(|(i, l)| menus::check(menus::Action::Choose(i), l.as_str(), i == sel)).collect();
-        self.menu = Some((menus::MenuKind::Combo(which), ui::Menu::below(g, entries, r, self.menu_bounds())));
+        self.menu = Some((menus::MenuKind::Combo(which), ui::Menu::below(g, entries, r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1459,14 +1518,16 @@ impl App {
 
     /// Reset Looker: every setting back to its default, the caches emptied, the saved window forgotten.
     fn confirm_reset(&mut self) {
-        let body = "Every setting goes back to its default, the recent list and the decode cache are cleared, and the saved window size and position are forgotten.";
+        let body = "Every setting goes back to its default. Your bookmarks, saved views, keybinds, subtitle styles and the folders you added to the sidebar are removed, and so are the recent list and the decode cache. The saved window size and position are forgotten.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::Reset, ui::Dialog::new("Reset Looker?".into(), body.into(), buttons, 1, false));
     }
 
     pub(super) fn reset_app(&mut self) {
-        self.settings = Settings::default();
+        let old = std::mem::take(&mut self.settings);
         self.settings.welcome_seen = welcome::AGAIN;
+        // An explorer window is its explorer (a new Looker shows it from the first run on).
+        self.settings.explorer_visible = !self.view_only;
         settings::save(&self.settings);
         self.skip_placement_save = true;
         if let Some(dir) = settings::data_dir() {
@@ -1478,6 +1539,10 @@ impl App {
         let v = self.settings.default_view();
         self.adopt_view(v);
         self.explorer.resort(self.explorer.look.sort, self.explorer.look.group);
+        crate::explorer::set_show_hidden(self.settings.explorer_hidden);
+        crate::index::set_enabled(self.settings.search_index);
+        crate::index::ensure_started();
+        self.settings_changed(&old);
         self.apply_theme();
         self.scale_changed();
         self.show_toast("Looker reset to defaults", false);
@@ -1514,11 +1579,16 @@ impl App {
             self.hits.add(Hit::PageSurface, window);
             self.hits.add(Hit::PageCard, card);
         }
+        if let Some(p) = &mut self.page {
+            p.hits_from = self.hits.len();
+            p.stops.clear();
+        }
         let t = theme::raised();
         g.push_fade(shown, 0.96 + 0.04 * shown, (card.left + card.right) / 2.0, (card.top + card.bottom) / 2.0);
         // The dialogs' and command palette's grey (it was the page's cards', darker than every other popup).
         ui::modal_card(g, card, t.popup, t.divider);
-        let side = rect(card.left, card.top, SIDEBAR_W, ch);
+        // (The styles' sidebar keeps its width: its names are as long as they were typed.)
+        let side = rect(card.left, card.top, if cw < NARROW_CARD && !self.styles_shown() { SIDEBAR_NARROW } else { SIDEBAR_W }, ch);
         // The sidebar a shade apart from the pane, with no line between them.
         g.push_clip(D2D_RECT_F { right: g.snap(side.right), ..side });
         let (px, wash) = (g.px(), if t.dark { gfx::rgba(0x000000, 0.16) } else { gfx::rgba(0xFFFFFF, 0.45) });
@@ -1531,7 +1601,7 @@ impl App {
             self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
             moving |= self.draw_styles_content(g, pane, open);
         } else {
-            self.draw_page_sidebar(g, side, open);
+            moving |= self.draw_page_sidebar(g, side, open);
             moving |= self.draw_page_content(g, pane, open);
         }
         if let Some(p) = &mut self.page
@@ -1543,19 +1613,22 @@ impl App {
                 p.switch_card = false;
             }
         }
+        self.draw_page_ring(g);
         moving |= self.draw_theme_list(g, card, open);
         moving |= self.draw_accent_picker(g, card);
         g.pop_fade();
         moving
     }
 
-    fn draw_page_sidebar(&mut self, g: &Gfx, side: D2D_RECT_F, open: bool) {
+    /// The title, the search box and the sections. True while the sections scroll (a window too low for them all).
+    fn draw_page_sidebar(&mut self, g: &Gfx, side: D2D_RECT_F, open: bool) -> bool {
         let t = theme::raised();
-        g.text(&wide("Settings"), &g.fonts.section_title, rect(side.left + 22.0, side.top + HEAD_TOP, SIDEBAR_W - 34.0, HEAD_H), rgb(t.text), Align::Left);
+        let side_w = side.right - side.left;
+        g.text(&wide("Settings"), &g.fonts.section_title, rect(side.left + 22.0, side.top + HEAD_TOP, side_w - 34.0, HEAD_H), rgb(t.text), Align::Left);
         // The search box under the title (the settings redesign, stage 3): a well with the magnifier
         // in it, the accent ring while it has the keys, a clear button once it has words.
         {
-            let bx = rect(side.left + 12.0, side.top + 62.0, SIDEBAR_W - 24.0, 32.0);
+            let bx = rect(side.left + 12.0, side.top + 62.0, side_w - 24.0, 32.0);
             let focused = self.find_focused() && self.page.as_ref().is_some_and(|p| !p.on_keys && !p.on_add);
             if open {
                 self.hits.add(Hit::FindBox, bx);
@@ -1592,9 +1665,38 @@ impl App {
         }
         // No section is lit while a search shows results from all of them.
         let current = self.page.as_ref().filter(|p| !p.searching()).map(|p| p.section);
-        let mut y = side.top + NAV_TOP;
+        let view = D2D_RECT_F { top: side.top + NAV_TOP, bottom: side.bottom - 10.0, ..side };
+        let view_h = view.bottom - view.top;
+        let step = item_h() + ITEM_GAP;
+        let all_h = step * Section::ALL.len() as f32 - ITEM_GAP;
+        let (mut at, mut moving) = (0.0, false);
+        if let Some(p) = &mut self.page {
+            let now = Instant::now();
+            let max = (all_h - view_h).max(0.0);
+            let mut to = p.nav.target()[0];
+            // The section picked is brought into view, with some of its neighbour.
+            if p.nav_shown != Some(p.section) || p.nav_max != max {
+                p.nav_shown = Some(p.section);
+                p.nav_max = max;
+                let top = Section::ALL.iter().position(|s| *s == p.section).unwrap_or(0) as f32 * step;
+                to = to.min(top - step / 2.0).max(top + step * 1.5 - view_h);
+            }
+            to = to.clamp(0.0, max);
+            if to != p.nav.target()[0] {
+                p.nav.set([to], now);
+            }
+            p.nav_right = side.right;
+            (at, moving) = (g.snap(p.nav.value(now)[0]), p.nav.moving(now));
+        }
+        let scrolls = all_h > view_h + 0.5;
+        let hits_at = self.hits.len();
+        if scrolls {
+            g.push_clip(view);
+            g.push_vfade_layer(view, at.clamp(0.0, 24.0), (all_h - view_h - at).clamp(0.0, 24.0));
+        }
+        let mut y = view.top - at;
         for (i, sec) in Section::ALL.into_iter().enumerate() {
-            let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h());
+            let r = rect(side.left + 12.0, y, side_w - 24.0, item_h());
             let id = Hit::PageNav(i as u8);
             if open {
                 self.hits.add(id, r);
@@ -1616,8 +1718,16 @@ impl App {
             if sec == Section::About && self.update == UpdateStatus::Available {
                 g.fill_round(rect(r.right - 16.0, r.top + (item_h() - 7.0) / 2.0, 7.0, 7.0), 3.5, rgb(t.accent));
             }
-            y += item_h() + ITEM_GAP;
+            y += step;
         }
+        if scrolls {
+            g.pop_layer();
+            g.pop_clip();
+            self.hits.clip_since(hits_at, view);
+            let thumb = (view_h * view_h / all_h).max(28.0).min(view_h);
+            ui::scroll_thumb(g, rect(side.right - ui::SCROLL_W - 2.0, view.top + (view_h - thumb) * at / (all_h - view_h), ui::SCROLL_W, thumb), 0.0);
+        }
+        moving
     }
 
     /// The picked section's rows. True while they move.
@@ -1630,8 +1740,10 @@ impl App {
         let e = motion::switch_in(p.switched);
         let off = (p.pos / g.px()).round() * g.px();
         self.switch_fade_column(g, pane);
-        let x = pane.left + PANE_LEFT;
-        let w = pane.right - pane.left - PANE_LEFT - PANE_RIGHT;
+        let narrow = pane.right - pane.left < NARROW_CARD - SIDEBAR_NARROW;
+        let (pl, pr) = if narrow { (PANE_SIDE_NARROW, PANE_SIDE_NARROW) } else { (PANE_LEFT, PANE_RIGHT) };
+        let x = pane.left + pl;
+        let w = pane.right - pane.left - pl - pr;
         let head = rect(x, pane.top + HEAD_TOP, w, HEAD_H);
         if let Some(q) = &query {
             g.push_fade(e, 1.0, 0.0, 0.0);
@@ -1702,7 +1814,7 @@ impl App {
         } else {
             self.section_rows(g, &mut rows, section, shown, open);
         }
-        self.keep_cards(&mut rows, hits_at, open);
+        self.keep_cards(&mut rows, hits_at, shown, open);
         self.hits.clip_since(hits_at, D2D_RECT_F { top: view.top, ..shown });
         g.pop_fade();
         g.pop_clip();
@@ -1768,7 +1880,7 @@ impl App {
         rows.heading(g, "Scrolling");
         for (which, label) in [(0, "Mouse wheel speed"), (1, "Touchpad speed")] {
             rows.keys("scroll sensitivity faster slower trackpad mouse wheel");
-            let r = rows.row_room(g, label, "", 144.0 + REVERT_ROOM, 0.0);
+            let r = rows.row_room(g, label, "", 144.0 + REVERT_ROOM);
             self.scroll_stepper(g, right_part(r, 120.0, 30.0), which, open);
         }
         rows.heading(g, "History");
@@ -1878,7 +1990,7 @@ impl App {
         let r = rows.switch_row(g, "Hide the Inspector's controls when you click a photo", "");
         self.switch(g, r, Setting::CleanInspector, self.settings.click_hides_inspector, open);
         rows.keys("slideshow seconds interval delay");
-        let r = rows.row_room(g, "Slideshow speed", "", 144.0 + REVERT_ROOM, 0.0);
+        let r = rows.row_room(g, "Slideshow speed", "", 144.0 + REVERT_ROOM);
         self.slideshow_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.heading(g, "Transparency");
         let r = rows.switch_row(g, "Checkerboard behind images", "");
@@ -1895,7 +2007,7 @@ impl App {
         let r = rows.switch_row(g, "Resume long videos", "Videos over 5 minutes open where you stopped watching");
         self.switch(g, r, Setting::VideoResume, self.settings.video_resume, open);
         rows.keys("mouse wheel scroll step sound louder quieter");
-        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0 + REVERT_ROOM, 0.0);
+        let r = rows.row_room(g, "Scrolling over a video changes the volume by", "", 144.0 + REVERT_ROOM);
         self.volume_stepper(g, right_part(r, 120.0, 30.0), open);
         rows.keys("waveform spectrogram audio music sound graph");
         let r = rows.switch_row(g, "Always show waveform for audio files", "");
@@ -2075,6 +2187,10 @@ impl App {
                 }
             }
             if rows.y + h < view.top || rows.y > view.bottom {
+                // (Tab still stops at its button.)
+                if folds && open {
+                    self.hits.add(Hit::NoteFold(i as u8), rect(rows.x - 10.0, rows.y + h - PAD_Y - BUTTON_H, 100.0, BUTTON_H));
+                }
                 rows.y = g.snap(rows.y) + h;
                 continue;
             }
@@ -2426,8 +2542,8 @@ impl App {
         const COMBO_MAX: f32 = 220.0;
         let (items, sel) = self.choices_for(which);
         let w = ui::dropdown_width(g, items.get(sel).map_or("", String::as_str)).min(COMBO_MAX);
-        let r = rows.row_room(g, label, hint, w + REVERT_ROOM + 12.0, 0.0);
-        self.combo(g, right_part(r, w, 30.0), which, open);
+        let r = rows.row_room(g, label, hint, w + REVERT_ROOM + 12.0);
+        self.combo(g, right_part(r, w.min(r.right - r.left - REVERT_ROOM), 30.0), which, open);
     }
 
     /// A switch at the right of row `r`; the whole row toggles it.
@@ -2547,5 +2663,27 @@ mod tests {
         assert_eq!(slideshow_stepped(11, -1), 10);
         assert_eq!(slideshow_stepped(11, 0), 11);
         assert_eq!(slideshow_stepped(11, 3), 20);
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::Find;
+
+    #[test]
+    fn a_section_or_group_finds_its_rows() {
+        let find = |q: &str, section: &str, group: &str| {
+            let mut f = Find::new(q);
+            f.names = (section.to_lowercase(), group.to_lowercase());
+            f.matches("Text size", "")
+        };
+        assert!(find("appearance", "Appearance", "Size"));
+        assert!(find("Appear", "Appearance", ""));
+        assert!(find("history", "General", "History"));
+        assert!(find("general history", "General", "History"));
+        assert!(find("size", "", ""));
+        // Not from the middle of a name's word, nor half in the label and half in a name.
+        assert!(!find("pearance", "Appearance", "Size"));
+        assert!(!find("keybinds", "Appearance", "Size"));
     }
 }

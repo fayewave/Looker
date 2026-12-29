@@ -13,7 +13,7 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetMonitorInfoW, SetWindowRgn, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, GetMonitorInfoW, SetWindowRgn, MONITOR_DEFAULTTONEAREST, HMONITOR, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
@@ -138,18 +138,40 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 impl App {
     /// Where menus may go, in client DIPs: the monitor's work area (the popup draws them past the window's edges),
     /// or the window if they can't leave it; and how tall they get there (`Settings::menu_height`).
+    /// The open menu's, by where it is.
     pub(super) fn menu_bounds(&self) -> crate::ui::MenuRoom {
-        crate::ui::MenuRoom::new(self.menu_area(), self.settings.menu_height)
+        crate::ui::MenuRoom::new(self.menu_area(self.menu_monitor()), self.settings.menu_height)
     }
 
-    fn menu_area(&self) -> D2D_RECT_F {
+    /// Where a menu opening at `r` (client DIPs: its button, or the pointer) may go: that part of the window's monitor.
+    pub(super) fn menu_bounds_at(&self, r: D2D_RECT_F) -> crate::ui::MenuRoom {
+        crate::ui::MenuRoom::new(self.menu_area(self.monitor_at(r)), self.settings.menu_height)
+    }
+
+    fn monitor_at(&self, r: D2D_RECT_F) -> HMONITOR {
+        let s = self.scale();
+        let mut p = POINT { x: ((r.left + r.right) / 2.0 * s) as i32, y: ((r.top + r.bottom) / 2.0 * s) as i32 };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut p);
+            MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+        }
+    }
+
+    /// The monitor the menus are on: the open one's, else the last one closing's, else the window's.
+    pub(super) fn menu_monitor(&self) -> HMONITOR {
+        match self.menu.as_ref().map(|(_, m)| m).or(self.menus_out.last()) {
+            Some(m) => self.monitor_at(m.bounds()),
+            None => unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) },
+        }
+    }
+
+    fn menu_area(&self, mon: HMONITOR) -> D2D_RECT_F {
         let (w, h) = self.size_dip();
         let window = gfx::rect(0.0, 0.0, w, h);
         if self.menu_popup_failed {
             return window;
         }
         unsafe {
-            let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(mon, &mut mi).as_bool() {
                 return window;
@@ -174,8 +196,8 @@ impl App {
 
     /// Draws the menus (`draw`, in client coordinates) into the popup placed over `area` (client DIPs, the menus'
     /// bounds); hides it when `area` is None. False when they couldn't go there: draw them in the window.
-    pub(super) fn menus_in_popup(&mut self, g: &Gfx, area: Option<D2D_RECT_F>, draw: &dyn Fn(&Gfx)) -> bool {
-        let Some(area) = area else {
+    pub(super) fn menus_in_popup(&mut self, g: &Gfx, area: Option<(D2D_RECT_F, HMONITOR)>, draw: &dyn Fn(&Gfx)) -> bool {
+        let Some((area, mon)) = area else {
             self.hide_popup();
             return true;
         };
@@ -206,7 +228,7 @@ impl App {
         // else the screen under it takes the pointer as ever.
         let work = unsafe {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let ok = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
+            let ok = GetMonitorInfoW(mon, &mut mi).as_bool();
             ok.then_some(mi.rcWork)
         };
         let ok = work.is_some()

@@ -399,7 +399,7 @@ impl App {
         let mut rows = self.settings_rows(x, w, view.top - off, view, open);
         let hits_at = self.hits.len();
         self.style_rows(g, &mut rows, &style, open);
-        self.keep_cards(&mut rows, hits_at, open);
+        self.keep_cards(&mut rows, hits_at, view, open);
         self.hits.clip_since(hits_at, view);
         g.pop_fade();
         g.pop_clip();
@@ -447,46 +447,46 @@ impl App {
         self.combo_row(g, rows, "Weight", "", Setting::SubWeight, open);
         let r = rows.switch_row(g, "Italic", "");
         self.switch(g, r, Setting::SubItalic, st.italic, open);
-        let r = rows.row_room(g, "Size", "Follows the video's height", STEPPER_W + 24.0, 0.0);
+        let r = rows.row_room(g, "Size", "Follows the video's height", STEPPER_W + 24.0);
         self.style_stepper(g, r, Num::Size, st, open);
-        let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
+        let r = rows.row_room(g, "Colour", "", 144.0);
         self.style_swatch(g, r, Paint::Text, st, open);
         let r = rows.switch_row(g, "Keep the subtitle file's colours", "");
         self.switch(g, r, Setting::SubFileColours, st.file_colours, open);
 
         rows.heading(g, "Outline");
-        let r = rows.row_room(g, "Width", "A share of the text size; 0 for none", STEPPER_W + 24.0, 0.0);
+        let r = rows.row_room(g, "Width", "A share of the text size; 0 for none", STEPPER_W + 24.0);
         self.style_stepper(g, r, Num::Outline, st, open);
         if st.outline > 0.0 {
-            let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
+            let r = rows.row_room(g, "Colour", "", 144.0);
             self.style_swatch(g, r, Paint::Outline, st, open);
         }
 
         rows.heading(g, "Shadow");
-        let r = rows.row_room(g, "Strength", "0 for none", STEPPER_W + 24.0, 0.0);
+        let r = rows.row_room(g, "Strength", "0 for none", STEPPER_W + 24.0);
         self.style_stepper(g, r, Num::Shadow, st, open);
         if st.shadow > 0.0 {
-            let r = rows.row_room(g, "Distance", "How far below the text it falls", STEPPER_W + 24.0, 0.0);
+            let r = rows.row_room(g, "Distance", "How far below the text it falls", STEPPER_W + 24.0);
             self.style_stepper(g, r, Num::ShadowDistance, st, open);
-            let r = rows.row_room(g, "Softness", "", STEPPER_W + 24.0, 0.0);
+            let r = rows.row_room(g, "Softness", "", STEPPER_W + 24.0);
             self.style_stepper(g, r, Num::ShadowBlur, st, open);
-            let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
+            let r = rows.row_room(g, "Colour", "", 144.0);
             self.style_swatch(g, r, Paint::Shadow, st, open);
         }
 
         rows.heading(g, "Background");
         self.combo_row(g, rows, "Box", "A box behind the text, as TV captions have", Setting::SubBackdrop, open);
         if st.backdrop != Backdrop::None {
-            let r = rows.row_room(g, "Colour", "", 144.0, 0.0);
+            let r = rows.row_room(g, "Colour", "", 144.0);
             self.style_swatch(g, r, Paint::Backdrop, st, open);
-            let r = rows.row_room(g, "Opacity", "", STEPPER_W + 24.0, 0.0);
+            let r = rows.row_room(g, "Opacity", "", STEPPER_W + 24.0);
             self.style_stepper(g, r, Num::BackdropOpacity, st, open);
-            let r = rows.row_room(g, "Rounded corners", "", STEPPER_W + 24.0, 0.0);
+            let r = rows.row_room(g, "Rounded corners", "", STEPPER_W + 24.0);
             self.style_stepper(g, r, Num::BackdropRound, st, open);
         }
 
         rows.heading(g, "Position");
-        let r = rows.row_room(g, "Distance from the bottom", "A share of the video's height. Subtitles still move up out of the way of the controls", STEPPER_W + 24.0, 0.0);
+        let r = rows.row_room(g, "Distance from the bottom", "A share of the video's height. Subtitles still move up out of the way of the controls", STEPPER_W + 24.0);
         self.style_stepper(g, r, Num::Margin, st, open);
         rows.note(g, "Styles change subtitles that are plain text (SubRip, WebVTT, MP4 and MKV text). ASS subtitles keep the look their file gives them, apart from the size, and subtitles that are pictures (Blu-ray, DVD) can't be restyled.");
     }

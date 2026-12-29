@@ -470,6 +470,7 @@ impl App {
             let Some(e) = a.entry(vi).cloned() else { break };
             let selected = a.selected.contains(&vi);
             let cursor = a.anchor == Some(vi);
+            self.a11y_mark(Hit::ArchiveRow(vi as u32), super::a11y::Mark::Selected(selected));
             let is_target = drop_dir.as_deref().is_some_and(|d| e.dir && d == e.path);
             let hovered = self.hover == Some(Hit::ArchiveRow(vi as u32)) && !dragging;
             let hover = self.fades.hover(Hit::ArchiveRow(vi as u32), hovered);

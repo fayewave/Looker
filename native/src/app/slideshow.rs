@@ -85,6 +85,11 @@ impl App {
         if !self.slideshow.running || self.slideshow.paused {
             return;
         }
+        // A menu or a dialog is about the photo showing: the next one waits until it's closed.
+        if self.menu.is_some() || self.dialog.is_some() || self.palette.is_some() {
+            self.arm_slideshow();
+            return;
+        }
         // A video plays to its end first; its end calls back here (`video_ended_in_slideshow`).
         if self.video_holds_slideshow() {
             self.slideshow.video_wait = true;

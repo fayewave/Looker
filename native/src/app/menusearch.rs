@@ -98,7 +98,7 @@ fn searched(all: &[Entry<Action>], typed: &str) -> Vec<Entry<Action>> {
 impl App {
     /// A right-click menu at (x, y), with a search box ready to type in when it has enough rows to search.
     pub(super) fn show_menu(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, x: f32, y: f32) {
-        let room = self.menu_bounds();
+        let room = self.menu_bounds_at(crate::gfx::rect(x, y, 0.0, 0.0));
         let mut m = if worth_searching(&entries) {
             self.filter_field = Some(Box::new(crate::ui::TextField::new(crate::textedit::TextEdit::new(""))));
             let mut m = Menu::open(searched(&entries, ""), x, y, room);

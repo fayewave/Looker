@@ -722,7 +722,10 @@ impl App {
         g.push_fade(f, 1.0, 0.0, 0.0);
         let words = "Unsaved changes";
         let words_w = g.measure(&wide(words), &g.fonts.body).ceil();
-        g.text(&wide(words), &g.fonts.body, row, rgb(t.label), Align::Left);
+        // A narrow page has no room for the words beside the two buttons.
+        if beside || row.right - row.left >= words_w + 16.0 + 208.0 {
+            g.text(&wide(words), &g.fonts.body, row, rgb(t.label), Align::Left);
+        }
         let (save, discard) = if beside {
             let discard = rect(g.snap(row.left + words_w + 16.0), g.snap(row.top), 100.0, 30.0);
             (rect(g.snap(discard.right + 8.0), g.snap(row.top), 100.0, 30.0), discard)

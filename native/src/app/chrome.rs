@@ -297,7 +297,7 @@ impl App {
             SortLabel,
         }
         // The photo's column can be narrow beside both cards: then Edit, Home and Previous/Next go too.
-        const GIVE: [Give; 10] = [
+        const GIVE: [Give; 12] = [
             Give::Drop(&[Tool::ZoomOut, Tool::ZoomIn]),
             Give::Drop(&[Tool::PagePrevious, Tool::PageNext]),
             Give::Drop(&[Tool::Fullscreen]),
@@ -308,6 +308,9 @@ impl App {
             Give::Drop(&[Tool::Edit]),
             Give::Drop(&[Tool::Home]),
             Give::Drop(&[Tool::Previous, Tool::Next]),
+            // A document of thousands of pages in the narrowest Inspector (the strip is in the ⋯ menu).
+            Give::Drop(&[Tool::Strip]),
+            Give::Drop(&[Tool::Page]),
         ];
         // A capsule's padding counts as part of the gap round it.
         let pad = |t: Tool| if Self::tool_joined(t) { CAPSULE_PAD } else { 0.0 };
@@ -827,8 +830,16 @@ impl App {
         let Some(mut g) = self.gfx.take() else { return };
         // (Also drawn outside its own messages: `multi::show_one`.)
         theme::set(self.theme_now);
+        // Every kind of window has the fonts of the text size set, whichever window it was set in.
+        let (text_moving, text_changed) = self.step_text_scale(&mut g);
         // Sort's and Filter's words measured for the toolbar's layout, which runs while `g` is out of `self`.
         self.drop_text_w = [g.measure(&wide(self.drop_label(Tool::Sort)), &g.fonts.body), g.measure(&wide("Filter"), &g.fonts.body)];
+        if text_changed {
+            self.layout_changed();
+        }
+        if text_moving {
+            self.invalidate();
+        }
         // The welcome covers the window: nothing under it is drawn.
         if self.welcome_covers() {
             self.render_welcome(g);
@@ -862,7 +873,6 @@ impl App {
         *g.texts.borrow_mut() = self.a11y_recording().then(Vec::new);
         self.fades.begin();
         self.explorer.launch_shape = None; // set again where the launching row draws (`draw_burst`)
-        let text_moving = self.step_text_scale(&mut g);
         self.edit_when_up();
         // Clean view's opacity: what floats over the photo is drawn at it, and not at all (nor hit) once gone.
         let ui_k = self.step_clean();
@@ -877,6 +887,20 @@ impl App {
         self.prepare_sheet();
         self.prepare_subtitles(&g);
         self.prepare_style_preview(&g);
+        // The other panes' too, before the frame begins: a subtitle line's or a cover's bitmap is drawn on its own, and a
+        // second BeginDraw inside the frame's fails it.
+        self.draw_other_bands(|a| {
+            a.follow_room();
+            a.step_clean();
+            a.prepare_model(&g);
+            a.prepare_video(&g);
+            a.prepare_audio(&g);
+            a.prepare_archive(&g);
+            a.prepare_text();
+            a.prepare_sheet();
+            a.prepare_subtitles(&g);
+            false
+        });
         lap("prepared");
         // Acrylic: the page see-through over Windows' backdrop, clear under the explorer's card (its own see-through
         // fill goes there). Not while the window is inactive: Windows swaps the blur for a flat light grey then, so
@@ -909,18 +933,7 @@ impl App {
         if !hidden {
             self.follow_room();
         }
-        let other_photo = self.draw_other_bands(|a| {
-            a.follow_room();
-            a.step_clean();
-            a.prepare_model(&g);
-            a.prepare_video(&g);
-            a.prepare_audio(&g);
-            a.prepare_archive(&g);
-            a.prepare_text();
-            a.prepare_sheet();
-            a.prepare_subtitles(&g);
-            a.draw_viewport_photo(&mut g)
-        });
+        let other_photo = self.draw_other_bands(|a| a.draw_viewport_photo(&mut g));
         // A tab just dropped on this pane: its Inspector settles with it (`Pop`).
         let pop = self.pop().filter(|_| self.preview_below() && !hidden);
         if let Some(p) = &pop {
@@ -2076,7 +2089,7 @@ impl App {
         if self.hover == Some(Hit::ToastUndo)
             && let Some(t) = &mut self.toast
         {
-            t.hold();
+            t.hold(false);
         }
         if let Some(t) = &self.toast {
             // Top middle of the whole window, in the toolbar's row (fullscreen: 16 in from the top); a player's
@@ -2137,7 +2150,7 @@ impl App {
         let bounds = self.menu_bounds();
         if let Some((_, m)) = &mut self.menu {
             let still = m.still.is_some();
-            let mut lit = |m: &mut ui::Menu<menus::Action>, sub: bool| {
+            let mut lit = |m: &mut ui::Menu<menus::Action>, sub: u8| {
                 m.bar_lit = self.fades.hover(Hit::MenuThumb(sub), m.bar_held() || self.hover == Some(Hit::MenuThumb(sub)));
                 for top in [false, true] {
                     let hit = Hit::MenuEdge(sub, top);
@@ -2145,20 +2158,30 @@ impl App {
                     m.edge_lit[top as usize] = self.fades.hover(hit, lit);
                 }
             };
-            lit(m, false);
-            if let Some((_, s)) = &mut m.sub {
-                lit(s, true);
+            for n in 0..=m.depth() {
+                if let Some(s) = m.level_mut(n) {
+                    lit(s, n as u8);
+                }
             }
-            match hovered {
-                Some(i) if i < ui::MENU_SUB && m.is_sub(i) => {
-                    if m.sub.as_ref().map(|s| s.0) != Some(i) {
+            // (Each submenu's rows count from another `MENU_SUB`.)
+            if let Some(i) = hovered {
+                let (n, i) = (i / ui::MENU_SUB, i % ui::MENU_SUB);
+                if let Some(m) = m.level_mut(n) {
+                    if !m.is_sub(i) {
+                        m.close_sub();
+                    } else if m.sub.as_ref().map(|s| s.0) != Some(i) {
                         m.open_sub(g, i, bounds);
                     }
                 }
-                Some(i) if i < ui::MENU_SUB => m.close_sub(),
+            } else if still {
                 // The keys went on to another row.
-                _ if still && m.sub.as_ref().is_some_and(|(i, s)| s.cursor.is_none() && m.cursor.is_some_and(|c| c != *i)) => m.close_sub(),
-                _ => {}
+                for n in 0..=m.depth() {
+                    if let Some(m) = m.level_mut(n)
+                        && m.sub.as_ref().is_some_and(|(i, s)| s.cursor.is_none() && m.cursor.is_some_and(|c| c != *i))
+                    {
+                        m.close_sub();
+                    }
+                }
             }
         }
         // Menus that closed, playing their opening backwards; never hit-tested.
@@ -2173,27 +2196,28 @@ impl App {
                 self.hits.add(Hit::MenuItem(i), r);
             }
             if let Some(r) = m.bar_rect() {
-                self.hits.add(Hit::MenuThumb(false), r);
+                self.hits.add(Hit::MenuThumb(0), r);
             }
             for (i, k, r) in m.swatch_rects() {
                 self.hits.add(Hit::MenuSwatch(i, k), r);
             }
             for top in [false, true] {
                 if let Some(r) = m.edge_rect(top) {
-                    self.hits.add(Hit::MenuEdge(false, top), r);
+                    self.hits.add(Hit::MenuEdge(0, top), r);
                 }
             }
-            if let Some((_, s)) = &m.sub {
+            for n in 1..=m.depth() {
+                let Some(s) = m.level(n) else { break };
                 self.hits.add(Hit::MenuSurface, s.bounds());
                 for (i, r) in s.item_rects() {
-                    self.hits.add(Hit::MenuItem(ui::MENU_SUB + i), r);
+                    self.hits.add(Hit::MenuItem(n * ui::MENU_SUB + i), r);
                 }
                 if let Some(r) = s.bar_rect() {
-                    self.hits.add(Hit::MenuThumb(true), r);
+                    self.hits.add(Hit::MenuThumb(n as u8), r);
                 }
                 for top in [false, true] {
                     if let Some(r) = s.edge_rect(top) {
-                        self.hits.add(Hit::MenuEdge(true, top), r);
+                        self.hits.add(Hit::MenuEdge(n as u8, top), r);
                     }
                 }
             }
@@ -2211,12 +2235,12 @@ impl App {
         if let Some((_, m)) = &self.menu {
             area = union(area, m.drawn_bounds());
         }
-        let hover = hovered.filter(|&i| i < ui::MENU_SUB);
-        let sub_hover = hovered.filter(|&i| i >= ui::MENU_SUB).map(|i| i - ui::MENU_SUB);
+        let hover_at = |n: usize| hovered.filter(|i| i / ui::MENU_SUB == n).map(|i| i % ui::MENU_SUB);
         let swatch = match self.hover {
             Some(Hit::MenuSwatch(i, k)) => Some((i, k)),
             _ => None,
         };
+        let mon = self.menu_monitor();
         let menus = std::mem::take(&mut self.menus_out);
         let open = self.menu.take();
         // The filter menu's search box: a real text box (caret, selection, drags), drawn inside the menu's fade.
@@ -2231,13 +2255,15 @@ impl App {
                 m.draw(g, None, None);
             }
             if let Some((_, m)) = &open {
-                m.draw_with(g, hover, swatch, &draw_field);
-                if let Some((_, s)) = &m.sub {
-                    s.draw(g, sub_hover, None);
+                m.draw_with(g, hover_at(0), swatch, &draw_field);
+                for n in 1..=m.depth() {
+                    if let Some(s) = m.level(n) {
+                        s.draw(g, hover_at(n), None);
+                    }
                 }
             }
         };
-        if !self.menus_in_popup(g, area, &draw) {
+        if !self.menus_in_popup(g, area.map(|a| (a, mon)), &draw) {
             draw(g);
         }
         self.menus_out = menus;
@@ -2281,8 +2307,15 @@ impl App {
             }
             let clear = self.state(Hit::DialogFieldClear, true);
             let mut choice_states = Vec::new();
-            for &(i, j, r) in &layout.choice_rows {
-                self.hits.add(Hit::DialogChoice(i, j), r);
+            for &(i, j, mut r) in &layout.choice_rows {
+                // (A row scrolled out of sight can't be pressed.)
+                if let Some((v, _)) = &layout.view {
+                    r.top = r.top.clamp(v.top, v.bottom);
+                    r.bottom = r.bottom.clamp(v.top, v.bottom);
+                }
+                if r.bottom > r.top {
+                    self.hits.add(Hit::DialogChoice(i, j), r);
+                }
                 choice_states.push(self.state(Hit::DialogChoice(i, j), true));
             }
             if let Some((_, d)) = &mut self.dialog {

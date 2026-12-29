@@ -930,9 +930,15 @@ pub struct Dialog<A> {
     opened: Instant,
     /// Answered: when, and how open it was then (it plays its opening backwards, as a menu).
     closing: Option<(Instant, f32)>,
+    /// How far what's between its title and its buttons is scrolled, in a window too low for all of it (`DialogLayout::view`),
+    /// and that the pick or the focus just moved there: the next layout brings it into view.
+    scroll: std::cell::Cell<f32>,
+    reveal: std::cell::Cell<bool>,
 }
 
 pub struct DialogLayout {
+    /// Where its middle shows when that scrolls, and how far it does.
+    pub view: Option<(D2D_RECT_F, f32)>,
     pub card: D2D_RECT_F,
     pub buttons: Vec<D2D_RECT_F>,
     pub field: Option<D2D_RECT_F>,
@@ -950,7 +956,7 @@ impl<A: Copy> Dialog<A> {
     /// `_from_keyboard`: no longer shows the focus ring at once (Delete's dialog opened with a thick
     /// ring round Delete); like a browser's focus-visible, it shows once Tab or an arrow moves the focus.
     pub fn new(title: String, body: String, buttons: Vec<DialogButton<A>>, default: usize, _from_keyboard: bool) -> Dialog<A> {
-        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now(), closing: None }
+        Dialog { title, body, field: None, choices: Vec::new(), field_label: None, buttons, default, focus: Focus::Button(default), focus_visible: false, opened: Instant::now(), closing: None, scroll: Default::default(), reveal: std::cell::Cell::new(true) }
     }
 
     /// Adds lists of options; the first takes the keyboard focus (unless there is a text box).
@@ -986,7 +992,13 @@ impl<A: Copy> Dialog<A> {
             c.selected = if down { (c.selected + 1).min(n - 1) } else { c.selected.saturating_sub(1) };
         }
         self.focus_visible = true;
+        self.reveal.set(true);
         true
+    }
+
+    /// The wheel over it (`dy` down), when its middle scrolls.
+    pub fn scroll_by(&mut self, dy: f32) {
+        self.scroll.set(self.scroll.get() + dy);
     }
 
     /// Adds a text box, which takes the keyboard focus.
@@ -1044,7 +1056,11 @@ impl<A: Copy> Dialog<A> {
         let content_h = body_h + choices_h + field_h;
         let title_h = if g.measure(&wide(&self.title), &g.fonts.title) <= inner { DIALOG_TITLE_LINE } else { g.measure_height(&wide(&self.title), &g.fonts.title_wrap, inner).ceil() };
         let head = 18.0 + title_h + 8.0;
-        let h = head + content_h + 24.0 + DIALOG_BUTTON_H + 18.0;
+        // In a window too low for all of it the middle scrolls, between the title and the buttons.
+        let around = head + 24.0 + DIALOG_BUTTON_H + 18.0;
+        let shown_h = content_h.min((bounds.bottom - bounds.top - 16.0 - around).max(48.0));
+        let over = content_h - shown_h;
+        let h = around + shown_h;
         let x = g.snap((bounds.left + bounds.right - w) / 2.0);
         let y = g.snap((bounds.top + bounds.bottom - h) / 2.0);
         let card = rect(x, y, w, h);
@@ -1066,7 +1082,28 @@ impl<A: Copy> Dialog<A> {
                 }
             })
             .collect();
-        let body_top = y + head;
+        let view = rect(x, y + head, w, shown_h);
+        let view = (over > 0.5).then_some((view, over));
+        // What has the focus (a list's pick), from the middle's top.
+        if self.reveal.take() && view.is_some() {
+            let mut at = body_h + if body_h > 0.0 { 12.0 } else { 0.0 };
+            for (i, c) in self.choices.iter().enumerate() {
+                let step = c.row_h() + CHOICE_ROW_GAP;
+                if self.focus == Focus::Choices(i) {
+                    let top = at + CHOICE_HEAD + c.selected as f32 * step;
+                    // (The first option brings its heading.)
+                    let from = if c.selected == 0 { at } else { top };
+                    // Clear of the fades at the middle's ends (24, as drawn below).
+                    self.scroll.set(self.scroll.get().max(top + step - shown_h + 24.0).min((from - 24.0).max(0.0)));
+                }
+                at += c.height() + 12.0;
+            }
+            if self.focus == Focus::Field {
+                self.scroll.set(over);
+            }
+        }
+        self.scroll.set(self.scroll.get().clamp(0.0, over.max(0.0)));
+        let body_top = y + head - self.scroll.get();
         let field = self.field.as_ref().map(|_| rect(x + DIALOG_PAD, body_top + content_h - FIELD_H, inner, FIELD_H));
         let field_clear = match (&self.field, field) {
             (Some(f), Some(r)) if self.focus == Focus::Field && !f.edit.units().is_empty() => Some(TextField::clear_rect(r)),
@@ -1086,6 +1123,7 @@ impl<A: Copy> Dialog<A> {
             cy += 12.0 - CHOICE_ROW_GAP;
         }
         DialogLayout {
+            view,
             card,
             buttons,
             field,
@@ -1113,6 +1151,7 @@ impl<A: Copy> Dialog<A> {
         let at = order.iter().position(|f| *f == self.focus).unwrap_or(0);
         self.focus = order[if forward { (at + 1) % n } else { (at + n - 1) % n }];
         self.focus_visible = true;
+        self.reveal.set(true);
     }
 
     /// What Enter does: the focused button, or the default one from the text box.
@@ -1137,6 +1176,11 @@ impl<A: Copy> Dialog<A> {
         modal_card(g, c, raised.popup, raised.divider);
         let one_line = l.title.bottom - l.title.top <= DIALOG_TITLE_LINE + 1.0;
         label(g, &self.title, if one_line { &g.fonts.title } else { &g.fonts.title_wrap }, l.title, rgb(raised.text), Align::Left);
+        if let Some((v, over)) = l.view {
+            let at = self.scroll.get();
+            g.push_clip(v);
+            g.push_vfade_layer(v, at.clamp(0.0, 24.0), (over - at).clamp(0.0, 24.0));
+        }
         if !self.body.is_empty() {
             label(g, &self.body, &g.fonts.body_wrap, l.body, rgb(raised.label), Align::Left);
         }
@@ -1156,7 +1200,7 @@ impl<A: Copy> Dialog<A> {
                 label(g, name, &g.fonts.body, D2D_RECT_F { left: r.left + 12.0, right: r.right - 12.0, ..r }, fg, Align::Left);
             } else {
                 label(g, name, &g.fonts.body, rect(r.left + 12.0, r.top + 6.0, r.right - r.left - 24.0, 16.0), fg, Align::Left);
-                label(g, detail, &g.fonts.caption, rect(r.left + 12.0, r.top + 23.0, r.right - r.left - 24.0, 15.0), rgb(raised.label), Align::Left);
+                label(g, detail, &g.fonts.caption, rect(r.left + 12.0, r.top + 23.0, r.right - r.left - 24.0, 15.0), if on { fg } else { rgb(raised.label) }, Align::Left);
             }
             if on && self.focus_visible && self.focus == Focus::Choices(i) {
                 focus_ring(g, r, CONTROL_R);
@@ -1167,6 +1211,13 @@ impl<A: Copy> Dialog<A> {
             (Some(f), Some(r)) => f.draw(g, r, raised, focused, field_hover, l.field_clear.map(|cr| (cr, clear))),
             _ => None,
         };
+        if let Some((v, over)) = l.view {
+            g.pop_layer();
+            g.pop_clip();
+            let view_h = v.bottom - v.top;
+            let thumb = (view_h * view_h / (view_h + over)).max(28.0).min(view_h);
+            scroll_thumb(g, rect(v.right - 12.0, v.top + (view_h - thumb) * self.scroll.get() / over, SCROLL_W, thumb), 0.0);
+        }
         for (i, (b, r)) in self.buttons.iter().zip(&l.buttons).enumerate() {
             let kind = if i > 0 { Kind::Standard } else if b.serious { Kind::Danger } else { Kind::Accent };
             let st = State { enabled: b.enabled, ..buttons.get(i).copied().unwrap_or(State::IDLE) };
@@ -1306,7 +1357,7 @@ pub fn caret_fx(key: usize, x: f32, y: f32) -> (Option<f32>, f32) {
         if !same || ((now - f.last).as_secs_f32() > CARET_AWAY && !held) {
             *f = fresh();
         } else if (x - f.head).abs() > 0.01 {
-            if typed && x > f.head {
+            if typed && x > f.head && motion::enabled() {
                 // Start from where the caret was (a streak still shrinking keeps its tail).
                 if f.tail >= f.head {
                     f.tail = f.head;
@@ -1438,10 +1489,10 @@ impl TextField {
         let x0 = tr.left - self.scroll;
         let (a, b) = self.edit.selection();
         if focused && a != b {
-            let (xa, _, _) = g.caret_at(&layout, a);
-            let (xb, _, _) = g.caret_at(&layout, b);
             // From just inside the box's edge to just inside the other.
-            g.fill_round(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), SELECT_R, rgb(theme::select_fill(t)));
+            for (xa, xb) in g.spans(&layout, a, b) {
+                g.fill_round(rect(x0 + xa, r.top + 3.0, xb - xa, r.bottom - r.top - 6.0), SELECT_R, rgb(theme::select_fill(t)));
+            }
         }
         let caret = rect(g.snap(x0 + cx), r.top + 6.0, g.px().max(1.0), r.bottom - r.top - 12.0);
         // The launcher's streak (under the text) and fading caret; a selection shows no caret.
@@ -1587,10 +1638,11 @@ impl Toast {
         self.ms() > self.in_ms() + self.hold_ms
     }
 
-    /// The pointer is on its button: it stays up, its time starting again.
-    pub fn hold(&mut self) {
+    /// The pointer is on its button: it stays up, its time starting again. `due`: its time is just up (its timer), a
+    /// frame having seen the pointer there.
+    pub fn hold(&mut self, due: bool) {
         let t = self.ms();
-        if t > self.in_ms() && !self.leaving() {
+        if t > self.in_ms() && (due || !self.leaving()) {
             let back = std::time::Duration::from_secs_f32(self.in_ms() / 1000.0);
             self.start = Instant::now().checked_sub(back).unwrap_or(self.start);
         }
@@ -1782,7 +1834,7 @@ pub enum Entry<A> {
 /// A menu's search box row (`Entry::Field`): taller than a row, the menu's own top padding with it.
 const MENU_FIELD_H: f32 = 36.0;
 
-/// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`.
+/// A submenu's rows are hit as `Hit::MenuItem(MENU_SUB + i)`, its menu's entry `i`; its own submenu's at twice that.
 pub const MENU_SUB: usize = 1000;
 
 const MENU_SWATCHES: f32 = 30.0;
@@ -2227,6 +2279,25 @@ impl<A: Copy> Menu<A> {
         self.sub = Some((i, Box::new(sub)));
     }
 
+    /// The menu `n` submenus in from this one (0 is this one).
+    pub fn level(&self, n: usize) -> Option<&Menu<A>> {
+        if n == 0 { Some(self) } else { self.sub.as_ref()?.1.level(n - 1) }
+    }
+
+    pub fn level_mut(&mut self, n: usize) -> Option<&mut Menu<A>> {
+        if n == 0 { Some(self) } else { self.sub.as_mut()?.1.level_mut(n - 1) }
+    }
+
+    /// How many submenus are out, one from another.
+    pub fn depth(&self) -> usize {
+        self.sub.as_ref().map_or(0, |(_, s)| 1 + s.depth())
+    }
+
+    /// The level the keys are on: the innermost submenu with a row picked.
+    pub fn key_level(&self) -> usize {
+        self.sub.as_ref().filter(|(_, s)| s.cursor.is_some()).map_or(0, |(_, s)| 1 + s.key_level())
+    }
+
     /// Closes the submenu, which then plays its opening backwards.
     pub fn close_sub(&mut self) {
         if let Some((_, mut s)) = self.sub.take() {
@@ -2313,6 +2384,9 @@ impl<A: Copy> Menu<A> {
         if my + h > bounds.bottom - 4.0 {
             my = (y - h).max(bounds.top + 4.0);
         }
+        // (A press past the work area: on what a full screen window shows where the taskbar is.)
+        mx = mx.min(bounds.right - 4.0 - width).max(bounds.left + 4.0);
+        my = my.min(bounds.bottom - 4.0 - h).max(bounds.top + 4.0);
         // It grows from the pointer, wherever that is on it: a long menu pushed against the screen's
         // top, fitting neither below nor above the pointer, grew from its far corner before, nowhere near the click.
         let origin = (x.clamp(mx, mx + width), y.clamp(my, my + h));
@@ -2579,7 +2653,8 @@ impl<A: Copy> Menu<A> {
         let placeholder = |i: usize, y: f32, k: f32| {
             let faint = faded(rgb(raised.placeholder), 0.28 * k);
             let (cx, cy) = (panel.left + MENU_ICON_X + 8.0, y + menu_row() / 2.0);
-            let turn = self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
+            // (Still, with Windows' animation effects off.)
+            let turn = if !motion::enabled() { 0.0 } else { 1.0 } * self.opened.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.1;
             let pts: Vec<(f32, f32)> = (0..=18).map(|k| {
                 let a = turn + k as f32 / 18.0 * std::f32::consts::PI * 1.5;
                 (cx + 5.0 * a.cos(), cy + 5.0 * a.sin())
@@ -2877,11 +2952,38 @@ pub fn icon_label_width(g: &Gfx, text: &str) -> f32 {
 
 pub const TOOLTIP_DELAY_MS: u32 = 550;
 
+/// The widest a tooltip's text runs before it goes on to another line.
+const TOOLTIP_MAX_W: f32 = 520.0;
+
+/// `line` in as many lines as fit in `room`: broken after a space, or a file name's or a path's punctuation, where there's one
+/// in the last third of a line, else anywhere.
+fn broken(g: &Gfx, line: &str, room: f32) -> Vec<String> {
+    let fits = |s: &[char]| g.measure(&wide(&s.iter().collect::<String>()), &g.fonts.caption) <= room;
+    let mut left: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    while !fits(&left) && left.len() > 1 {
+        // The most characters that fit.
+        let (mut lo, mut hi) = (1, left.len());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if fits(&left[..mid]) { lo = mid } else { hi = mid }
+        }
+        let at = (lo * 2 / 3..lo).rev().find(|&i| matches!(left[i], ' ' | '-' | '_' | '.' | '\\' | '/' | ',')).map_or(lo, |i| i + 1);
+        out.push(left[..at].iter().collect::<String>().trim_end().to_string());
+        left.drain(..at);
+    }
+    out.push(left.into_iter().collect());
+    out
+}
+
 /// A tooltip under (or above, near the bottom edge) an anchor rect, clamped into `bounds`.
 pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     let raised = theme::raised();
-    // One line per `\n` (a drive's path, then its space), each centred, the box as wide as the widest.
-    let lines: Vec<&str> = text.split('\n').collect();
+    // One line per `\n` (a drive's path, then its space), each centred, the box as wide as the widest; a line too long
+    // for the window, or for reading, goes on under itself.
+    let room = (bounds.right - bounds.left - 24.0).clamp(80.0, TOOLTIP_MAX_W);
+    let firsts = text.split('\n').next().map_or(0, |l| broken(g, l, room).len());
+    let lines: Vec<String> = text.split('\n').flat_map(|l| broken(g, l, room)).collect();
     let widest = lines.iter().map(|l| g.measure(&wide(l), &g.fonts.caption)).fold(0.0f32, f32::max);
     let w = (widest + 16.0).ceil();
     const LINE_H: f32 = 17.0;
@@ -2889,7 +2991,7 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     let mut x = (anchor.left + anchor.right) / 2.0 - w / 2.0;
     let mut y = anchor.bottom + 6.0;
     if y + h > bounds.bottom - 4.0 {
-        y = anchor.top - 6.0 - h;
+        y = (anchor.top - 6.0 - h).max(bounds.top + 4.0);
     }
     x = x.clamp(bounds.left + 4.0, (bounds.right - w - 4.0).max(bounds.left + 4.0));
     let r = rect(g.snap(x), g.snap(y), w, h);
@@ -2897,7 +2999,7 @@ pub fn tooltip(g: &Gfx, text: &str, anchor: D2D_RECT_F, bounds: D2D_RECT_F) {
     stroke(g, r, CONTROL_R, rgb(raised.divider));
     for (i, l) in lines.iter().enumerate() {
         let top = r.top + 4.0 + LINE_H * i as f32;
-        let fg = if i == 0 { raised.text } else { raised.label };
+        let fg = if i < firsts { raised.text } else { raised.label };
         label(g, l, &g.fonts.caption, rect(r.left, top, w, h - 8.0 - LINE_H * (lines.len() - 1) as f32), rgb(fg), Align::Center);
     }
 }

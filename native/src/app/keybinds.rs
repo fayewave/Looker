@@ -94,22 +94,32 @@ impl App {
 
     fn keybind_row(&mut self, g: &Gfx, rows: &mut Rows, cmd: Cmd, view: D2D_RECT_F, open: bool) {
         let (waiting, note) = self.page.as_ref().map_or((None, None), |p| (p.recording.filter(|r| r.0 == cmd).map(|r| r.1), p.key_note.as_ref().filter(|n| n.0 == cmd).map(|n| n.1.clone())));
-        const BOXES: f32 = BOX_W * 2.0 + BOX_GAP;
+        // Narrower boxes where the two and the button beside them wouldn't fit.
+        let box_w = BOX_W.min(((rows.w - RESET_W - 6.0 - BOX_GAP) / 2.0).floor());
+        let boxes = box_w * 2.0 + BOX_GAP;
         rows.keys(crate::keys::search_words(cmd));
-        let r = rows.row_room(g, cmd.label(), &note.unwrap_or_default(), BOXES + RESET_W + 20.0, 0.0);
-        // Out of sight (scrolled, or a search left it out): nothing to draw or press.
+        let r = rows.row_room(g, cmd.label(), &note.unwrap_or_default(), boxes + RESET_W + 20.0);
+        let b = right_part(r, boxes, 30.0);
+        let (left, top) = (g.snap(b.left), g.snap(b.top));
+        let back = rect(left - RESET_W - 6.0, top + 1.0, RESET_W, RESET_W);
+        // Out of sight (scrolled, or a search left it out): nothing to draw. Tab still stops at it.
         if r.bottom < view.top || r.top > view.bottom {
+            if open {
+                for n in 0..2u8 {
+                    self.hits.add(Hit::KeyBox(cmd as u8, n), rect(left + n as f32 * (box_w + BOX_GAP), top, box_w, 30.0));
+                }
+                if cmd.is_changed() {
+                    self.hits.add(Hit::KeyReset(cmd as u8), back);
+                }
+            }
             return;
         }
-        let b = right_part(r, BOXES, 30.0);
-        let (left, top) = (g.snap(b.left), g.snap(b.top));
         let keys = cmd.keys();
         for n in 0..2u8 {
-            let b = rect(left + n as f32 * (BOX_W + BOX_GAP), top, BOX_W, 30.0);
+            let b = rect(left + n as f32 * (box_w + BOX_GAP), top, box_w, 30.0);
             self.keybind_box(g, cmd, n, keys[n as usize], waiting == Some(n), b, open);
         }
         if cmd.is_changed() && waiting.is_none() {
-            let back = rect(left - RESET_W - 6.0, top + 1.0, RESET_W, RESET_W);
             let id = Hit::KeyReset(cmd as u8);
             if open {
                 self.hits.add(id, back);
@@ -133,11 +143,12 @@ impl App {
             ui::field_ring(g, b, ui::CONTROL_R, 1.0);
         }
         let (text, colour, room) = match key {
+            _ if waiting && b.right - b.left < BOX_W => ("Press a key".to_string(), t.label, 14.0),
             _ if waiting => ("Press a key, or Esc".to_string(), t.label, 14.0),
             Some(k) => (k.text(), t.text, 38.0),
             None => ("\u{2013}".to_string(), t.label, 38.0),
         };
-        g.text(&wide(&text), &g.fonts.body, rect(b.left + 10.0, b.top, BOX_W - room, 30.0), rgb(colour), Align::Left);
+        g.text(&wide(&text), &g.fonts.body, rect(b.left + 10.0, b.top, b.right - b.left - room, 30.0), rgb(colour), Align::Left);
         if key.is_some() && !waiting {
             let off = rect(b.right - 27.0, b.top + 3.0, 24.0, 24.0);
             let id = Hit::KeyOff(cmd as u8, n);
@@ -197,6 +208,10 @@ impl App {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let vk = VIRTUAL_KEY(wp.0 as u16);
                 crate::keys::eat_char(true);
+                // (Enter or Space that started the wait, still held.)
+                if lp.0 & (1 << 30) != 0 {
+                    return Some(LRESULT(0));
+                }
                 // Held modifiers wait for the key they go with; a held key's repeats count once.
                 if matches!(vk, VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN | VK_CAPITAL | VK_NUMLOCK | VK_SCROLL | VK_PROCESSKEY | VK_PACKET) {
                     return Some(LRESULT(0));

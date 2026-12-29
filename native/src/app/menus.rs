@@ -387,7 +387,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::Sort)) else { return };
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, self.menu_bounds())));
+        self.menu = Some((MenuKind::Sort, Menu::below(g, self.sort_entries(), r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -416,7 +416,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(Hit::Tool(Tool::More)) else { return };
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, self.menu_bounds())));
+        self.menu = Some((MenuKind::More, Menu::below(g, self.more_entries(), r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -427,10 +427,9 @@ impl App {
         }
     }
 
-    /// The open menu, or its submenu.
-    fn menu_part(&mut self, sub: bool) -> Option<&mut Menu<Action>> {
-        let (_, m) = self.menu.as_mut()?;
-        if sub { m.sub.as_mut().map(|(_, s)| &mut **s) } else { Some(m) }
+    /// The open menu, or a submenu of it.
+    fn menu_part(&mut self, sub: u8) -> Option<&mut Menu<Action>> {
+        self.menu.as_mut()?.1.level_mut(sub as usize)
     }
 
     /// A press on a menu's scrollbar or its top or bottom edge, which then follow the pointer; false for anything else.
@@ -458,7 +457,7 @@ impl App {
             return;
         }
         let bounds = self.menu_bounds().bounds;
-        for sub in [false, true] {
+        for sub in 0..=self.menu.as_ref().map_or(0, |(_, m)| m.depth() as u8) {
             if let Some(m) = self.menu_part(sub) {
                 m.bar_move(y);
                 m.edge_move(y, bounds);
@@ -472,7 +471,7 @@ impl App {
         if !self.menu.as_ref().is_some_and(|(_, m)| m.held()) {
             return;
         }
-        for sub in [false, true] {
+        for sub in 0..=self.menu.as_ref().map_or(0, |(_, m)| m.depth() as u8) {
             let Some(m) = self.menu_part(sub) else { continue };
             m.bar_release();
             if let Some(h) = m.edge_release() {
@@ -484,7 +483,7 @@ impl App {
     }
 
     /// A double-click on a menu's top or bottom edge: menus are as tall as they started again, this one gliding there.
-    pub(super) fn menu_edge_reset(&mut self, sub: bool, top: bool) {
+    pub(super) fn menu_edge_reset(&mut self, sub: u8, top: bool) {
         if self.settings.menu_height != 0.0 {
             self.settings.menu_height = 0.0;
             crate::settings::save(&self.settings);
@@ -505,15 +504,18 @@ impl App {
         Some(kind)
     }
 
-    /// The thumbnail strip's menu.
-    pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
-        let entries = vec![
+    fn strip_entries(&self) -> Vec<Entry<Action>> {
+        vec![
             toggle(Action::ToggleStrip, 0xE90E, "Thumbnail strip", accel(Cmd::Strip), true, self.strip_shown()),
             // Off by default: the whole picture, letterboxed.
             Entry::Separator,
             check(Action::ToggleStripFill, "Fill thumbnails", self.settings.strip_fill),
-        ];
-        self.show_menu(MenuKind::Context, entries, x, y);
+        ]
+    }
+
+    /// The thumbnail strip's menu.
+    pub(super) fn open_strip_menu(&mut self, x: f32, y: f32) {
+        self.show_menu(MenuKind::Strip, self.strip_entries(), x, y);
         self.hide_tooltip();
         self.invalidate();
     }
@@ -561,7 +563,7 @@ impl App {
         }
         let entries = fields.iter().map(|&f| item(Action::InfoAddField(f), 0xE710, f.label(), None, true)).collect();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, self.menu_bounds())));
+        self.menu = Some((MenuKind::InfoAdd, Menu::below(g, entries, r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -579,7 +581,7 @@ impl App {
             })
             .collect();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, self.menu_bounds())));
+        self.menu = Some((MenuKind::Crumbs(hidden), Menu::below(g, entries, r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -746,28 +748,31 @@ impl App {
             self.invalidate();
             return;
         }
-        if stays && matches!(self.menu, Some((MenuKind::Context | MenuKind::More, _))) {
-            let more = matches!(self.menu, Some((MenuKind::More, _)));
+        if let (true, Some((kind @ (MenuKind::Context | MenuKind::More | MenuKind::Strip), _))) = (stays, &self.menu) {
+            let kind = kind.clone();
             self.run_action(action);
-            let entries = if more { self.more_entries() } else { self.context_entries() };
+            let entries = match kind {
+                MenuKind::More => self.more_entries(),
+                MenuKind::Strip => self.strip_entries(),
+                _ => self.context_entries(),
+            };
             self.refresh_open_menu(entries, action);
             self.invalidate();
             return;
         }
         // The column header menu's column and date ticks: it stays open, its submenu out (VEIL Transient's).
-        if let (Some((MenuKind::Columns(idx), _)), Action::ColToggle(_) | Action::DateOption(_) | Action::CloudIcons) = (&self.menu, action) {
-            let idx = *idx;
-            self.run_explorer_action(action, MenuKind::Columns(idx));
-            if let Some(entries) = self.column_entries(idx) {
-                let entries = self.menu_rows(entries);
-                if let Some((_, m)) = self.menu.as_mut() {
-                    if let Some((i, sub)) = m.sub.as_mut() {
-                        if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {
-                            sub.entries = rows.clone();
-                        }
+        if let (Some((MenuKind::Columns(col), _)), Action::ColToggle(_) | Action::DateOption(_) | Action::CloudIcons) = (&self.menu, action) {
+            let col = *col;
+            self.run_explorer_action(action, MenuKind::Columns(col));
+            let entries = self.column_entries(col);
+            let entries = self.menu_rows(entries);
+            if let Some((_, m)) = self.menu.as_mut() {
+                if let Some((i, sub)) = m.sub.as_mut() {
+                    if let Some(Entry::Sub(_, _, rows)) = entries.get(*i) {
+                        sub.entries = rows.clone();
                     }
-                    m.entries = entries;
                 }
+                m.entries = entries;
             }
             self.invalidate();
             return;
@@ -973,6 +978,8 @@ impl App {
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum MenuKind {
     Context,
+    /// The thumbnail strip's.
+    Strip,
     /// The explorer's Layout button.
     Layout,
     /// Its Sort button.
@@ -996,8 +1003,8 @@ pub(super) enum MenuKind {
     /// The filter box's funnel.
     FilterMenu,
     History,
-    /// A column header's menu, for the column at this index.
-    Columns(usize),
+    /// A column header's menu (its own column, wherever it is by now).
+    Columns(crate::explorer::ColKind),
     /// Column view's edge menu, for the column at this index.
     ColumnEdge(usize),
     /// An explorer tab's menu, for the tab at this index.
@@ -1111,7 +1118,7 @@ impl App {
         }
         let entries = self.logo_entries();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, self.menu_bounds())));
+        self.menu = Some((MenuKind::Logo, Menu::below(g, entries, anchor, self.menu_bounds_at(anchor))));
         self.hide_tooltip();
         self.invalidate();
     }

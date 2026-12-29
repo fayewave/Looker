@@ -1398,7 +1398,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 c.x + 8.0
             };
             let hb = D2D_RECT_F { left: title_x - 4.0, right: r.right - 4.0, top: r.top + 3.0, bottom: r.bottom - 3.0 };
-            let lit = matches!(self.menu, Some((menus::MenuKind::Columns(i), _)) if i == c.idx);
+            let lit = matches!(self.menu, Some((menus::MenuKind::Columns(k), _)) if k == c.kind);
             let hovered = !c.dragged && !header_dragging && self.hover == Some(id);
             let pressed = !c.dragged && !header_dragging && ((self.pressed == Some(id) && hovered) || lit);
             if c.dragged {
@@ -2614,6 +2614,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                         self.hits.add(Hit::SideRow(i), row);
                     }
                     let current = place.as_ref().is_some_and(|c| c.same(p)) && it.depth >= 1;
+                    if let Some(i) = real {
+                        self.a11y_mark(Hit::SideRow(i), super::a11y::Mark::Selected(current));
+                    }
                     let is_target = false;
                     let on_arrow = real.is_some_and(|i| self.hover == Some(Hit::SideChevron(i))) && target.is_none() && drag.is_none();
                     let hover = real.map_or(0.0, |i| self.fades.hover(Hit::SideRow(i), on_arrow || (self.hover == Some(Hit::SideRow(i)) && target.is_none() && drag.is_none())));

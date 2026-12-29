@@ -30,6 +30,8 @@ pub(super) struct AccentPicker {
     v: f32,
     pub(super) hex: TextField,
     pub(super) hex_focused: bool,
+    /// The control Tab went to.
+    kb: Option<Hit>,
     opened: Instant,
     closing: Option<Instant>,
     before: (Accent, u32),
@@ -70,7 +72,7 @@ impl App {
         let mut hex = TextField::new(crate::textedit::TextEdit::new(&format!("#{c:06X}")));
         hex.edit.select_all();
         let before = (self.settings.accent, self.settings.accent_custom);
-        self.accent_picker = Some(AccentPicker { h, s, v, hex, hex_focused: false, opened: Instant::now(), closing: None, before, target: Some((paint, c)) });
+        self.accent_picker = Some(AccentPicker { h, s, v, hex, hex_focused: false, kb: None, opened: Instant::now(), closing: None, before, target: Some((paint, c)) });
         self.invalidate();
     }
 
@@ -131,6 +133,7 @@ impl App {
         let field_was = self.accent_picker.as_ref().is_some_and(|p| p.hex_focused);
         if let Some(p) = &mut self.accent_picker {
             p.hex_focused = h == Some(Hit::PickerHex);
+            p.kb = None;
         }
         match h {
             Some(Hit::PickerSv | Hit::PickerHue) => self.picker_drag(x, y),
@@ -151,7 +154,8 @@ impl App {
     pub(super) fn picker_drag(&mut self, x: f32, y: f32) {
         let held = self.pressed;
         let (Some(sv), Some(hue)) = (self.hits.rect_of(Hit::PickerSv), self.hits.rect_of(Hit::PickerHue)) else { return };
-        let Some(p) = &mut self.accent_picker else { return };
+        // (Escape in the middle of a drag closed it, the colour put back.)
+        let Some(p) = self.accent_picker.as_mut().filter(|p| p.live()) else { return };
         match held {
             Some(Hit::PickerSv) => {
                 p.s = ((x - sv.left) / (sv.right - sv.left)).clamp(0.0, 1.0);
@@ -179,10 +183,60 @@ impl App {
         }
     }
 
-    /// Keys while the picker is open: Esc cancels, Enter keeps; the rest go to the hex box when it has them.
+    /// The control the keys go to in the picker.
+    pub(super) fn picker_focus(&self) -> Option<Hit> {
+        self.accent_picker.as_ref().filter(|p| p.live()).map(|p| if p.hex_focused { Hit::PickerHex } else { p.kb.unwrap_or(Hit::PickerSv) })
+    }
+
+    /// Tab: the square, the hues, the hex box, the ready-made colours, Cancel and Done.
+    fn picker_tab(&mut self, forward: bool) {
+        let Some(p) = &mut self.accent_picker else { return };
+        let mut stops = vec![Hit::PickerSv, Hit::PickerHue, Hit::PickerHex];
+        stops.extend((0..p.presets().len() as u8).map(Hit::PickerPreset));
+        stops.extend([Hit::PickerCancel, Hit::PickerDone]);
+        let at = if p.hex_focused { Some(Hit::PickerHex) } else { p.kb };
+        let to = stops[super::pagekeys::next(at.and_then(|h| stops.iter().position(|s| *s == h)), stops.len(), forward)];
+        p.kb = Some(to);
+        p.hex_focused = to == Hit::PickerHex;
+        if p.hex_focused {
+            p.hex.edit.select_all();
+            self.restart_caret();
+        }
+    }
+
+    /// An arrow key on the square or the hues. True when it moved the colour.
+    fn picker_arrow(&mut self, vk: VIRTUAL_KEY, shift: bool) -> bool {
+        let Some(p) = self.accent_picker.as_mut().filter(|p| !p.hex_focused) else { return false };
+        let k = if shift { 0.1 } else { 0.01 };
+        let (dx, dy) = match vk {
+            VK_LEFT => (-k, 0.0),
+            VK_RIGHT => (k, 0.0),
+            VK_UP => (0.0, k),
+            VK_DOWN => (0.0, -k),
+            _ => return false,
+        };
+        match p.kb {
+            Some(Hit::PickerSv) => (p.s, p.v) = ((p.s + dx).clamp(0.0, 1.0), (p.v + dy).clamp(0.0, 1.0)),
+            Some(Hit::PickerHue) => p.h = (p.h + (dx + dy) * 360.0).clamp(0.0, 360.0),
+            _ => return false,
+        }
+        self.picker_changed(false);
+        true
+    }
+
+    /// Keys while the picker is open: Esc cancels, Enter keeps, Tab goes through its controls; the rest go to the hex box when it
+    /// has them.
     pub(super) fn picker_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
+        let on = self.accent_picker.as_ref().and_then(|p| p.kb).filter(|h| matches!(h, Hit::PickerPreset(_) | Hit::PickerCancel | Hit::PickerDone));
         match vk {
             VK_ESCAPE => self.close_accent_picker(false),
+            VK_TAB if !ctrl => self.picker_tab(!shift),
+            VK_RETURN | VK_SPACE if on.is_some() => {
+                if !self.key_held {
+                    self.picker_click(on.unwrap_or(Hit::PickerDone));
+                }
+            }
+            _ if self.picker_arrow(vk, shift) => {}
             VK_RETURN => self.close_accent_picker(true),
             _ if self.picker_field().is_some() => {
                 let before = self.picker_field().map(|f| f.edit.text());
@@ -309,6 +363,10 @@ impl App {
         let st = self.state(Hit::PickerDone, live);
         let fg = ui::button_frame(g, done, ui::Kind::Accent, &st);
         g.text(&wide("Done"), &g.fonts.body, done, fg, Align::Center);
+        let kb = self.accent_picker.as_ref().and_then(|p| p.kb).filter(|h| live && *h != Hit::PickerHex);
+        if let Some((h, r)) = kb.and_then(|h| self.hits.rect_of(h).map(|r| (h, r))) {
+            ui::focus_ring(g, r, if matches!(h, Hit::PickerPreset(_)) { 10.0 } else { ui::CONTROL_R });
+        }
         g.pop_fade();
         moving
     }

@@ -459,10 +459,13 @@ pub struct Gfx {
     keep_request: std::cell::Cell<Option<u64>>,
     laid: std::cell::RefCell<Vec<(u64, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, f32)>>,
     /// `frost`'s copy of what's under a floating bar (grown as larger ones are asked for), and whether it failed.
-    frost_copy: std::cell::RefCell<Option<FrostCopy>>,
+    /// One for each format drawn on: with HDR the photo layer's and the UI layer's take turns in a frame.
+    frost_copy: std::cell::RefCell<Vec<FrostCopy>>,
     frost_failed: std::cell::Cell<bool>,
     /// Layers open now (fades, masks): what's drawn inside one isn't on the target yet, so `frost` waits.
     layers: std::cell::Cell<u32>,
+    /// The text size `fonts` are made at.
+    font_scale: f32,
     /// Shell icons on the GPU, by icon (its address; the Arc keeps it alive) and tint, with the frame each was last
     /// drawn in: past `ICONS_KEPT` bytes the longest undrawn go (`draw_icon`; it grew with every .exe, .lnk and .ico
     /// ever shown, up to 256 KB each).
@@ -698,6 +701,7 @@ impl Gfx {
                 kept: Default::default(),
                 keep_request: Default::default(),
                 laid: Default::default(),
+                font_scale: ts(),
                 frost_copy: Default::default(),
                 frost_failed: Default::default(),
                 layers: Default::default(),
@@ -716,13 +720,16 @@ impl Gfx {
 
     /// Remakes the text fonts at `scale` times their sizes (icons keep theirs). Laid-out text and baselines are
     /// dropped with the old fonts: their caches are keyed by a format's address, which a new one can reuse.
+    /// (`ts` is every window's; which fonts this one has is its own.)
     pub fn set_text_scale(&mut self, scale: f32) {
-        if (scale - ts()).abs() < 1e-4 {
+        if (scale - self.font_scale).abs() < 1e-4 {
+            preset_text_scale(self.font_scale);
             return;
         }
         if let Ok(f) = make_fonts(&self.text, scale) {
             self.fonts = f;
-            TEXT_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            self.font_scale = scale;
+            preset_text_scale(scale);
             self.layouts.borrow_mut().clear();
             self.baselines.borrow_mut().clear();
         }
@@ -740,7 +747,7 @@ impl Gfx {
             self.checker = None;
             self.ui = None;
             *self.snapshot.get_mut() = None;
-            *self.frost_copy.get_mut() = None;
+            self.frost_copy.get_mut().clear();
             self.icons.borrow_mut().clear();
             self.icon_bytes.set(0);
             self.shadows.borrow_mut().clear();
@@ -796,7 +803,7 @@ impl Gfx {
         self.checker = None;
         self.ui = None;
         *self.snapshot.get_mut() = None;
-        *self.frost_copy.get_mut() = None;
+        self.frost_copy.get_mut().clear();
         if new_chain {
             unsafe {
                 let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), self.glass)?;
@@ -818,7 +825,7 @@ impl Gfx {
         self.glass = glass;
         self.ui = None;
         *self.snapshot.get_mut() = None;
-        *self.frost_copy.get_mut() = None;
+        self.frost_copy.get_mut().clear();
         unsafe {
             let swap = swap_chain(&self.dev, self.size.0, self.size.1, self.space.is_scrgb(), glass)?;
             self.dev.dc.SetTarget(None);
@@ -926,7 +933,7 @@ impl Gfx {
             self.target = None;
             self.ui = None;
             *self.snapshot.get_mut() = None;
-            *self.frost_copy.get_mut() = None;
+            self.frost_copy.get_mut().clear();
             if dpi != self.dpi {
                 self.checker = None;
             }
@@ -1050,9 +1057,10 @@ impl Gfx {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             src_tex.GetDesc(&mut desc);
             let mut cache = self.frost_copy.borrow_mut();
-            let fits = cache.as_ref().is_some_and(|c| c.size.0 >= w && c.size.1 >= h && c.size.2 == desc.Format.0);
+            let at = cache.iter().position(|c| c.size.2 == desc.Format.0);
+            let fits = at.is_some_and(|i| cache[i].size.0 >= w && cache[i].size.1 >= h);
             if !fits {
-                let (cw, ch) = cache.as_ref().filter(|c| c.size.2 == desc.Format.0).map_or((w, h), |c| (c.size.0.max(w), c.size.1.max(h)));
+                let (cw, ch) = at.map_or((w, h), |i| (cache[i].size.0.max(w), cache[i].size.1.max(h)));
                 let copy = D3D11_TEXTURE2D_DESC {
                     Width: cw,
                     Height: ch,
@@ -1088,9 +1096,10 @@ impl Gfx {
                     interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
                 };
                 let brush = dc.CreateImageBrush(&blur.GetOutput()?, &props, None)?;
-                *cache = Some(FrostCopy { tex, size: (cw, ch, desc.Format.0), crop, blur, brush });
+                cache.retain(|c| c.size.2 != desc.Format.0);
+                cache.push(FrostCopy { tex, size: (cw, ch, desc.Format.0), crop, blur, brush });
             }
-            let Some(c) = cache.as_ref() else { return Ok(None) };
+            let Some(c) = cache.iter().find(|c| c.size.2 == desc.Format.0) else { return Ok(None) };
             let tex = &c.tex;
             // What's queued so far onto the target, then the strip under the bars off it.
             dc.Flush(None, None)?;
@@ -2808,6 +2817,31 @@ impl Gfx {
         }
     }
 
+    /// Where the text from `a` to `b` is on a one-line layout: (left, right) of each stretch, left to right (several when
+    /// it runs both ways, as a Hebrew name with its extension).
+    pub fn spans(&self, l: &IDWriteTextLayout, a: usize, b: usize) -> Vec<(f32, f32)> {
+        let mut out: Vec<(f32, f32)> = Vec::new();
+        if b <= a {
+            return out;
+        }
+        unsafe {
+            let mut n = 0u32;
+            let _ = l.HitTestTextRange(a as u32, (b - a) as u32, 0.0, 0.0, None, &mut n);
+            let mut hits = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+            if n == 0 || l.HitTestTextRange(a as u32, (b - a) as u32, 0.0, 0.0, Some(&mut hits), &mut n).is_err() {
+                return out;
+            }
+            hits.sort_by(|p, q| p.left.total_cmp(&q.left));
+            for h in &hits {
+                match out.last_mut() {
+                    Some(o) if h.left <= o.1 + 0.5 => o.1 = o.1.max(h.left + h.width),
+                    _ => out.push((h.left, h.left + h.width)),
+                }
+            }
+        }
+        out
+    }
+
     /// The UTF-16 position nearest to layout-relative `x` (the side of a character the point is on).
     pub fn position_at(&self, l: &IDWriteTextLayout, x: f32) -> usize {
         unsafe {
@@ -3496,12 +3530,14 @@ impl Gfx {
         }
     }
 
-    /// Draws with a transform (DIPs) applied, restoring identity afterwards.
+    /// Draws with a transform (DIPs) applied, inside whatever one is set (a pane settling as a tab lands on it).
     pub fn with_transform(&self, m: &windows_numerics::Matrix3x2, draw: impl FnOnce()) {
         unsafe {
-            self.dev.dc.SetTransform(m);
+            let mut prev = windows_numerics::Matrix3x2::identity();
+            self.dev.dc.GetTransform(&mut prev);
+            self.dev.dc.SetTransform(&(*m * prev));
             draw();
-            self.dev.dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            self.dev.dc.SetTransform(&prev);
         }
     }
 }

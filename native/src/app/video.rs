@@ -300,6 +300,13 @@ impl VideoView {
         }
     }
 
+    /// Another colour space: a paused video's picture is converted for it (a playing one's next is anyway).
+    pub(super) fn colour_changed(&mut self) {
+        if let Some(Engine::Video(p)) = &mut self.player {
+            p.show_again();
+        }
+    }
+
     /// Textures die with their device: so does the player's decoder (its surfaces are on it), reopened where it was.
     pub(super) fn device_lost(&mut self) {
         self.conv = None;
@@ -2272,7 +2279,7 @@ impl App {
         }
         let Some(r) = self.hits.rect_of(h) else { return };
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((kind, ui::Menu::below(g, entries, r, self.menu_bounds())));
+        self.menu = Some((kind, ui::Menu::below(g, entries, r, self.menu_bounds_at(r))));
         self.hide_tooltip();
         self.invalidate();
     }

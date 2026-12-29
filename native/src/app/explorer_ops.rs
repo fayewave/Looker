@@ -193,12 +193,15 @@ impl App {
     /// Ctrl+C / Ctrl+X: the selection onto the clipboard as files. Cut rows show faded until they're pasted
     /// or something else goes on the clipboard.
     pub(super) fn explorer_clip(&mut self, cut: bool) {
+        self.clip_paths(self.explorer.targets(), cut);
+    }
+
+    fn clip_paths(&mut self, paths: Vec<PathBuf>, cut: bool) {
         // Recycled items leave the bin by Restore (their files there have the bin's own names).
         if self.explorer.place == Some(Place::RecycleBin) {
             self.show_tab_toast("Restore items to use them again", false);
             return;
         }
-        let paths = self.explorer.targets();
         // (A share can be copied, as any folder.)
         let roots: Vec<PathBuf> = paths.iter().filter(|p| cut || !p.to_string_lossy().starts_with(r"\\")).cloned().collect();
         if paths.is_empty() || self.refuse_roots(&roots, if cut { "cut" } else { "copied" }) {
@@ -240,7 +243,10 @@ impl App {
 
     /// Del: the selection to the Recycle Bin, after asking (one item asks as the viewer's Delete does).
     pub(super) fn explorer_delete(&mut self) {
-        let paths = self.explorer.targets();
+        self.delete_paths(self.explorer.targets());
+    }
+
+    fn delete_paths(&mut self, paths: Vec<PathBuf>) {
         if self.explorer.place == Some(Place::RecycleBin) {
             self.ask_delete_forever(paths);
             return;
@@ -658,7 +664,7 @@ impl App {
 
     pub(super) fn show_menu_below(&mut self, kind: MenuKind, entries: Vec<Entry<Action>>, anchor: D2D_RECT_F) {
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((kind, Menu::below(g, entries, anchor, self.menu_bounds())));
+        self.menu = Some((kind, Menu::below(g, entries, anchor, self.menu_bounds_at(anchor))));
         self.hide_tooltip();
         self.invalidate();
     }
@@ -1132,20 +1138,20 @@ impl App {
     /// A column header's menu (right-click), as VEIL Transient's: move it, size it, close it, then every column
     /// by group, ticked while it shows.
     pub(super) fn column_menu(&mut self, idx: usize, x: f32, y: f32) {
-        let Some(e) = self.column_entries(idx) else { return };
-        self.show_menu(MenuKind::Columns(idx), e, x, y);
+        let Some(&(col, _)) = self.explorer.look.columns.get(idx) else { return };
+        self.show_menu(MenuKind::Columns(col), self.column_entries(col), x, y);
     }
 
     /// The header menu's rows: the column's own actions, then a submenu per category (VEIL Transient's), ticked
-    /// while any of its columns shows.
-    pub(super) fn column_entries(&self, idx: usize) -> Option<Vec<Entry<Action>>> {
+    /// while any of its columns shows. The column's own are greyed once it's unticked in here.
+    pub(super) fn column_entries(&self, c: ColKind) -> Vec<Entry<Action>> {
         let cols = &self.explorer.look.columns;
-        let &(c, _) = cols.get(idx)?;
+        let at = cols.iter().position(|(k, _)| *k == c);
         let mut e = vec![
-            item(Action::ColShift(false), 0xE76B, "Shift column left", None, idx > 0),
-            item(Action::ColShift(true), 0xE76C, "Shift column right", None, idx + 1 < cols.len()),
-            item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), c != ColKind::Name),
-            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), c != ColKind::Name),
+            item(Action::ColShift(false), 0xE76B, "Shift column left", None, at.is_some_and(|i| i > 0)),
+            item(Action::ColShift(true), 0xE76C, "Shift column right", None, at.is_some_and(|i| i + 1 < cols.len())),
+            item(Action::ColFit, 0xF808, "Size column to fit", Some("Double-click edge"), at.is_some() && c != ColKind::Name),
+            item(Action::ColClose, 0xE711, "Close column", Some("Middle-click"), at.is_some() && c != ColKind::Name),
             Entry::Separator,
             item(Action::ColFitAll, 0xF808, "Size all columns to fit", None, true),
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
@@ -1183,7 +1189,7 @@ impl App {
             }
             e.push(Entry::Sub(any.then_some(0xE73E), name.into(), sub));
         }
-        Some(e)
+        e
     }
 
     /// Bookmarks the folder showing (or takes it off).
@@ -1219,6 +1225,11 @@ impl App {
             _ => Vec::new(),
         };
         let first = paths.first().cloned();
+        // A column's place now, whatever was ticked or moved since its menu opened.
+        let col = match &kind {
+            MenuKind::Columns(c) => self.explorer.look.columns.iter().position(|(k, _)| k == c),
+            _ => None,
+        };
         match (a, kind) {
             (Action::OpenLocation, MenuKind::Rows(_)) => {
                 if let Some(p) = first {
@@ -1267,6 +1278,9 @@ impl App {
             (Action::ArchiveExtractTo, MenuKind::Rows(_)) => self.extract_archives(paths, true),
             (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind),
             (Action::Convert(t), MenuKind::Rows(_)) => self.convert_files(paths, t),
+            // A row's menu's own files, whatever is selected by now.
+            (Action::Cut, MenuKind::Rows(_)) => self.clip_paths(paths, true),
+            (Action::CopyFiles, MenuKind::Rows(_)) => self.clip_paths(paths, false),
             (Action::Cut, _) => self.explorer_clip(true),
             (Action::CopyFiles, _) => self.explorer_clip(false),
             (Action::Paste, _) => self.explorer_paste(None),
@@ -1277,9 +1291,12 @@ impl App {
                     self.explorer_begin_rename(p);
                 }
             }
+            (Action::Delete, MenuKind::Rows(_)) => self.delete_paths(paths),
             (Action::Delete, _) => self.explorer_delete(),
             (Action::Favourite, MenuKind::Tab(_) | MenuKind::Side(_)) => self.favourite_paths(paths),
             (Action::Colour(c), MenuKind::Tab(_) | MenuKind::Side(_)) => self.colour_paths(paths, c),
+            (Action::Favourite, MenuKind::Rows(_)) if self.explorer.targets() != paths => self.favourite_paths(paths),
+            (Action::Colour(c), MenuKind::Rows(_)) if self.explorer.targets() != paths => self.colour_paths(paths, c),
             (Action::Favourite, _) => self.explorer_favourite(),
             (Action::Colour(c), _) => self.explorer_colour(c),
             (Action::Bookmark, MenuKind::Side(p)) => self.explorer_toggle_bookmark(explorer::bookmark_key(&p)),
@@ -1318,9 +1335,15 @@ impl App {
             (Action::NewTextFile, _) => self.explorer_new_text_file(),
             (Action::SelectAll, _) => self.explorer_select_all(),
             (Action::Refresh, _) => self.explorer_refresh_all(),
-            (Action::ColShift(right), MenuKind::Columns(i)) => self.col_shift(i, right),
-            (Action::ColFit, MenuKind::Columns(i)) => self.col_fit(i),
-            (Action::ColClose, MenuKind::Columns(i)) => self.col_close(i),
+            (Action::ColShift(_) | Action::ColFit | Action::ColClose, MenuKind::Columns(_)) => {
+                if let Some(i) = col {
+                    match a {
+                        Action::ColShift(right) => self.col_shift(i, right),
+                        Action::ColFit => self.col_fit(i),
+                        _ => self.col_close(i),
+                    }
+                }
+            }
             (Action::ColFitAll, _) => self.col_fit_all(),
             (Action::Layout(l), _) => self.set_layout(l),
             (Action::ColumnFit, MenuKind::ColumnEdge(i)) => self.column_fit(i),

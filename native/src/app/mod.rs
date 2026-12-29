@@ -53,6 +53,7 @@ pub(crate) mod multi;
 mod model;
 mod motionphoto;
 mod page;
+mod pagekeys;
 mod palette;
 mod panes;
 mod previews;
@@ -395,11 +396,10 @@ enum Hit {
     MenuSurface,
     /// A menu's search box row (`ui::Entry::Field`: the filter menu's).
     MenuField,
-    /// A scrolling menu's scrollbar (`true`: its submenu's).
-    MenuThumb(bool),
-    /// A menu's bottom or top (the second `true`) edge, dragged to make menus taller or shorter (the first `true`: its
-    /// submenu's).
-    MenuEdge(bool, bool),
+    /// A scrolling menu's scrollbar (1: its submenu's, 2: that one's own).
+    MenuThumb(u8),
+    /// A menu's bottom or top (`true`) edge, dragged to make menus taller or shorter (the number as `MenuThumb`'s).
+    MenuEdge(u8, bool),
     /// A dialog's button, by index.
     DialogButton(usize),
     /// The thumbnail strip: its surface (the wheel scrolls it), a cell by image index, the resize grip, and
@@ -1100,7 +1100,6 @@ pub struct App {
     /// Windows' own rows in the explorer's menus (`shellitems.rs`).
     shell: shellitems::ShellRows,
     /// Whether folders open in Looker (`folderhandler.rs`), as last read or as asked for while it's being changed.
-    open_folders: Option<bool>,
     /// Menus closing (`retire_menu`), drawn until they've shrunk away.
     menus_out: Vec<ui::Menu<menus::Action>>,
     /// The menus' own window, so they can reach past this one's edges (app/menupopup.rs), and whether it failed.
@@ -1248,6 +1247,8 @@ pub struct App {
     clean_fade: crate::motion::Ease<1>,
     /// The text size and the spacing as drawn, easing to the setting (`step_text_scale`).
     text_ease: crate::motion::Ease<2>,
+    /// The text size and spacing the window was last laid out for.
+    text_laid: Option<[f32; 2]>,
     /// This frame's value of `clean_fade`: 1 the UI shown, 0 gone.
     clean_k: f32,
     /// For the file that failed to display: the Windows extension it needs, if that is why (worked out once).
@@ -2247,8 +2248,19 @@ impl App {
                 return;
             }
         };
-        self.viewer.colour_changed();
-        self.for_bands(|a| a.viewer.colour_changed());
+        // What was made for the old space, in each preview: the photo, a song's cover, page thumbnails, a paused video's picture.
+        let remake = |a: &mut App| {
+            a.viewer.colour_changed();
+            a.page_map.device_lost();
+            if let Some(v) = &mut a.audio_view {
+                v.colour_changed();
+            }
+            if let Some(v) = &mut a.video {
+                v.colour_changed();
+            }
+        };
+        remake(self);
+        self.for_bands(remake);
         self.render();
         if new_chain {
             if let Some(g) = &mut self.gfx {
@@ -2579,7 +2591,6 @@ fn open_window(o: Opening) -> Option<*mut App> {
             fades: ui::Fades::new(),
             menu: None,
             shell: Default::default(),
-            open_folders: None,
             menus_out: Vec::new(),
             menu_popup: None,
             menu_popup_failed: false,
@@ -2659,6 +2670,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             slides: Slides { info: ui::Slide::new(false), explorer: ui::Slide::new(false), strip: ui::Slide::new(false), status: ui::Slide::new(false) },
             clean_view: false,
             clean_fade: crate::motion::Ease::at([1.0]),
+            text_laid: None,
             text_ease: crate::motion::Ease::at([crate::gfx::ts(), 1.0 + crate::gfx::row_extra() / crate::gfx::ROW_AIR]),
             clean_k: 1.0,
             update: Default::default(),

@@ -830,6 +830,7 @@ impl App {
             } else {
                 (next.as_deref().is_some_and(|nx| explorer::same_path(nx, &r.path)), false)
             };
+            self.a11y_mark(id, super::a11y::Mark::Selected(selected));
             let is_target = target.as_deref().is_some_and(|tp| explorer::same_path(tp, &r.path));
             let renaming = active && self.explorer.rename.as_ref().is_some_and(|(p, _)| explorer::same_path(p, &r.path));
             let lit = active && hovered && self.pressed == Some(id) && !self.explorer.row_drag.as_ref().is_some_and(|d| d.active);

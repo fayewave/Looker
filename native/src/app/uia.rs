@@ -19,7 +19,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_R8, VT_UNKNOWN};
@@ -75,7 +76,8 @@ pub(super) struct Node {
     pub focusable: bool,
     /// Pressing it does something.
     pub invoke: bool,
-    /// On screen: left, top, width, height in pixels.
+    /// In the window's client area: left, top, width, height in pixels (on screen: `origin`, asked for as it's read, so a window
+    /// that moved with nothing drawn since is still right).
     pub rect: [f64; 4],
 }
 
@@ -189,6 +191,15 @@ unsafe fn unknown_array(items: &[IUnknown]) -> *mut SAFEARRAY {
     }
 }
 
+/// Where the window's client area is on screen.
+fn origin(hwnd: isize) -> (f64, f64) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(HWND(hwnd as _), &mut p);
+    }
+    (p.x as f64, p.y as f64)
+}
+
 fn none<T>() -> Result<T> {
     Err(windows::core::Error::empty())
 }
@@ -257,6 +268,8 @@ impl IRawElementProviderFragment_Impl for Root_Impl {
 
 impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
+        let (ox, oy) = origin(self.hwnd);
+        let (x, y) = (x - ox, y - oy);
         let t = lock(&self.tree);
         let id = t.list.iter().rev().find(|n| x >= n.rect[0] && y >= n.rect[1] && x < n.rect[0] + n.rect[2] && y < n.rect[1] + n.rect[3]).map(|n| n.id);
         drop(t);
@@ -370,7 +383,8 @@ impl IRawElementProviderFragment_Impl for Elem_Impl {
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
         let n = self.node()?;
-        Ok(UiaRect { left: n.rect[0], top: n.rect[1], width: n.rect[2], height: n.rect[3] })
+        let (x, y) = origin(self.hwnd);
+        Ok(UiaRect { left: x + n.rect[0], top: y + n.rect[1], width: n.rect[2], height: n.rect[3] })
     }
 
     fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
@@ -569,7 +583,12 @@ impl Range_Impl {
     }
 
     fn get(&self) -> (usize, usize) {
-        let n = lock(&self.shared).text.len();
+        self.get_in(&lock(&self.shared))
+    }
+
+    /// Where it is in `d`'s text, which may be shorter by now. (With the lock held for both, the text can't change between.)
+    fn get_in(&self, d: &Doc) -> (usize, usize) {
+        let n = d.text.len();
         let (a, b) = *self.span.lock().unwrap();
         (a.min(n), b.min(n))
     }
@@ -621,8 +640,8 @@ impl ITextRangeProvider_Impl for Range_Impl {
     }
 
     fn FindText(&self, text: &BSTR, backward: BOOL, ignore_case: BOOL) -> Result<ITextRangeProvider> {
-        let (a, b) = self.get();
         let d = lock(&self.shared);
+        let (a, b) = self.get_in(&d);
         let hay = &d.text[a..b];
         let fold = |u: u16| if ignore_case.as_bool() && (b'A' as u16..=b'Z' as u16).contains(&u) { u + 32 } else { u };
         let needle: Vec<u16> = text.as_ref().iter().map(|&u| fold(u)).collect();
@@ -650,15 +669,15 @@ impl ITextRangeProvider_Impl for Range_Impl {
     }
 
     fn GetText(&self, max: i32) -> Result<BSTR> {
-        let (a, b) = self.get();
         let d = lock(&self.shared);
+        let (a, b) = self.get_in(&d);
         let end = if max >= 0 { b.min(a + max as usize) } else { b };
         Ok(BSTR::from_wide(&d.text[a..end]))
     }
 
     fn Move(&self, unit: TextUnit, count: i32) -> Result<i32> {
-        let (a, b) = self.get();
         let d = lock(&self.shared);
+        let (a, b) = self.get_in(&d);
         let degenerate = a == b;
         let s = unit_start(&d.text, a, unit);
         let (s, moved) = step(&d.text, s, unit, count, false);
@@ -669,8 +688,8 @@ impl ITextRangeProvider_Impl for Range_Impl {
     }
 
     fn MoveEndpointByUnit(&self, endpoint: TextPatternRangeEndpoint, unit: TextUnit, count: i32) -> Result<i32> {
-        let (a, b) = self.get();
         let d = lock(&self.shared);
+        let (a, b) = self.get_in(&d);
         let p = if endpoint == TextPatternRangeEndpoint_Start { a } else { b };
         let (p, moved) = step(&d.text, p, unit, count, true);
         drop(d);

@@ -152,6 +152,11 @@ fn row_of(hz: f64, rate: f64) -> f64 {
 
 impl AudioView {
     /// Bitmaps die with their device: the cover is made again from its pixels, the spectrogram from the scan.
+    /// Another colour space: the cover is made for it again.
+    pub(super) fn colour_changed(&mut self) {
+        self.art = None;
+    }
+
     pub(super) fn device_lost(&mut self) {
         self.art = None;
         self.spec = None;

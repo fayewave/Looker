@@ -63,29 +63,27 @@ impl App {
         if self.filter_menu_key(vk) {
             return;
         }
-        let in_sub = self.menu.as_ref().is_some_and(|(_, m)| m.sub.as_ref().is_some_and(|(_, s)| s.cursor.is_some()));
+        // The submenu the keys are in, how many in from the menu (0: the menu itself).
+        let at = self.menu.as_ref().map_or(0, |(_, m)| m.key_level());
         match vk {
             // Escape or Left closes an open submenu first.
-            VK_ESCAPE | VK_LEFT if in_sub => {
-                if let Some((_, m)) = &mut self.menu {
+            VK_ESCAPE | VK_LEFT if at > 0 => {
+                if let Some(m) = self.menu.as_mut().and_then(|(_, m)| m.level_mut(at - 1)) {
                     m.close_sub();
                 }
                 self.invalidate();
             }
             VK_ESCAPE => self.close_menu(),
             VK_UP | VK_DOWN => {
-                if let Some((_, m)) = &mut self.menu {
-                    match &mut m.sub {
-                        Some((_, s)) if in_sub => s.move_cursor(vk == VK_DOWN),
-                        _ => m.move_cursor(vk == VK_DOWN),
-                    }
+                if let Some(m) = self.menu.as_mut().and_then(|(_, m)| m.level_mut(at)) {
+                    m.move_cursor(vk == VK_DOWN);
                 }
                 self.invalidate();
             }
             // Right (or Enter) on a submenu row opens it with its first row picked.
-            VK_RIGHT | VK_RETURN | VK_SPACE if !in_sub && self.menu.as_ref().is_some_and(|(_, m)| m.cursor.is_some_and(|c| m.is_sub(c))) => {
+            VK_RIGHT | VK_RETURN | VK_SPACE if self.menu.as_ref().and_then(|(_, m)| m.level(at)).is_some_and(|m| m.cursor.is_some_and(|c| m.is_sub(c))) => {
                 let bounds = self.menu_bounds();
-                if let (Some((_, m)), Some(g)) = (&mut self.menu, &self.gfx) {
+                if let (Some(m), Some(g)) = (self.menu.as_mut().and_then(|(_, m)| m.level_mut(at)), &self.gfx) {
                     if let Some(c) = m.cursor {
                         m.open_sub(g, c, bounds);
                         if let Some((_, s)) = &mut m.sub {
@@ -96,7 +94,7 @@ impl App {
                 self.invalidate();
             }
             VK_RETURN | VK_SPACE => {
-                let pick = self.menu.as_ref().and_then(|(_, m)| if in_sub { m.sub.as_ref().and_then(|(_, s)| s.cursor).map(|c| ui::MENU_SUB + c) } else { m.cursor });
+                let pick = self.menu.as_ref().and_then(|(_, m)| m.level(at)?.cursor).map(|c| at * ui::MENU_SUB + c);
                 if let Some(i) = pick {
                     self.activate_menu(i);
                 }
@@ -117,6 +115,11 @@ impl App {
             || self.doc_find_focused()
             || self.info_editing()
             || self.text_focused()
+    }
+
+    /// What is over the window with the keys: a menu, a dialog, the palette, the batch rename page, the colour picker.
+    fn over_keys(&self) -> u8 {
+        [self.menu.is_some(), self.dialog.is_some(), self.palette.is_some(), self.batch.is_some(), self.picker_live(), self.theme_list_live()].iter().enumerate().fold(0, |b, (i, &on)| b | (on as u8) << i)
     }
 
     /// Whole notches the wheel has turned (up is positive): a precision wheel or touchpad sends parts of one.
@@ -227,9 +230,7 @@ impl App {
             return Some(LRESULT(0));
         }
         if self.theme_list_live() {
-            if matches!(vk, VK_ESCAPE | VK_RETURN) {
-                self.close_theme_list();
-            }
+            self.theme_list_key(vk);
             return Some(LRESULT(0));
         }
         if self.dialog.is_some() {
@@ -302,6 +303,10 @@ impl App {
         }
         // A page has the keyboard to itself: Escape closes it, nothing else reaches the viewer.
         if self.page_open() {
+            // Tab, and the control it's on (pagekeys.rs).
+            if self.menu.is_none() && !sys && self.page_key(vk, shift, ctrl) {
+                return Some(LRESULT(0));
+            }
             // Its search box first, while it has the keys; Find gives it them.
             if self.find_focused() && self.menu.is_none() && !sys && self.find_key(vk, shift, ctrl) {
                 return Some(LRESULT(0));
@@ -1037,6 +1042,7 @@ impl App {
                     // Settings' search box takes the keys and the caret where it's pressed; a press anywhere else on the card
                     // takes the keys away (its clear button keeps them).
                     if self.page_open() {
+                        self.page_pressed(h);
                         match h {
                             Some(Hit::FindBox) => {
                                 self.set_find_focus(true);
@@ -1630,7 +1636,9 @@ impl App {
                             self.close_menu();
                             self.open_crumb_menu();
                         }
-                        Some(Hit::Viewport | Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuEdge(..)) if self.viewer.current.is_some() || self.placeholder.is_some() => {
+                        // On the open menu itself: nothing (it became the photo's under it, whoever's it was).
+                        Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuEdge(..) | Hit::MenuThumb(_) | Hit::MenuSwatch(..)) => {}
+                        Some(Hit::Viewport) if self.viewer.current.is_some() || self.placeholder.is_some() => {
                             self.open_context_menu(x, y);
                         }
                         _ => self.close_menu(),
@@ -1863,7 +1871,9 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_MOUSEWHEEL => {
-                    if self.dialog.is_some() {
+                    if let Some((_, d)) = &mut self.dialog {
+                        d.scroll_by(-(((wp.0 >> 16) & 0xFFFF) as i16 as f32) / 120.0 * 48.0);
+                        self.invalidate();
                         return Some(LRESULT(0));
                     }
                     // What scrolls goes by `roll`; zooming, volume and steps by `delta`.
@@ -1881,18 +1891,11 @@ impl App {
                     if matches!(self.hit(mx, my), Some(Hit::MenuSurface | Hit::MenuItem(_) | Hit::MenuField | Hit::MenuThumb(_) | Hit::MenuEdge(..) | Hit::MenuSwatch(..))) {
                         let dy = -roll / 120.0 * ui::MENU_SCROLL_STEP;
                         if let Some((_, m)) = self.menu.as_mut() {
-                            let in_sub = m.sub.as_ref().is_some_and(|(_, s)| ui::contains(&s.bounds(), mx, my));
-                            let moved = match (in_sub, m.sub.as_mut()) {
-                                (true, Some((_, s))) => s.scroll_by(dy),
-                                _ => {
-                                    let moved = m.scroll_by(dy);
-                                    if moved {
-                                        m.close_sub();
-                                    }
-                                    moved
-                                }
-                            };
-                            if moved {
+                            let over = (0..=m.depth()).rev().find(|&n| m.level(n).is_some_and(|s| ui::contains(&s.bounds(), mx, my))).unwrap_or(0);
+                            if let Some(m) = m.level_mut(over)
+                                && m.scroll_by(dy)
+                            {
+                                m.close_sub();
                                 self.invalidate();
                             }
                         }
@@ -1924,16 +1927,7 @@ impl App {
                         let n = self.notches(delta);
                         let k = (n > 0) as u8;
                         for _ in 0..n.abs() {
-                            match h {
-                                Hit::TextSizeStep(_) => self.text_size_step(k),
-                                Hit::UiScaleStep(_) => self.ui_scale_step(k),
-                                Hit::SpacingStep(_) => self.spacing_step(k),
-                                Hit::SlideStep(_) => self.slideshow_step(k),
-                                Hit::VolumeStep(_) => self.volume_step(k),
-                                Hit::ScrollStep(w, _) => self.scroll_speed_step(w, k),
-                                Hit::StyleStep(n, _) => self.style_step(n, k),
-                                _ => {}
-                            }
+                            self.page_step(h, k);
                         }
                         return Some(LRESULT(0));
                     } else if self.page_open() {
@@ -2116,9 +2110,19 @@ impl App {
                 }
                 WM_KEYDOWN => {
                     let page = self.page_open();
+                    // Enter or Space that closes a menu, the palette or a dialog mustn't be typed into the text under it. Set
+                    // before too: what it runs may have its own message loop (a file dialog), where the character comes.
+                    let over = self.over_keys();
+                    let typed = over != 0 && char_waiting(self.hwnd);
+                    if typed {
+                        keys::eat_char(true);
+                    }
                     self.key_held = lp.0 & (1 << 30) != 0;
                     let r = self.key_down(VIRTUAL_KEY(wp.0 as u16), false);
                     self.key_held = false;
+                    if typed && self.over_keys() == over {
+                        keys::eat_char(false);
+                    }
                     // Settings opened with a letter: its character isn't typed into Settings' search box.
                     if !page && self.page_open() && char_waiting(self.hwnd) {
                         keys::eat_char(true);
@@ -2171,6 +2175,12 @@ impl App {
                         }
                         TIMER_TOAST => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_TOAST);
+                            // The pointer resting on its Undo: it stays (nothing draws meanwhile to say so).
+                            if self.hover == Some(Hit::ToastUndo)
+                                && let Some(t) = &mut self.toast
+                            {
+                                t.hold(true);
+                            }
                             self.invalidate();
                         }
                         extract::TIMER_JOB_PILLS => self.invalidate(),
@@ -2415,6 +2425,10 @@ impl App {
                     }
                     DragFinish(drop);
                     self.dropped(paths);
+                    Some(LRESULT(0))
+                }
+                folders::WM_FOLDER_HANDLER if wp.0 == 2 => {
+                    self.invalidate();
                     Some(LRESULT(0))
                 }
                 folders::WM_FOLDER_HANDLER => {
@@ -2835,7 +2849,7 @@ impl App {
 }
 
 /// A character this key press makes is already on its way (`TranslateMessage` posts it before the key is handled).
-fn char_waiting(hwnd: HWND) -> bool {
+pub(super) fn char_waiting(hwnd: HWND) -> bool {
     let mut m = MSG::default();
     unsafe { PeekMessageW(&mut m, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE).as_bool() }
 }

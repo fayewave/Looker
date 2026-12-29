@@ -672,10 +672,7 @@ impl App {
             self.palette_closing = Some((p, Instant::now()));
             self.text_drag = None;
             self.caret_rect = None;
-            self.set_ime(false);
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
-            }
+            self.keys_back();
             self.invalidate();
         }
     }
@@ -1030,6 +1027,11 @@ impl App {
     }
 
     /// For screen readers (app/a11y.rs): the box's text, a row's command.
+    /// The row the arrow keys are on.
+    pub(super) fn palette_picked(&self) -> Option<usize> {
+        self.palette.as_ref().map(|p| p.cursor)
+    }
+
     pub(super) fn palette_a11y(&self, h: Hit) -> Option<String> {
         let p = self.palette.as_ref()?;
         match h {

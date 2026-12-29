@@ -249,6 +249,16 @@ fn viewer_count() -> usize {
     VIEWERS.lock().unwrap().len()
 }
 
+/// Posts `msg` to every window but `me`.
+pub(super) fn tell_others(me: HWND, msg: u32, wp: WPARAM) {
+    let others: Vec<isize> = WINDOWS.lock().unwrap().iter().copied().filter(|&h| h != me.0 as isize).collect();
+    for h in others {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), msg, wp, LPARAM(0));
+        }
+    }
+}
+
 /// `settings::save` wrote the file: the other windows take the shared settings.
 pub(crate) fn saved(s: &Settings) {
     let me = HANDLING.get();
@@ -908,9 +918,14 @@ impl App {
         if self.settings == old {
             return;
         }
+        self.settings_changed(&old);
+    }
+
+    /// Shows what's in the settings now, `old` being what they were: another window's changes, or a reset.
+    pub(super) fn settings_changed(&mut self, old: &Settings) {
         // A subtitle style renamed there: videos here in it keep it.
         let names = |s: &Settings| s.subtitle_styles.iter().map(|st| st.name.clone()).collect::<Vec<_>>();
-        let (was, now) = (names(&old), names(&self.settings));
+        let (was, now) = (names(old), names(&self.settings));
         if was.len() == now.len() {
             for (a, b) in was.iter().zip(&now).filter(|(a, _)| !now.contains(a)) {
                 self.video_style_renamed(a, b);
@@ -920,6 +935,7 @@ impl App {
         let mica = old.backdrop != new.backdrop;
         let v = self.view_only;
         let recents = old.recents != new.recents;
+        let map = old.page_map != new.page_map;
         let sizes = old.explorer_folder_sizes != new.explorer_folder_sizes;
         let (theme, colours, hidden, cache) = (
             old.window_theme(v) != new.window_theme(v),
@@ -947,6 +963,10 @@ impl App {
         }
         if mica {
             self.apply_mica();
+        }
+        // Page thumbnails beside a document take room from its page.
+        if map {
+            self.layout_changed();
         }
         if old.ui_scale != self.settings.ui_scale {
             self.scale_changed();

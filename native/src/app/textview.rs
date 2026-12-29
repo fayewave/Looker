@@ -2922,7 +2922,7 @@ impl App {
                     Eol::ALL.iter().enumerate().map(|(k, e)| menus::check(menus::Action::Text(TextAct::Eol(k as u8)), e.label(), *e == tv.eol && tv.mixed.is_none())).collect()
                 };
                 let Some(g) = self.gfx.as_ref() else { return };
-                let mut menu = ui::Menu::below(g, e, r, self.menu_bounds());
+                let mut menu = ui::Menu::below(g, e, r, self.menu_bounds_at(r));
                 // Upwards from the button: the foot is at the bottom.
                 let mh = menu.height();
                 menu.y = (r.top - mh - 4.0).max(4.0);

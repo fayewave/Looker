@@ -3798,7 +3798,7 @@ impl App {
         crate::shellverbs::warm_type_names(self.folder_types().into_iter().map(|t| t.0).collect());
         let e = self.filter_menu_entries();
         let Some(g) = &self.gfx else { return };
-        let room = self.menu_bounds();
+        let room = self.menu_bounds_at(anchor);
         let menu = if leftward { crate::ui::Menu::below_end(g, e, anchor, room) } else { crate::ui::Menu::below(g, e, anchor, room) };
         self.menu = Some((super::menus::MenuKind::FilterMenu, menu));
         // Its search box has the keys: the caret's ticks (`blink_caret` draws while it's open).

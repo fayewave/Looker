@@ -197,11 +197,18 @@ impl App {
     fn kind_row(&mut self, g: &Gfx, rows: &mut Rows, k: Kind, view: D2D_RECT_F, open: bool) {
         let searching = rows.searching();
         let r = rows.bare_row(g, k.label());
+        let folds = k != Kind::Pdf && !searching;
         if r.bottom < view.top || r.top > view.bottom {
+            // (Tab still stops at it.)
+            if open && folds {
+                self.hits.add(Hit::FileKind(k as u8), r);
+            }
+            if open {
+                self.hits.add(Hit::FileOpener(Slot::Kind(k as u8)), right_part(r, PICK_W, PICK_H));
+            }
             return;
         }
         let t = theme::raised();
-        let folds = k != Kind::Pdf && !searching;
         let name_x = if searching { r.left } else { r.left + NAME_X };
         if folds {
             let id = Hit::FileKind(k as u8);
@@ -228,8 +235,11 @@ impl App {
         if apart > 0 {
             let text = wide(&if apart == 1 { "1 type set separately".to_string() } else { format!("{apart} types set separately") });
             let w = g.measure(&text, &g.fonts.caption).ceil() + 1.0;
-            g.text(&text, &g.fonts.caption, rect(right - w, r.top, w, r.bottom - r.top), rgb(t.label), Align::Right);
-            right -= w + 12.0;
+            // (Not at the cost of the kind's own name.)
+            if right - w - 12.0 - name_x >= g.measure(&wide(k.label()), &g.fonts.body) {
+                g.text(&text, &g.fonts.caption, rect(right - w, r.top, w, r.bottom - r.top), rgb(t.label), Align::Right);
+                right -= w + 12.0;
+            }
         }
         g.text(&wide(k.label()), &g.fonts.body, rect(name_x, r.top, (right - name_x).max(0.0), r.bottom - r.top), rgb(t.text), Align::Left);
     }
@@ -239,6 +249,9 @@ impl App {
         let Some(ext) = self.slot_ext(slot) else { return };
         let r = rows.bare_row(g, &ext);
         if r.bottom < view.top || r.top > view.bottom {
+            if open {
+                self.hits.add(Hit::FileOpener(slot), right_part(r, PICK_W, PICK_H));
+            }
             return;
         }
         let t = theme::raised();
@@ -537,7 +550,7 @@ impl App {
         e.push(Entry::Separator);
         e.push(super::menus::item(Action::ChooseApp, 0xE712, "Choose an app\u{2026}", None, true));
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::Opener(slot), ui::Menu::below(g, e, r, self.menu_bounds())));
+        self.menu = Some((MenuKind::Opener(slot), ui::Menu::below(g, e, r, self.menu_bounds_at(r))));
         if let Some(p) = &mut self.page {
             p.apps = apps;
         }
@@ -579,7 +592,7 @@ impl App {
         self.filter_field = Some(Box::new(crate::ui::TextField::new(crate::textedit::TextEdit::new(""))));
         let e = self.app_picker_entries();
         let Some(g) = &self.gfx else { return };
-        self.menu = Some((MenuKind::AppPicker(slot), ui::Menu::below(g, e, r, self.menu_bounds())));
+        self.menu = Some((MenuKind::AppPicker(slot), ui::Menu::below(g, e, r, self.menu_bounds_at(r))));
         self.restart_caret();
         self.hide_tooltip();
         self.invalidate();

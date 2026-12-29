@@ -45,6 +45,10 @@ impl Info {
     fn edit(name: impl Into<String>, value: String) -> Info {
         Info { value: Some(value), editable: true, focusable: true, ..Info::new(UIA_EditControlTypeId, name) }
     }
+    /// The value between a stepper's buttons (Left and Right step it).
+    fn stepper(name: impl Into<String>, value: String) -> Info {
+        Info { value: Some(value), focusable: true, invoke: false, ..Info::new(UIA_SpinnerControlTypeId, name) }
+    }
     fn text(name: impl Into<String>) -> Info {
         Info { invoke: false, ..Info::new(UIA_TextControlTypeId, name) }
     }
@@ -185,10 +189,6 @@ impl App {
             .filter(|(_, t)| !t.is_empty())
             .collect();
         let s = self.scale() as f64;
-        let mut origin = POINT::default();
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut origin);
-        }
         let marks: HashMap<Hit, Mark> = self.a11y_marks.drain(..).collect();
         let mut items: Vec<(Hit, D2D_RECT_F)> = self.hits.items().to_vec();
         // Under a modal surface (Settings, a dialog, the colour picker) nothing is there for a reader.
@@ -198,7 +198,7 @@ impl App {
         let sidebar: Vec<String> = if items.iter().any(|(h, _)| matches!(h, Hit::SideRow(_))) { self.sidebar_items().iter().cloned().map(|i| i.label).collect() } else { Vec::new() };
         let mut nodes: Vec<Node> = Vec::new();
         let mut hits: Vec<(i32, Hit)> = Vec::new();
-        let px = |r: &D2D_RECT_F| [origin.x as f64 + r.left as f64 * s, origin.y as f64 + r.top as f64 * s, (r.right - r.left) as f64 * s, (r.bottom - r.top) as f64 * s];
+        let px = |r: &D2D_RECT_F| [r.left as f64 * s, r.top as f64 * s, (r.right - r.left) as f64 * s, (r.bottom - r.top) as f64 * s];
         // Top first is how hits are found; readers want reading order, which the drawing order mostly is.
         for (h, r) in &items {
             let info = if *h == Hit::TextView {
@@ -215,6 +215,10 @@ impl App {
             }
             if info.name.trim().is_empty() {
                 continue;
+            }
+            // What Tab stops at in Settings.
+            if self.page_open() && self.is_page_stop(*h) {
+                info.focusable = true;
             }
             let id = if *h == Hit::TextView { DOC_ID } else { node_id(*h) };
             if hits.iter().any(|(i, _)| *i == id) {
@@ -270,6 +274,11 @@ impl App {
                 u.notify(&d.name);
             }
         }
+        // The palette's box keeps the keys while the arrows go through its rows: the one picked is said.
+        let picked = |l: &[Node]| l.iter().find(|n| n.selected == Some(true) && n.auto.starts_with("PaletteRow")).map(|n| n.name.clone());
+        if let Some(name) = picked(&nodes).filter(|n| picked(&old).as_ref() != Some(n)) {
+            u.notify(&name);
+        }
         for n in &nodes {
             let Some(o) = old.iter().find(|o| o.id == n.id) else { continue };
             if o.toggle != n.toggle {
@@ -308,16 +317,7 @@ impl App {
     pub(super) fn a11y_invoke(&mut self, id: i32) {
         let Some(h) = self.a11y_hits.iter().find(|(i, _)| *i == id).map(|(_, h)| *h) else { return };
         let Some(r) = self.hits.rect_of(h) else { return };
-        let s = self.scale();
-        let (x, y) = (((r.left + r.right) / 2.0 * s) as i32, ((r.top + r.bottom) / 2.0 * s) as i32);
-        let lp = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
-        // Handled here and now, not posted: the real pointer is elsewhere, and its WM_MOUSELEAVE landing between a
-        // posted press and release lost the click.
-        unsafe {
-            self.handle(WM_MOUSEMOVE, WPARAM(0), lp);
-            self.handle(WM_LBUTTONDOWN, WPARAM(0x0001), lp);
-            self.handle(WM_LBUTTONUP, WPARAM(0), lp);
-        }
+        self.press_in(r);
     }
 
     /// The hit the keyboard is on.
@@ -331,10 +331,9 @@ impl App {
             }
         }
         if let Some((_, m)) = &self.menu {
-            if let Some((_, sub)) = &m.sub {
-                if let Some(c) = sub.cursor {
-                    return Some(Hit::MenuItem(ui::MENU_SUB + c));
-                }
+            let n = m.key_level();
+            if let Some(c) = m.level(n).filter(|_| n > 0).and_then(|s| s.cursor) {
+                return Some(Hit::MenuItem(n * ui::MENU_SUB + c));
             }
             let first = m.entries.iter().position(|e| matches!(e, ui::Entry::Item(it) if it.enabled) || matches!(e, ui::Entry::Sub(..)));
             return m.cursor.or(first).map(Hit::MenuItem);
@@ -346,8 +345,12 @@ impl App {
                 ui::Focus::Choices(l) => Hit::DialogChoice(l, d.choices.get(l).map_or(0, |c| c.selected)),
             });
         }
+        if self.palette.is_some() {
+            return Some(Hit::PaletteField);
+        }
         if self.page_open() {
-            return self.page_section_shown().map(|i| Hit::PageNav(i as u8));
+            let list = self.picker_focus().or_else(|| self.theme_list_focus().filter(|_| self.theme_list_live()));
+            return list.or_else(|| self.page_focus()).or_else(|| self.page_section_shown().map(|i| Hit::PageNav(i as u8)));
         }
         if self.explorer.rename.is_some() {
             return Some(Hit::ExplorerRename);
@@ -470,7 +473,7 @@ impl App {
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
             Hit::DocFindButton(_) => named(self, "Button"),
             Hit::SheetTab(_) => named(self, "Button"),
-            Hit::PaletteRow(_) => Info { focusable: true, ..Info::button(self.palette_a11y(h)?) },
+            Hit::PaletteRow(i) => Info::item(UIA_ListItemControlTypeId, self.palette_a11y(h)?, self.palette_picked() == Some(i as usize)),
             Hit::PaletteEdge(_) | Hit::PaletteThumb => return None,
 
             Hit::ExplorerFilterMenu => Info { focusable: true, ..Info::button("Filter by type, size or date modified") },
@@ -578,21 +581,22 @@ impl App {
                 let t = inside();
                 Info::button(if t.is_empty() { fallback.to_string() } else { t })
             }
+            Hit::TextSizeStep(2) => Info::stepper("Text size", inside()),
             Hit::TextSizeStep(k) => Info::button(if k == 0 { "Smaller text" } else { "Larger text" }),
-            Hit::UiScaleStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Interface size".to_string()) },
+            Hit::UiScaleStep(2) => Info::stepper("Interface size", inside()),
             Hit::UiScaleStep(k) => Info::button(if k == 0 { "Smaller interface" } else { "Larger interface" }),
-            Hit::SpacingStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Spacing".to_string()) },
+            Hit::SpacingStep(2) => Info::stepper("Spacing", inside()),
             Hit::SpacingStep(k) => Info::button(if k == 0 { "Less spacing" } else { "More spacing" }),
-            Hit::SlideStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Slideshow speed".to_string()) },
+            Hit::SlideStep(2) => Info::stepper("Slideshow speed", inside()),
             Hit::SlideStep(k) => Info::button(if k == 0 { "Shorter slideshow time" } else { "Longer slideshow time" }),
-            Hit::VolumeStep(2) => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, "Volume change when scrolling over a video".to_string()) },
+            Hit::VolumeStep(2) => Info::stepper("Volume change when scrolling over a video", inside()),
             Hit::VolumeStep(k) => Info::button(if k == 0 { "Smaller volume change" } else { "Larger volume change" }),
             Hit::ScrollStep(w, k) => {
                 let name = if w == 0 { "mouse wheel" } else { "touchpad" };
                 match k {
                     0 => Info::button(format!("Slower {name}")),
                     1 => Info::button(format!("Faster {name}")),
-                    _ => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, (if w == 0 { "Mouse wheel scroll speed" } else { "Touchpad scroll speed" }).to_string()) },
+                    _ => Info::stepper(if w == 0 { "Mouse wheel scroll speed" } else { "Touchpad scroll speed" }, inside()),
                 }
             }
             Hit::PresetRow(list, i) => Info::item(UIA_ListItemControlTypeId, self.preset_name(list, i as usize).unwrap_or_else(inside), matches!(marks.get(&h), Some(Mark::Selected(true)))),
@@ -608,7 +612,7 @@ impl App {
                 match k {
                     0 => Info::button(format!("Less {}", row.to_lowercase())),
                     1 => Info::button(format!("More {}", row.to_lowercase())),
-                    _ => Info { value: Some(inside()), ..Info::new(UIA_TextControlTypeId, row) },
+                    _ => Info::stepper(row, inside()),
                 }
             }
             Hit::ModelCube => Info::button("View cube").help("Click a face to look from that side"),
@@ -646,13 +650,8 @@ impl App {
                 Info::item(UIA_ListItemControlTypeId, name, false).help(inside())
             }
             Hit::MenuItem(i) => {
-                let entries = match &self.menu {
-                    Some((_, m)) if i >= ui::MENU_SUB => &m.sub.as_ref()?.1.entries,
-                    Some((_, m)) => &m.entries,
-                    None => return None,
-                };
-                let k = if i >= ui::MENU_SUB { i - ui::MENU_SUB } else { i };
-                match entries.get(k)? {
+                let entries = &self.menu.as_ref()?.1.level(i / ui::MENU_SUB)?.entries;
+                match entries.get(i % ui::MENU_SUB)? {
                     ui::Entry::Item(it) => {
                         let mut info = Info::new(UIA_MenuItemControlTypeId, it.label.clone());
                         info.accel = it.accel.unwrap_or("").to_string();

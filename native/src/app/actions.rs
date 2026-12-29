@@ -403,6 +403,20 @@ impl App {
         }
     }
 
+    /// What was over the window has gone (a dialog, the palette): the keys are the box's or the text's under it again, its
+    /// caret and IME with them, or nobody's.
+    pub(super) fn keys_back(&mut self) {
+        let typing = self.dialog.is_some() || self.palette.is_some() || self.batch.is_some() || self.page_entry.is_some() || self.find_focused() || self.explorer.field.is_some() || self.doc_find_focused() || self.info_editing() || self.text_focused();
+        self.set_ime(typing);
+        if typing {
+            self.restart_caret();
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
+            }
+        }
+    }
+
     /// Puts the IME's composition window at the caret.
     pub(super) fn place_ime(&self) {
         let Some(c) = self.caret_rect else { return };
@@ -704,10 +718,7 @@ impl App {
         self.dialog_closing = Some(d);
         self.text_drag = None;
         self.caret_rect = None;
-        self.set_ime(false);
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_CARET);
-        }
+        self.keys_back();
         self.invalidate();
         if let DialogKind::TextClose(id) = kind {
             return self.text_close_answer(id, choice);

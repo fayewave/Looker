@@ -61,20 +61,19 @@ impl App {
     }
 
     /// The text size and the spacing ease to their settings (Settings > Appearance): the fonts are remade every frame of it, and
-    /// everything that holds text is laid out afresh (VEIL Transient's). True while it moves.
-    pub(super) fn step_text_scale(&mut self, g: &mut Gfx) -> bool {
+    /// everything that holds text is to be laid out afresh (VEIL Transient's). Whether it's moving, and whether this frame's
+    /// aren't what this window was last laid out for.
+    pub(super) fn step_text_scale(&mut self, g: &mut Gfx) -> (bool, bool) {
         let now = Instant::now();
         self.text_ease.set([self.settings.text_scale(), self.settings.spacing], now);
         let moving = self.text_ease.moving(now);
         let landed = self.text_ease.settle(now);
-        let before = (crate::gfx::ts(), crate::gfx::row_extra());
         let [text, spacing] = self.text_ease.value(now);
         g.set_text_scale(text);
         crate::gfx::set_spacing(spacing);
-        if (crate::gfx::ts(), crate::gfx::row_extra()) != before || landed {
-            self.layout_changed();
-        }
-        moving
+        // (Both are every window's: what this one had is its own to remember.)
+        let had = self.text_laid.replace([text, spacing]);
+        (moving, landed || had.is_some_and(|h| h != [text, spacing]))
     }
 
     pub(super) fn clean_moving(&self) -> bool {
