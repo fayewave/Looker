@@ -42,6 +42,8 @@ pub struct Image {
 }
 
 pub enum Done {
+    /// The names in folders batch rename has items in, by `renamer::folder_key`, for listing `serial`.
+    RenameFolders { serial: usize, names: Vec<(String, HashSet<String>)> },
     Rotated { path: PathBuf, ok: bool },
     /// `bin`: its file in the Recycle Bin (None when it was deleted for good), for undo.
     Recycled { path: PathBuf, ok: bool, bin: Option<PathBuf> },
@@ -77,8 +79,12 @@ pub enum Done {
     /// Rename with several picked (app/batchrename.rs), and its undo: the renames done and those that failed.
     /// `left`: those an undo or redo couldn't do but could another time.
     RenamedMany { pairs: Vec<(PathBuf, PathBuf)>, failed: Vec<(PathBuf, String)>, left: Vec<(PathBuf, PathBuf)>, origin: Origin },
-    /// Compress to: the archive written (or why not) and how many files went in (app/extract.rs).
-    Compressed { dest: PathBuf, result: Result<usize, String> },
+    /// Compress to: the archive written (or why not), how many files went in, and what was left out (app/extract.rs).
+    Compressed { dest: PathBuf, result: Result<(usize, Vec<(PathBuf, String)>), String> },
+    /// Files dropped into the folder `dir` of an archive (app/archive.rs): how many went in, and how many links didn't.
+    ArchiveAdded { archive: PathBuf, dir: String, result: Result<(usize, usize), String> },
+    /// An archive's rows copied: extracted to these, for the clipboard.
+    ArchiveCopied { result: Result<Vec<PathBuf>, String> },
     /// Convert to: the files written, the pictures that couldn't be converted and why, whether it was stopped.
     Converted { target: crate::convert::Target, written: Vec<PathBuf>, failed: Vec<(PathBuf, String)>, cancelled: bool },
     /// The info card's Ctrl+S: each file, the edits written into it, and how it went.
@@ -160,7 +166,48 @@ pub(crate) fn wic() -> Option<IWICImagingFactory> {
 }
 
 fn err(e: windows::core::Error) -> String {
-    e.message().to_string()
+    let says = e.message().to_string();
+    if !says.trim().is_empty() {
+        return says;
+    }
+    engine_error(e.code()).map_or_else(|| format!("Windows gave error {:#010X}", e.code().0 as u32), Into::into)
+}
+
+/// What the copy engine's own errors mean (`COPYENGINE_E_*`, sherrors.h): Windows has no text for them.
+fn engine_error(hr: HRESULT) -> Option<&'static str> {
+    let code = hr.0 as u32;
+    if code >> 16 != 0x8027 {
+        return None;
+    }
+    Some(match code & 0xFFFF {
+        0x00 | 0x01 => "it was cancelled",
+        0x02 => "it needs an administrator",
+        0x03 | 0x05 => "it's already there",
+        0x09 | 0x0A => "a folder can't go into itself",
+        0x0B => "there's a file with the folder's name",
+        0x0C => "there's a folder with the file's name",
+        0x0D => "the file is too big for that drive",
+        0x0E | 0x32 | 0x33 => "the disk is full",
+        0x0F..=0x14 => "a disc can't be written to like this",
+        0x15..=0x1A => "it's on a disc, which can't be changed",
+        0x1B | 0x1C => "Windows doesn't allow its name",
+        0x1D | 0x1E | 0x38 | 0x3B | 0x3C => "its name or path is too long",
+        0x1F | 0x20 => "a drive itself can't be moved or copied",
+        0x21 | 0x22 | 0x3F => "you don't have permission",
+        0x23 => "it isn't there any more",
+        0x24 => "the folder it goes to isn't there any more",
+        0x25 | 0x26 => "the network connection was lost",
+        0x27 | 0x28 => "it's open in another app",
+        0x29..=0x2C => "something with that name is already there",
+        0x2D..=0x31 | 0x34 => "some of what's stored with it would be lost",
+        0x35 => "it can't be read",
+        0x36 | 0x37 | 0x3A => "it doesn't fit in the Recycle Bin",
+        0x3D => "the folder isn't empty",
+        0x3E => "that drive's top folder can't hold any more files",
+        0x42 | 0x45 | 0x46 => "the cloud storage app couldn't provide it",
+        0x48 | 0x4A | 0x4C => "your organization doesn't allow it",
+        _ => return None,
+    })
 }
 
 // --- Renaming many ----------------------------------------------------------------------------------
@@ -267,32 +314,54 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
 
 /// `recycle`, and the item's file in the bin (None when Windows deleted it for good, after asking).
 pub fn recycle_to(path: &Path, owner: isize) -> (bool, Option<PathBuf>) {
-    let gone = Arc::new(Mutex::new(Vec::new()));
+    let (_, ok, bin) = recycle_all(vec![path.to_path_buf()], owner).remove(0);
+    (ok, bin)
+}
+
+/// `recycle_to` for each of `paths`, as one operation of Windows' (each on its own took 23 ms), with its progress window
+/// and Cancel when it takes a while. One that can't be deleted leaves the others to go.
+pub fn recycle_all(paths: Vec<PathBuf>, owner: isize) -> Vec<(PathBuf, bool, Option<PathBuf>)> {
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let mut queued: HashSet<usize> = HashSet::new();
     let r = (|| -> windows::core::Result<bool> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            let silent = if owner == 0 { FOF_SILENT.0 } else { 0 };
             op.SetOperationFlags(FILEOPERATION_FLAGS(
-                FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 | FOF_NOERRORUI.0 | FOF_SILENT.0 | FOFX_RECYCLEONDELETE.0,
+                FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0 | FOF_NOERRORUI.0 | silent | FOFX_RECYCLEONDELETE.0,
             ))?;
             let _ = op.SetOwnerWindow(HWND(owner as _));
-            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-            let sink: IFileOperationProgressSink = Sink { done: gone.clone(), deletes: true }.into();
-            op.DeleteItem(&item, &sink)?;
-            op.PerformOperations()?;
+            let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: true, merged: None }.into();
+            let cookie = op.Advise(&sink)?;
+            for (i, p) in paths.iter().enumerate() {
+                let item = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p.as_os_str()), None);
+                if item.and_then(|item| op.DeleteItem(&item, None)).is_ok() {
+                    queued.insert(i);
+                }
+            }
+            let r = if queued.is_empty() { Ok(()) } else { op.PerformOperations() };
+            let _ = op.Unadvise(cookie);
+            r?;
             Ok(!op.GetAnyOperationsAborted()?.as_bool())
         }
     })();
-    match r {
-        Ok(done) => {
-            let ok = done && !path.exists();
-            let bin = gone.lock().ok().and_then(|g: std::sync::MutexGuard<Vec<Finished>>| g.iter().find(|f| f.hr.is_ok() && crate::explorer::same_path(&f.from, path)).and_then(|f| f.to.clone()));
-            (ok, bin.filter(|_| ok))
-        }
-        Err(e) => {
-            crate::trace::mark(format!("recycle failed: {}", err(e)));
-            (false, None)
-        }
+    if let Err(e) = &r {
+        crate::trace::mark(format!("recycle failed: {}", err(e.clone())));
     }
+    let whole = matches!(r, Ok(true));
+    let said: std::collections::HashMap<String, Finished> = done.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default().into_iter().map(|f| (crate::explorer::norm(&f.from), f)).collect();
+    paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let f = said.get(&crate::explorer::norm(&p));
+            // (A phone's item can't be looked for: what was said of it goes.)
+            let went = f.map_or(whole && queued.contains(&i), |f| f.hr.is_ok());
+            let ok = went && std::fs::symlink_metadata(&p).is_err();
+            let bin = f.filter(|_| ok).and_then(|f| f.to.clone());
+            (p, ok, bin)
+        })
+        .collect()
 }
 
 /// Undoes deletes: each `(path, its file in the bin)` back where it was. What came back, what's still in the bin with
@@ -390,7 +459,7 @@ fn new_folder_shell(dir: &Path) -> Result<PathBuf, String> {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             op.SetOperationFlags(FILEOPERATION_FLAGS(FOF_NO_UI.0 | FOF_RENAMEONCOLLISION.0))?;
-            let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false }.into();
+            let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false, merged: None }.into();
             let cookie = op.Advise(&sink)?;
             let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None)?;
             op.NewItem(&folder, 0x10, &HSTRING::from("New folder"), PCWSTR::null(), None)?;
@@ -447,11 +516,21 @@ pub struct Transfer {
     pub left: Vec<(PathBuf, PathBuf)>,
     /// Cancelled partway (Windows' progress window): `pairs` is what went before.
     pub stopped: bool,
+    /// Folders an undo made again to put things back in (a merge had removed them): the redo removes them.
+    pub made: Vec<PathBuf>,
+}
+
+impl Transfer {
+    fn new(copy: bool, origin: Origin) -> Transfer {
+        Transfer { copy, pairs: Vec::new(), failed: Vec::new(), origin, left: Vec::new(), stopped: false, made: Vec::new() }
+    }
 }
 
 // The copy engine's HRESULTs for a cancel (sherrors.h; not in windows-rs).
 const COPYENGINE_E_USER_CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
 const E_CANCELLED: HRESULT = HRESULT(0x8007_04C7_u32 as i32);
+/// Skip, in Windows' name clash window: it counts as a success, and the file there isn't the one that was sent.
+const COPYENGINE_S_USER_IGNORED: HRESULT = HRESULT(0x0027_0005);
 
 fn cancelled(hr: HRESULT) -> bool {
     hr == COPYENGINE_E_USER_CANCELLED || hr == E_CANCELLED
@@ -471,6 +550,9 @@ struct Sink {
     done: Arc<Mutex<Vec<Finished>>>,
     /// Deletes are noted too, with the item's file in the bin (not a move's between drives, which end in one).
     deletes: bool,
+    /// For copies and moves: the folders something goes into that were there before, as `norm` keys. The ones asked for
+    /// to begin with; a folder merging into one of the same name adds that one as it starts.
+    merged: Option<Arc<Mutex<HashSet<String>>>>,
 }
 
 fn item_path(item: Option<&IShellItem>) -> Option<PathBuf> {
@@ -490,6 +572,25 @@ impl Sink_Impl {
             done.push(Finished { from, to: item_path(made.as_ref()), hr });
         }
     }
+
+    /// `item` is about to go into `folder`. (Asked as it happens: reading everything in the folder first took long for a
+    /// big one.)
+    fn starts(&self, item: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) {
+        let Some(merged) = &self.merged else { return };
+        let Some(folder) = item_path(folder.as_ref()) else { return };
+        // Only a folder that was there can have another inside that was.
+        if !merged.lock().is_ok_and(|m| m.contains(&crate::explorer::norm(&folder))) {
+            return;
+        }
+        let Some(from) = item_path(item.as_ref()) else { return };
+        let given = if name.is_null() { String::new() } else { unsafe { name.to_string() }.unwrap_or_default() };
+        let to = if given.is_empty() { folder.join(crate::explorer::folder_name(&from)) } else { folder.join(given) };
+        if to.is_dir() && from.is_dir() {
+            if let Ok(mut m) = merged.lock() {
+                m.insert(crate::explorer::norm(&to));
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -506,14 +607,16 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> windows::core::Result<()> {
         Ok(())
     }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+    fn PreMoveItem(&self, _: u32, item: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) -> windows::core::Result<()> {
+        self.starts(item, folder, name);
         Ok(())
     }
     fn PostMoveItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, made: Ref<IShellItem>) -> windows::core::Result<()> {
         self.note(item, hr, made);
         Ok(())
     }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+    fn PreCopyItem(&self, _: u32, item: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) -> windows::core::Result<()> {
+        self.starts(item, folder, name);
         Ok(())
     }
     fn PostCopyItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, made: Ref<IShellItem>) -> windows::core::Result<()> {
@@ -560,8 +663,12 @@ type Job = (PathBuf, PathBuf, Option<String>);
 /// name-clash (Replace / Skip / Keep both), error and elevation dialogs, owned by that window; None shows
 /// nothing (tests: a clash replaces, folders merge). Everything that finished, at any depth, and whether
 /// it was cancelled. An item that can't even be queued (gone since) comes back as a failure.
-fn perform(jobs: &[Job], copy: bool, owner: Option<isize>) -> windows::core::Result<(Vec<Finished>, bool)> {
+/// `merged` gets the folders merged into, on top of those they go into (`Sink::merged`).
+fn perform(jobs: &[Job], copy: bool, owner: Option<isize>, merged: &Arc<Mutex<HashSet<String>>>) -> windows::core::Result<(Vec<Finished>, bool)> {
     let done = Arc::new(Mutex::new(Vec::new()));
+    if let Ok(mut m) = merged.lock() {
+        m.extend(jobs.iter().map(|j| crate::explorer::norm(&j.1)));
+    }
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         op.SetOperationFlags(match owner {
@@ -571,7 +678,7 @@ fn perform(jobs: &[Job], copy: bool, owner: Option<isize>) -> windows::core::Res
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(HWND(h as _));
         }
-        let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false }.into();
+        let sink: IFileOperationProgressSink = Sink { done: done.clone(), deletes: false, merged: Some(merged.clone()) }.into();
         let cookie = op.Advise(&sink)?;
         let mut queued = 0;
         for (from, dir, name) in jobs {
@@ -617,7 +724,7 @@ fn collect(out: &mut Transfer, jobs: &[Job], r: windows::core::Result<(Vec<Finis
                     if !cancelled(f.hr) && tops.contains(&crate::explorer::norm(&f.from)) {
                         out.failed.push((f.from, err(windows::core::Error::from(f.hr))));
                     }
-                } else if let Some(to) = f.to.filter(|to| keep(&f.from, to)) {
+                } else if let Some(to) = f.to.filter(|to| f.hr != COPYENGINE_S_USER_IGNORED && keep(&f.from, to)) {
                     out.pairs.push((f.from, to));
                 }
             }
@@ -625,17 +732,6 @@ fn collect(out: &mut Transfer, jobs: &[Job], r: windows::core::Result<(Vec<Finis
     }
 }
 
-/// Every folder at or under `dir` (not through links), as `norm` keys: where a copy merges.
-fn folders_under(dir: &Path, out: &mut HashSet<String>) {
-    out.insert(crate::explorer::norm(dir));
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                folders_under(&e.path(), out);
-            }
-        }
-    }
-}
 
 /// Explorer's name for a copy beside its original: "name - Copy.ext", then "name - Copy (2).ext"…
 fn copy_name(folder: &Path, name: &str) -> String {
@@ -656,9 +752,8 @@ fn copy_name(folder: &Path, name: &str) -> String {
 /// itself. The pairs are what undo needs: the items themselves, but inside a merged folder its contents
 /// (undoing it must not recycle or move what was there before).
 pub fn transfer(items: &[PathBuf], dest: &Path, copy: bool, origin: Origin, owner: Option<isize>) -> Transfer {
-    let mut out = Transfer { copy, pairs: Vec::new(), failed: Vec::new(), origin, left: Vec::new(), stopped: false };
+    let mut out = Transfer::new(copy, origin);
     let mut jobs = Vec::new();
-    let mut merged = HashSet::new();
     for from in items {
         if crate::explorer::within(dest, from) {
             out.failed.push((from.clone(), "A folder can't go into itself".into()));
@@ -673,17 +768,17 @@ pub fn transfer(items: &[PathBuf], dest: &Path, copy: bool, origin: Origin, owne
             jobs.push((from.clone(), dest.to_path_buf(), Some(copy_name(dest, &crate::explorer::folder_name(from)))));
             continue;
         }
-        if target.is_dir() && from.is_dir() {
-            folders_under(&target, &mut merged);
-        }
         jobs.push((from.clone(), dest.to_path_buf(), None));
     }
     if jobs.is_empty() {
         return out;
     }
-    let r = perform(&jobs, copy, owner);
+    let merged = Arc::default();
+    let r = perform(&jobs, copy, owner, &merged);
+    let merged = merged.lock().map(|m| m.clone()).unwrap_or_default();
     collect(&mut out, &jobs, r, |_, to| {
         let key = |p: &Path| crate::explorer::norm(p);
+        // What went into a folder that was there, but not such a folder itself. (A phone's have no path to go by.)
         !merged.contains(&key(to)) && to.parent().is_some_and(|p| crate::explorer::same_path(p, dest) || merged.contains(&key(p)))
     });
     out
@@ -691,13 +786,16 @@ pub fn transfer(items: &[PathBuf], dest: &Path, copy: bool, origin: Origin, owne
 
 /// Puts moved items back where they came from (undoing a move): each `to` goes back to its `from`, or a free
 /// name beside it should that be taken now, its folder made again if it's gone (a merge moved the contents
-/// and removed it).
-pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option<isize>) -> Transfer {
-    let mut out = Transfer { copy: false, pairs: Vec::new(), failed: Vec::new(), origin, left: Vec::new(), stopped: false };
+/// and removed it). `made`: the folders the step before this one made again so, to go once they're empty.
+pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], made: &[PathBuf], origin: Origin, owner: Option<isize>) -> Transfer {
+    let mut out = Transfer::new(false, origin);
     let mut jobs = Vec::new();
     for (from, to) in pairs {
         let Some(dir) = from.parent() else { continue };
-        let _ = std::fs::create_dir_all(dir);
+        let gone: Vec<PathBuf> = dir.ancestors().take_while(|d| !d.exists()).map(Path::to_path_buf).collect();
+        if std::fs::create_dir_all(dir).is_ok() {
+            out.made.extend(gone);
+        }
         let back = crate::explorer::free_name(dir, &crate::explorer::folder_name(from));
         jobs.push((to.clone(), dir.to_path_buf(), Some(crate::explorer::folder_name(&back))));
     }
@@ -705,8 +803,13 @@ pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option
         return out;
     }
     let tops: HashSet<String> = jobs.iter().map(|j| crate::explorer::norm(&j.0)).collect();
-    let r = perform(&jobs, false, owner);
+    let r = perform(&jobs, false, owner, &Arc::default());
     collect(&mut out, &jobs, r, |from, _| tops.contains(&crate::explorer::norm(from)));
+    let mut made = made.to_vec();
+    made.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in made {
+        remove_empty_folder(&d);
+    }
     let back: HashSet<String> = out.pairs.iter().map(|(from, _)| crate::explorer::norm(from)).collect();
     out.left = pairs.iter().filter(|(_, to)| !back.contains(&crate::explorer::norm(to)) && std::fs::symlink_metadata(to).is_ok()).cloned().collect();
     out
@@ -715,7 +818,7 @@ pub fn transfer_back(pairs: &[(PathBuf, PathBuf)], origin: Origin, owner: Option
 /// Makes a copy step's copies again (redoing it), each in the folder it was in: a copy that merged into folders has
 /// its files in several (its folder made again if it's gone).
 pub fn copy_again(pairs: &[(PathBuf, PathBuf)], owner: Option<isize>) -> Transfer {
-    let mut out = Transfer { copy: true, pairs: Vec::new(), failed: Vec::new(), origin: Origin::Redo, left: Vec::new(), stopped: false };
+    let mut out = Transfer::new(true, Origin::Redo);
     let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     for (from, to) in pairs {
         let Some(dir) = to.parent() else { continue };
@@ -1185,6 +1288,68 @@ pub(crate) mod tests {
         assert!(rotate(Path::new("a.heic"), 90).is_err());
     }
 
+    /// Several deleted at once, one of them open in another app and one gone already: the rest go, each with its file
+    /// in the bin.
+    #[test]
+    fn deletes_many_at_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-recycle-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("folder").join("deep")).unwrap();
+        let mut all: Vec<PathBuf> = (0..12).map(|i| root.join(format!("{i}.txt"))).collect();
+        for p in &all {
+            std::fs::write(p, b"x").unwrap();
+        }
+        all.push(root.join("folder"));
+        all.push(root.join("never.txt"));
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&all[4]).unwrap();
+        let r = recycle_all(all.clone(), 0);
+        drop(held);
+        assert_eq!(r.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), all);
+        for (i, (p, ok, bin)) in r.iter().enumerate() {
+            let goes = i != 4 && i != 13;
+            assert_eq!((*ok, bin.is_some()), (goes, goes), "{}", p.display());
+            assert_eq!(p.exists(), i == 4);
+        }
+        let back = r.into_iter().filter_map(|(p, _, bin)| Some((p, bin?))).collect();
+        assert!(matches!(undelete(back, 0), Done::Undeleted { back, why: None, .. } if back.len() == 12));
+        assert!(root.join("folder").join("deep").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// How long 200 files take to delete at once (23 ms each one by one); put back after.
+    #[test]
+    #[ignore]
+    fn times_deleting() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let root = std::env::temp_dir().join(format!("looker-recycle-time-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let all: Vec<PathBuf> = (0..200).map(|i| root.join(format!("{i}.txt"))).collect();
+        for p in &all {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let t = std::time::Instant::now();
+        let r = recycle_all(all, 0);
+        println!("200 files in {:.2} s", t.elapsed().as_secs_f64());
+        assert!(r.iter().all(|x| x.1));
+        undelete(r.into_iter().filter_map(|(p, _, bin)| Some((p, bin?))).collect(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_engine_errors_have_words() {
+        let says = |code: u32| err(windows::core::Error::from(HRESULT(code as i32)));
+        assert_eq!(says(0x8027_0027), "it's open in another app");
+        assert_eq!(says(0x8027_0023), "it isn't there any more");
+        assert_eq!(says(0x8027_00FF), "Windows gave error 0x802700FF");
+        assert!(says(0x8007_0005).contains("denied") || !says(0x8007_0005).is_empty());
+    }
+
     /// Windows' copy engine with no UI (a clash replaces, folders merge): the pairs undo needs.
     #[test]
     fn transfers_through_the_copy_engine() {
@@ -1228,17 +1393,23 @@ pub(crate) mod tests {
         let t = transfer(&[src.join("a.txt"), src.join("F")], &dest2, false, Origin::User, None);
         assert_eq!(sorted(&t), vec![(src.join("F"), dest2.join("F")), (src.join("a.txt"), dest2.join("a.txt"))]);
         assert!(!src.join("F").exists() && dest2.join("F").join("G").join("y.txt").exists());
-        let back = transfer_back(&t.pairs, Origin::Undo, None);
-        assert!(back.failed.is_empty() && back.pairs.len() == 2, "{:?} {:?}", back.pairs, back.failed);
+        let back = transfer_back(&t.pairs, &[], Origin::Undo, None);
+        assert!(back.failed.is_empty() && back.pairs.len() == 2 && back.made.is_empty(), "{:?} {:?}", back.pairs, back.failed);
         assert!(src.join("F").join("G").join("y.txt").exists() && src.join("a.txt").exists());
 
         // A move merging F into dest's F, undone: F made again in src, old.txt stays put.
         let t = transfer(&[src.join("F")], &dest, false, Origin::User, None);
         assert!(t.failed.is_empty(), "{:?}", t.failed);
         assert!(t.pairs.iter().all(|(_, to)| !crate::explorer::same_path(to, &dest.join("F"))), "{:?}", t.pairs);
-        let back = transfer_back(&t.pairs, Origin::Undo, None);
+        let back = transfer_back(&t.pairs, &[], Origin::Undo, None);
         assert!(back.failed.is_empty(), "{:?}", back.failed);
         assert!(src.join("F").join("x.txt").exists() && dest.join("F").join("old.txt").exists());
+        // Redone: the emptied F goes again, as it did the first time; undone again, it's back.
+        let again = transfer_back(&back.pairs, &back.made, Origin::Redo, None);
+        assert!(again.failed.is_empty() && !src.join("F").exists() && dest.join("F").join("x.txt").exists(), "{:?}", again.failed);
+        let back = transfer_back(&again.pairs, &again.made, Origin::Undo, None);
+        assert!(back.failed.is_empty() && src.join("F").join("x.txt").exists() && src.join("F").join("G").join("y.txt").exists());
+        assert!(dest.join("F").join("old.txt").exists());
 
         // Across drives (set LOOKER_OTHER_DRIVE to a folder on another drive): still one pair per item.
         if let Some(other) = std::env::var_os("LOOKER_OTHER_DRIVE").map(PathBuf::from) {
@@ -1247,7 +1418,7 @@ pub(crate) mod tests {
             let t = transfer(&[src.join("F")], &far, false, Origin::User, None);
             assert_eq!(sorted(&t), vec![(src.join("F"), far.join("F"))]);
             assert!(!src.join("F").exists() && far.join("F").join("G").join("y.txt").exists());
-            let back = transfer_back(&t.pairs, Origin::Undo, None);
+            let back = transfer_back(&t.pairs, &[], Origin::Undo, None);
             assert_eq!(back.pairs.len(), 1, "{:?} {:?}", back.pairs, back.failed);
             assert!(src.join("F").join("G").join("y.txt").exists());
             let _ = std::fs::remove_dir_all(&far);

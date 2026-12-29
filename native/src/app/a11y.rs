@@ -564,7 +564,7 @@ impl App {
             Hit::FindOpen(_) | Hit::NoteFold(_) => Info::button(inside()),
             Hit::FilterPopForget(_) => Info::button("Remove from search history"),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
-            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveCancel | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
+            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",
                     Hit::ArchiveForward => "Forward",
@@ -572,7 +572,7 @@ impl App {
                     Hit::AudioClear => "Clear the loop",
                     Hit::CrumbPopupClose => "Close",
                     Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => "Clear",
-                    Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::ArchiveCancel | Hit::PickerCancel => "Cancel",
+                    Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::PickerCancel => "Cancel",
                     _ => "Button",
                 };
                 let t = inside();

@@ -35,14 +35,34 @@ struct Inner {
     map: HashMap<String, (PathBuf, Tag)>,
     /// Bumped on every change, so lists showing a collection know to list again.
     version: u64,
+    /// `tags.txt` is there but couldn't be read (another app had it locked): it's read before it's next written, else
+    /// that would lose everything in it.
+    unread: bool,
 }
 
 thread_local! {
     /// The one set of tags (all windows are on the UI thread).
     static SHARED: Rc<RefCell<Inner>> = {
-        let text = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        Tags::parse(&text).inner
+        let text = file().map_or(Ok(String::new()), |f| read(&f));
+        let t = Tags::parse(text.as_deref().unwrap_or_default());
+        t.inner.borrow_mut().unread = text.is_err();
+        t.inner
     };
+}
+
+/// The tags' file as text ("" when there's none yet). An error when it can't be read, tried a few times: a backup or
+/// sync app has it for a moment. (Bytes that aren't text cost only their own line.)
+fn read(f: &Path) -> std::io::Result<String> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(f) {
+            Ok(b) => return Ok(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) if tries == 4 => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+        tries += 1;
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -52,7 +72,29 @@ fn file() -> Option<PathBuf> {
 
 impl Tags {
     pub fn load() -> Tags {
-        Tags { inner: SHARED.with(Rc::clone) }
+        let mut t = Tags { inner: SHARED.with(Rc::clone) };
+        if let Some(f) = file() {
+            t.catch_up(&f);
+        }
+        t
+    }
+
+    /// Reads the file if it couldn't be before. What's been tagged since stays, over what the file says of the same
+    /// path. Whether all of it is known now.
+    fn catch_up(&mut self, f: &Path) -> bool {
+        if !self.inner.borrow().unread {
+            return true;
+        }
+        let Ok(text) = read(f) else { return false };
+        let old = std::mem::take(&mut Tags::parse(&text).inner.borrow_mut().map);
+        let mut t = self.inner.borrow_mut();
+        for (k, (p, tag)) in old {
+            let now = t.map.entry(k).or_insert((p, tag));
+            now.1 = Tag { favourite: now.1.favourite || tag.favourite, colour: now.1.colour.or(tag.colour) };
+        }
+        t.unread = false;
+        t.version += 1;
+        true
     }
 
     /// Goes up with every change, whichever window made it.
@@ -90,7 +132,9 @@ impl Tags {
     fn save(&mut self) {
         self.inner.borrow_mut().version += 1;
         if let Some(f) = file() {
-            if let Err(e) = crate::fileops::write_whole(&f, self.format().as_bytes()) {
+            if !self.catch_up(&f) {
+                crate::trace::mark("tags not saved: tags.txt can't be read");
+            } else if let Err(e) = crate::fileops::write_whole(&f, self.format().as_bytes()) {
                 crate::trace::mark(format!("tags not saved: {e}"));
             }
         }
@@ -216,6 +260,29 @@ mod tests {
         assert_eq!((t.get(&p(2)).favourite, t.get(&p(1)).colour, t.paths().len()), (true, Some(3), 2));
         // A change of case only is no circle.
         assert_eq!(explorer::in_order(&[(p(1), PathBuf::from(r"C:\a\img_1.JPG"))]).len(), 1);
+    }
+
+    /// A tags.txt another app has locked isn't taken for an empty one: it's read once it can be, under what was tagged
+    /// meanwhile.
+    #[test]
+    fn a_locked_file_keeps_its_tags() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::env::temp_dir().join(format!("looker-tags-{}.txt", std::process::id()));
+        std::fs::write(&f, b"1 0 C:\\a.jpg\n0 3 C:\\b.jpg\n0 1 C:\\bad\xff.jpg").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert!(read(&f).is_err());
+        let mut t = Tags::default();
+        t.inner.borrow_mut().unread = true;
+        t.set(Path::new(r"C:\b.jpg"), Tag { favourite: true, colour: None });
+        t.set(Path::new(r"C:\c.jpg"), Tag { favourite: false, colour: Some(5) });
+        assert!(!t.catch_up(&f), "still locked: nothing may be written");
+        drop(lock);
+        assert!(t.catch_up(&f));
+        assert_eq!(t.paths().len(), 4);
+        assert!(t.get(Path::new(r"C:\a.jpg")).favourite);
+        assert_eq!(t.get(Path::new(r"C:\b.jpg")), Tag { favourite: true, colour: Some(2) });
+        assert_eq!(read(&f.with_extension("none")).unwrap(), "");
+        let _ = std::fs::remove_file(&f);
     }
 
     /// Two windows: what one tags the other has, and keeps when it tags something itself.

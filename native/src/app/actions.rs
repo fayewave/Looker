@@ -69,6 +69,11 @@ pub(super) enum DialogKind {
 
 pub(super) use crate::format::is_photo as photo_format;
 
+thread_local! {
+    /// The apps in the Open with menu last put together (`Action::OpenWith`'s number is one's place in it).
+    static OPEN_WITH: std::cell::RefCell<Arc<Vec<crate::shellverbs::App>>> = std::cell::RefCell::default();
+}
+
 impl App {
     // --- Toast --------------------------------------------------------------------------------------
 
@@ -217,7 +222,9 @@ impl App {
     /// Windows' own picker.
     pub(super) fn open_with_entry(&self, paths: &[PathBuf]) -> Option<Entry<Action>> {
         let first = paths.first()?;
-        let mut rows: Vec<Entry<Action>> = crate::shellverbs::apps_for(first)
+        let apps = crate::shellverbs::apps_for(first);
+        OPEN_WITH.with(|o| *o.borrow_mut() = apps.clone());
+        let mut rows: Vec<Entry<Action>> = apps
             .iter()
             .take(u8::MAX as usize)
             .enumerate()
@@ -236,7 +243,12 @@ impl App {
     }
 
     pub(super) fn open_with(&mut self, index: usize, paths: &[PathBuf]) {
-        if let Err(e) = crate::shellverbs::open_with(index, paths) {
+        // The app the menu showed there: Windows' list may have been read again since.
+        let r = match OPEN_WITH.with(|o| o.borrow().get(index).cloned()) {
+            Some(app) => crate::shellverbs::open_with(&app, paths),
+            None => Err("That app isn't there any more".into()),
+        };
+        if let Err(e) = r {
             self.show_tab_toast(e, false);
         }
     }
@@ -290,7 +302,8 @@ impl App {
         }
         let body = format!("Move \u{201C}{}\u{201D} to the Recycle Bin?", file_name(&path));
         let buttons = vec![DialogButton::serious("Delete", Choice::Confirm), DialogButton::new("Cancel", Choice::Cancel)];
-        let title = if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
+        let folder = self.explorer.files_among(std::slice::from_ref(&path)).is_empty();
+        let title = if folder { "Delete folder" } else if photo_format(crate::format::of_path(&path)) { "Delete photo" } else { "Delete file" };
         self.open_dialog_ui(DialogKind::Delete(path), Dialog::new(title.into(), body, buttons, 0, from_keyboard));
     }
 
@@ -717,6 +730,9 @@ impl App {
 
     /// One file to the Recycle Bin (asked, or not with the setting off).
     pub(super) fn recycle_now(&mut self, path: PathBuf) {
+        if self.refuse_roots(std::slice::from_ref(&path), "deleted") {
+            return;
+        }
         let owner = self.hwnd.0 as isize;
         fileops::spawn(self.hwnd, true, move || {
             let (ok, bin) = fileops::recycle_to(&path, owner);
@@ -816,7 +832,7 @@ impl App {
             Done::Recycled { path, ok, bin } => {
                 self.on_recycled(path.clone(), ok);
                 if ok {
-                    self.deleted(vec![(path, bin)], fileops::Origin::User);
+                    self.deleted(vec![(path, bin)], 1, fileops::Origin::User);
                 }
                 // The list shows it gone at once, as after deleting several (`on_recycled_many`): left to the
                 // folder watcher, places without one (search results, collections, This PC) kept the row.
@@ -835,7 +851,10 @@ impl App {
             Done::Ripped { out, result } => self.on_ripped(out, result),
             Done::Extracted(r) => self.on_extracted(r),
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
+            Done::ArchiveAdded { archive, dir, result } => self.on_archive_added(archive, dir, result),
+            Done::ArchiveCopied { result } => self.on_archive_copied(result),
             Done::Converted { target, written, failed, cancelled } => self.on_converted(target, written, failed, cancelled),
+            Done::RenameFolders { serial, names } => self.on_rename_folders(serial, names),
             Done::RenamedMany { pairs, failed, left, origin } => self.on_renamed_many(pairs, failed, left, origin),
             Done::EditsPasted(r) => self.on_edits_pasted(r),
             Done::SignedIn(r) => self.on_signed_in(r),

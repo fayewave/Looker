@@ -437,9 +437,8 @@ fn data_object(paths: &[PathBuf]) -> Option<IDataObject> {
 
 /// Opens `paths` in the app at `index` of `apps_for(paths[0])`. The handler is looked up again here (a handler
 /// belongs to the thread that found it), matched by exe and name.
-pub fn open_with(index: usize, paths: &[PathBuf]) -> Result<(), String> {
+pub fn open_with(want: &App, paths: &[PathBuf]) -> Result<(), String> {
     let first = paths.first().ok_or("Nothing to open")?;
-    let want = apps_for(first).get(index).cloned().ok_or("That app has gone")?;
     let ext = extension(first).unwrap_or_default();
     let (_, handler) =
         enumerate(&ext).into_iter().find(|(a, _)| a.exe == want.exe && a.name == want.name).ok_or_else(|| format!("{} isn't there any more", want.name))?;

@@ -1,4 +1,4 @@
-4.0.128.0 2026-12-29
+4.0.129.0 2026-12-29
 - Videos have new playback controls: a seek bar the full width of the picture, with a slim row of buttons under it. They sit on the picture, so a video fills the window. They fade out while it plays and come back when you move the pointer over it.
 - Loop, playback speed and subtitles have their own buttons beside the video settings. Videos with chapters also have Previous chapter and Next chapter buttons, and show the name of the chapter that's playing.
 - The seek bar and the volume slider get thicker when you point at them, and their handle grows while you drag it. The preview over a video's seek bar is larger.
@@ -9,6 +9,8 @@
 - Excel rows are tall enough for large or wrapped text, and colour set on a whole row or column shows in its empty cells.
 - Code and log files open quickly even when they have very long lines or are several gigabytes. A log that's still being written adds its new lines at the end while you read it, and keeps your selection.
 - Double-click a word in a text file and drag to select word by word. Find and Replace all work on every match in the file, however many there are.
+- Damaged archives open and show the files that can still be read. Names in Japanese and other languages are right in zips made by older programs, and what you extract from a downloaded archive keeps Windows' warning for files from the internet.
+- Deleting a lot of files is about three times faster, and you can cancel it part way.
 - Various bug fixes.
 
 4.0.114.0 2026-12-27

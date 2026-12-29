@@ -569,7 +569,7 @@ enum Hit {
     ArchiveCrumb(u32),
     ArchiveExtractAll,
     ArchiveExtractTo,
-    ArchiveCancel,
+
     /// An audio file's waveform (and ruler), its scrollbar while zoomed in, and the loop region's clear button.
     AudioWave,
     AudioScroll,

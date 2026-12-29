@@ -10,7 +10,7 @@
 //! (`Entry::Loading`) that the real rows replace in place. Those shapes are saved (`menu-shapes.txt` in the data
 //! folder) so the first menu after a launch is the right size too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::menus::{Action, MenuKind};
 use super::*;
@@ -29,7 +29,7 @@ enum Row {
 pub(super) struct ShellRows {
     /// The newest request.
     req: u64,
-    /// Its cache key (`cache_key`), and its kind of item's (`kind_key`).
+    /// Its cache key, and its kind of item's (`cache_key`).
     key: String,
     kind_key: String,
     /// The open menu shows rows for this request, and is this kind (cleared when the menu goes).
@@ -43,6 +43,8 @@ pub(super) struct ShellRows {
     ids: Option<HashMap<String, u16>>,
     /// A row picked before its request's rows arrived.
     pending: Option<String>,
+    /// The name of the one item the menu is for (rows can have it in them: "Add to photo.zip").
+    name: String,
     /// Where the menu opened, on screen (some verbs place a window there).
     at: POINT,
     /// The rows last seen per cache key.
@@ -107,19 +109,60 @@ fn shape_of(rows: &[Row]) -> String {
 }
 
 
-/// Rows and their ids from the shell's nodes; each item keyed by the labels of its submenus, its own, and its verb.
-fn rows(nodes: Vec<Node>, prefix: &str, ids: &mut HashMap<String, u16>) -> Vec<Row> {
+/// `label` with the item's name (`name`, or without its extension) taken out, so the row has the same key for each file.
+fn nameless(label: &str, name: &str) -> String {
+    let stem = std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut out = label.to_string();
+    for n in [name, &stem] {
+        if n.is_empty() {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(at) = out[from..].find(n).map(|i| i + from) {
+            let end = at + n.len();
+            // Whole words: a file called "a" isn't in "Scan".
+            let inside = out[..at].chars().next_back().is_some_and(char::is_alphanumeric) || out[end..].chars().next().is_some_and(char::is_alphanumeric);
+            if inside {
+                from = end;
+            } else {
+                out.replace_range(at..end, "\u{1d}");
+                from = at + 1;
+            }
+        }
+    }
+    out
+}
+
+/// The command id for a row's `key`; should its label have changed, the one row in the same submenu with its verb.
+fn id_for(ids: &HashMap<String, u16>, key: &str) -> Option<u16> {
+    if let Some(&id) = ids.get(key) {
+        return Some(id);
+    }
+    let parts = |k: &str| {
+        let (label, verb) = k.rsplit_once('\u{1f}')?;
+        let sub = label.rfind('\u{1e}').map_or("", |i| &label[..i]);
+        (!verb.is_empty()).then(|| (sub.to_string(), verb.to_string()))
+    };
+    let want = parts(key)?;
+    let mut same = ids.iter().filter(|(k, _)| parts(k).as_ref() == Some(&want));
+    let first = same.next()?;
+    same.next().is_none().then_some(*first.1)
+}
+
+/// Rows and their ids from the shell's nodes; each item keyed by the labels of its submenus, its own (without the item's
+/// name, `name`), and its verb.
+fn rows(nodes: Vec<Node>, prefix: &str, name: &str, ids: &mut HashMap<String, u16>) -> Vec<Row> {
     nodes
         .into_iter()
         .map(|n| match n {
             Node::Separator => Row::Separator,
             Node::Item { id, verb, label, enabled, checked, icon } => {
-                let key = format!("{prefix}{label}\u{1f}{verb}");
+                let key = format!("{prefix}{}\u{1f}{verb}", nameless(&label, name));
                 ids.insert(key.clone(), id);
                 Row::Item { key, label, enabled, checked, icon: icon.map(crate::shell_icons::give) }
             }
             Node::Sub { label, children } => {
-                let children = rows(children, &format!("{prefix}{label}\u{1e}"), ids);
+                let children = rows(children, &format!("{prefix}{}\u{1e}", nameless(&label, name)), name, ids);
                 Row::Sub { label, children }
             }
         })
@@ -140,19 +183,12 @@ fn entries(rows: &[Row], keys: &mut Vec<String>) -> Vec<Entry<Action>> {
         .collect()
 }
 
-/// The kind of item alone (`cache_key` without the folder): what the spinner rows' shape is filed under.
-fn kind_key(target: &Target) -> String {
-    match target {
-        Target::Background(_) => "bg".into(),
-        _ => cache_key(target).splitn(2, '|').nth(1).unwrap_or_default().to_string(),
-    }
-}
-
 /// What the cached rows are filed under: the folder, and the kind of item (a file type, folder, drive, a mix),
-/// since extensions add rows by both (Dropbox's only inside Dropbox, 7-Zip's for archives).
-fn cache_key(target: &Target) -> String {
+/// since extensions add rows by both (Dropbox's only inside Dropbox, 7-Zip's for archives). And the kind alone, which the
+/// spinner rows' shape is filed under. `files`: which of the items are files (the list knows; the disk isn't asked).
+fn cache_key(target: &Target, files: &HashSet<PathBuf>) -> (String, String) {
     match target {
-        Target::Background(f) => format!("bg|{}", f.to_string_lossy().to_lowercase()),
+        Target::Background(f) => (format!("bg|{}", f.to_string_lossy().to_lowercase()), "bg".into()),
         Target::Items(paths, _) => {
             let parent = paths.first().and_then(|p| p.parent()).map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
             let mut kinds: Vec<String> = paths
@@ -160,7 +196,7 @@ fn cache_key(target: &Target) -> String {
                 .map(|p| {
                     if p.parent().is_none() {
                         "<drive>".into()
-                    } else if p.is_dir() {
+                    } else if !files.contains(p) {
                         "<folder>".into()
                     } else {
                         p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
@@ -169,7 +205,8 @@ fn cache_key(target: &Target) -> String {
                 .collect();
             kinds.sort();
             kinds.dedup();
-            format!("{parent}|{}|{}", kinds.join(","), if paths.len() == 1 { "one" } else { "many" })
+            let kind = format!("{}|{}", kinds.join(","), if paths.len() == 1 { "one" } else { "many" });
+            (format!("{parent}|{kind}"), kind)
         }
     }
 }
@@ -183,10 +220,18 @@ impl App {
             return;
         }
         let extended = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+        let (files, name) = match &target {
+            Target::Items(paths, _) => {
+                let name = if paths.len() == 1 { crate::explorer::folder_name(&paths[0]) } else { String::new() };
+                (self.explorer.files_among(paths).into_iter().collect(), name)
+            }
+            Target::Background(_) => Default::default(),
+        };
         let s = &mut self.shell;
-        s.req += 1;
-        s.key = cache_key(&target);
-        let kind_key = kind_key(&target);
+        s.req = shellmenu::next_request();
+        s.name = name;
+        let (key, kind_key) = cache_key(&target, &files);
+        s.key = key;
         s.ids = None;
         s.pending = None;
         s.at = unsafe {
@@ -234,7 +279,7 @@ impl App {
             return;
         }
         let mut ids = HashMap::new();
-        let fresh = rows(b.nodes, "", &mut ids);
+        let fresh = rows(b.nodes, "", &self.shell.name, &mut ids);
         self.shell.cache.insert(self.shell.key.clone(), fresh.clone());
         self.shell.ids = Some(ids);
         if let Some(key) = self.shell.pending.take() {
@@ -287,8 +332,50 @@ impl App {
     }
 
     fn shell_run(&mut self, key: &str) {
-        if let Some(&id) = self.shell.ids.as_ref().and_then(|m| m.get(key)) {
-            shellmenu::invoke(self.hwnd, self.shell.req, id, self.shell.at);
+        match self.shell.ids.as_ref().and_then(|m| id_for(m, key)) {
+            Some(id) => shellmenu::invoke(self.hwnd, self.shell.req, id, self.shell.at),
+            None => self.show_tab_toast("Windows doesn't offer that for this item", false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row kept from another file's menu runs this file's: its name in the label, or a label that's cut short.
+    #[test]
+    fn rows_are_the_same_for_each_file() {
+        let menu = |name: &str, zip: &str| {
+            let item = |id: u16, verb: &str, label: String| Node::Item { id, verb: verb.into(), label, enabled: true, checked: false, icon: None };
+            let nodes = vec![
+                item(3, "", "Scan".into()),
+                Node::Sub { label: "7-Zip".into(), children: vec![item(4, "", format!("Add to \"{zip}\"")), item(5, "test", "Test".into()), item(6, "long", format!("Extract to {}\u{2026}", &name[..1]))] },
+            ];
+            let mut ids = HashMap::new();
+            let r = rows(nodes, "", name, &mut ids);
+            let mut keys = Vec::new();
+            entries(&r, &mut keys);
+            (keys, ids)
+        };
+        let (old, _) = menu("photo.jpg", "photo.zip");
+        let (_, ids) = menu("a.jpg", "a.zip");
+        assert_eq!(old.iter().map(|k| id_for(&ids, k)).collect::<Vec<_>>(), [Some(3), Some(4), Some(5), Some(6)]);
+        assert_eq!(id_for(&ids, "Gone\u{1f}"), None);
+        // The verb alone isn't enough in another submenu.
+        assert_eq!(id_for(&ids, "Test it\u{1f}test"), None);
+        assert_eq!(nameless("Add to \"a.7z\"", "a.jpg"), "Add to \"\u{1d}.7z\"");
+        assert_eq!(nameless("Scan a", "a"), "Scan \u{1d}");
+    }
+
+    #[test]
+    fn kinds_come_from_the_list() {
+        let (f, d) = (PathBuf::from(r"C:\p\x.JPG"), PathBuf::from(r"C:\p\sub.dir"));
+        let files: HashSet<PathBuf> = [f.clone()].into();
+        let key = |p: &[&PathBuf]| cache_key(&Target::Items(p.iter().map(|p| p.to_path_buf()).collect(), Vec::new()), &files);
+        assert_eq!(key(&[&f]), (r"c:\p|jpg|one".into(), "jpg|one".into()));
+        assert_eq!(key(&[&f, &d]).1, "<folder>,jpg|many");
+        assert_eq!(key(&[&PathBuf::from("C:\\")]).1, "<drive>|one");
+        assert_eq!(cache_key(&Target::Background(PathBuf::from(r"C:\P")), &files), (r"bg|c:\p".into(), "bg".into()));
     }
 }

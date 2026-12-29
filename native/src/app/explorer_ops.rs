@@ -19,7 +19,8 @@ use crate::ui::{Entry, Menu, MenuItem, TextField};
 
 /// One undoable file operation, as it was done: `(from, to)` for each item moved, copied or renamed.
 pub(super) enum Step {
-    Move(Vec<(PathBuf, PathBuf)>),
+    /// And the folders undoing it made again (`Transfer::made`), which the redo removes.
+    Move(Vec<(PathBuf, PathBuf)>, Vec<PathBuf>),
     Copy(Vec<(PathBuf, PathBuf)>),
     /// A new folder, or (true) a new empty file.
     NewFolder(PathBuf, bool),
@@ -36,7 +37,7 @@ impl Step {
     /// What undoing it does, for the menu: "move", "copy", "rename", "new folder".
     fn what(&self) -> &'static str {
         match self {
-            Step::Move(_) => "move",
+            Step::Move(..) => "move",
             Step::Copy(_) => "copy",
             Step::NewFolder(_, false) => "new folder",
             Step::NewFolder(_, true) => "new file",
@@ -47,12 +48,20 @@ impl Step {
     }
 }
 
+const CLIPBOARD_BUSY: &str = "Another app is using the clipboard. Try again.";
+
 fn items(n: usize) -> String {
     if n == 1 { "1 item".into() } else { format!("{n} items") }
 }
 
 pub(super) fn item(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, enabled: bool) -> Entry<Action> {
     Entry::Item(MenuItem { icon: None, tint: None, action, glyph: Some(glyph), label: label.into(), accel, check: None, enabled, current: false })
+}
+
+thread_local! {
+    /// Cut files being pasted, in whichever window, and the clipboard's number then: they've moved, it empties (unless
+    /// something else has gone on it since).
+    static PASTED: std::cell::RefCell<Option<(HashSet<String>, u32)>> = const { std::cell::RefCell::new(None) };
 }
 
 fn clipboard_has_files() -> bool {
@@ -95,12 +104,26 @@ impl App {
     // --- Moves and copies ---------------------------------------------------------------------------
 
     pub(super) fn explorer_transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, copy: bool) {
-        if paths.is_empty() {
+        if paths.is_empty() || !copy && self.refuse_roots(&paths, "moved") {
+            return;
+        }
+        if !copy && paths.iter().all(|p| p.parent().is_some_and(|d| explorer::same_path(d, &dest))) {
+            let what = if paths.len() == 1 { format!("\u{201c}{}\u{201d} is", explorer::folder_name(&paths[0])) } else { "They're".into() };
+            self.show_tab_toast(format!("{what} already in \u{201c}{}\u{201d}", explorer::folder_name(&dest)), false);
             return;
         }
         // An STA: Windows' copy engine shows its progress window and asks about name clashes, owned by ours.
         let owner = Some(self.hwnd.0 as isize);
         fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer(&paths, &dest, copy, Origin::User, owner)));
+    }
+
+    /// Says so when a drive or a share is among `paths`: they can't be `done` ("moved").
+    pub(super) fn refuse_roots(&mut self, paths: &[PathBuf], done: &str) -> bool {
+        let any = paths.iter().any(|p| explorer::is_root(p));
+        if any {
+            self.show_tab_toast(format!("Drives and shared folders can't be {done}"), false);
+        }
+        any
     }
 
     fn on_transferred(&mut self, t: Transfer) {
@@ -121,7 +144,8 @@ impl App {
         let verb = if t.copy { "copy" } else { "move" };
         let msg = match t.origin {
             // Cancelled in Windows' progress window: what went before stays (and can be undone).
-            _ if t.stopped && n == 0 => String::new(),
+            // (Or every one was skipped.)
+            _ if n == 0 => String::new(),
             _ if t.stopped => format!("Stopped after {} {}", if t.copy { "copying" } else { "moving" }, items(n)),
             Origin::User if t.copy => format!("Copied {} to {dest}", items(n)),
             Origin::User => format!("Moved {} to {dest}", items(n)),
@@ -131,17 +155,24 @@ impl App {
         // Cut files that have been pasted: the clipboard empties, as after Explorer's paste.
         if !t.copy && t.origin == Origin::User {
             let moved: HashSet<String> = t.pairs.iter().map(|(f, _)| explorer::norm(f)).collect();
-            if self.explorer.cut.as_ref().is_some_and(|(set, _)| set.iter().any(|k| moved.contains(k))) {
+            let ours = |c: &Option<(HashSet<String>, u32)>| c.as_ref().filter(|(set, _)| set.iter().any(|k| moved.contains(k))).map(|(_, seq)| *seq);
+            let was = [ours(&self.explorer.cut), PASTED.with(|p| ours(&p.borrow()))];
+            if was[0].is_some() {
                 self.explorer.cut = None;
+            }
+            if was[1].is_some() {
+                PASTED.with(|p| p.borrow_mut().take());
+            }
+            if was.into_iter().flatten().any(|seq| !clipboard::changed_since(seq)) {
                 clipboard::clear(self.hwnd);
             }
         }
         if n > 0 {
-            let step = if t.copy { Step::Copy(t.pairs) } else { Step::Move(t.pairs) };
+            let step = if t.copy { Step::Copy(t.pairs) } else { Step::Move(t.pairs, t.made.clone()) };
             self.record(step, t.origin);
         }
         if !t.left.is_empty() {
-            self.put_back(if t.copy { Step::Copy(t.left) } else { Step::Move(t.left) }, t.origin);
+            self.put_back(if t.copy { Step::Copy(t.left) } else { Step::Move(t.left, Vec::new()) }, t.origin);
         }
         match t.failed.first() {
             Some((p, why)) if n == 0 => self.show_tab_toast(format!("Couldn't {verb} {}: {why}", explorer::folder_name(p)), false),
@@ -165,7 +196,9 @@ impl App {
             return;
         }
         let paths = self.explorer.targets();
-        if paths.is_empty() {
+        // (A share can be copied, as any folder.)
+        let roots: Vec<PathBuf> = paths.iter().filter(|p| cut || !p.to_string_lossy().starts_with(r"\\")).cloned().collect();
+        if paths.is_empty() || self.refuse_roots(&roots, if cut { "cut" } else { "copied" }) {
             return;
         }
         let set = if paths.iter().any(|p| p.to_string_lossy().starts_with("::")) {
@@ -178,7 +211,7 @@ impl App {
                 self.explorer.cut = cut.then(|| (paths.iter().map(|p| explorer::norm(p)).collect(), seq));
                 self.show_tab_toast(format!("{} {}", if cut { "Cut" } else { "Copied" }, items(paths.len())), false);
             }
-            None => self.show_tab_toast("Couldn't use the clipboard", false),
+            None => self.show_tab_toast(CLIPBOARD_BUSY, false),
         }
     }
 
@@ -188,10 +221,15 @@ impl App {
             self.show_tab_toast("Open a folder to paste into", false);
             return;
         };
-        let Some((paths, cut)) = clipboard::get_files(self.hwnd) else {
-            self.show_tab_toast("No files on the clipboard", false);
-            return;
+        let (paths, cut) = match clipboard::get_files(self.hwnd) {
+            Ok(Some(x)) => x,
+            Ok(None) => return self.show_tab_toast("No files on the clipboard", false),
+            Err(()) => return self.show_tab_toast(CLIPBOARD_BUSY, false),
         };
+        if cut {
+            let keys = paths.iter().map(|p| explorer::norm(p)).collect();
+            PASTED.with(|p| *p.borrow_mut() = Some((keys, clipboard::sequence())));
+        }
         self.explorer_transfer(paths, dest, !cut);
     }
 
@@ -202,6 +240,9 @@ impl App {
         let paths = self.explorer.targets();
         if self.explorer.place == Some(Place::RecycleBin) {
             self.ask_delete_forever(paths);
+            return;
+        }
+        if self.refuse_roots(&paths, "deleted") {
             return;
         }
         match paths.len() {
@@ -221,25 +262,27 @@ impl App {
     }
 
     fn recycle_as(&mut self, paths: Vec<PathBuf>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>, origin: Origin) {
+        if self.refuse_roots(&paths, "deleted") {
+            return;
+        }
         let owner = self.hwnd.0 as isize;
-        fileops::spawn(self.hwnd, true, move || {
-            let paths = paths.into_iter().map(|p| { let (ok, bin) = fileops::recycle_to(&p, owner); (p, ok, bin) }).collect();
-            Done::RecycledMany { paths, undo, origin }
-        });
+        fileops::spawn(self.hwnd, true, move || Done::RecycledMany { paths: fileops::recycle_all(paths, owner), undo, origin });
     }
 
-    /// Deleted (or deleted again, `origin` a redo): on the undo list, and said. Not one Windows deleted for good.
-    pub(super) fn deleted(&mut self, gone: Vec<(PathBuf, Option<PathBuf>)>, origin: Origin) {
+    /// Deleted (or deleted again, `origin` a redo), of `asked` items: on the undo list, and said. Not one Windows deleted
+    /// for good.
+    pub(super) fn deleted(&mut self, gone: Vec<(PathBuf, Option<PathBuf>)>, asked: usize, origin: Origin) {
         let n = gone.len();
+        let what = if n < asked { format!("Deleted {n} of {}", items(asked)) } else { format!("Deleted {}", items(n)) };
         let pairs: Vec<(PathBuf, PathBuf)> = gone.into_iter().filter_map(|(p, bin)| Some((p, bin?))).collect();
         let all = pairs.len() == n;
         if !pairs.is_empty() {
             self.record(Step::Delete(pairs), origin);
         }
         match origin {
-            Origin::Redo => self.show_tab_toast("Redo", false),
-            _ if all => self.show_undo_toast(format!("Deleted {}", items(n))),
-            _ => self.show_tab_toast(format!("Deleted {}", items(n)), false),
+            Origin::Redo if n == asked => self.show_tab_toast("Redo", false),
+            _ if all => self.show_undo_toast(what),
+            _ => self.show_tab_toast(what, false),
         }
     }
 
@@ -263,6 +306,7 @@ impl App {
     }
 
     fn on_recycled_many(&mut self, paths: Vec<(PathBuf, bool, Option<PathBuf>)>, undo: Option<(Vec<(PathBuf, PathBuf)>, Origin, bool)>, origin: Origin) {
+        let asked = paths.len();
         let gone: Vec<(PathBuf, Option<PathBuf>)> = paths.into_iter().filter(|(_, ok, _)| *ok).map(|(p, _, bin)| (p, bin)).collect();
         for (p, _) in &gone {
             self.on_recycled(p.clone(), true);
@@ -270,8 +314,10 @@ impl App {
         match undo {
             Some((pairs, origin, links)) => {
                 let step = if links { Step::Shortcuts } else { Step::Copy };
-                // Those still there (open in an app) can be undone another time.
-                let (left, went): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(_, c)| std::fs::symlink_metadata(c).is_ok());
+                // Those still there (open in an app) can be undone another time. (A phone's can't be looked for: Windows
+                // said which went.)
+                let still = |c: &PathBuf| if fileops::is_shell_name(c) { !gone.iter().any(|(p, _)| p == c) } else { std::fs::symlink_metadata(c).is_ok() };
+                let (left, went): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(_, c)| still(c));
                 let n = left.len();
                 if !went.is_empty() {
                     self.record(step(went), origin);
@@ -281,7 +327,7 @@ impl App {
                 }
                 self.show_tab_toast(if n == 0 { "Undo".to_string() } else { format!("Couldn't delete {}", items(n)) }, false);
             }
-            None if !gone.is_empty() => self.deleted(gone, origin),
+            None if !gone.is_empty() => self.deleted(gone, asked, origin),
             None => self.show_tab_toast("Couldn't delete", false),
         }
         self.explorer_refresh();
@@ -348,19 +394,22 @@ impl App {
         let e = &self.explorer;
         let bin = e.place == Some(Place::RecycleBin);
         let n = if e.selected.is_empty() { e.cursor.as_ref().is_some_and(|c| e.index_of(c).is_some()) as usize } else { e.selected.len() };
+        // Drives (`norm` keys: "d:"), which aren't in any folder.
+        let drives = !matches!(e.place, Some(Place::Folder(_)))
+            && if e.selected.is_empty() { e.cursor.as_deref().is_some_and(explorer::is_root) } else { e.selected.iter().any(|k| k.len() <= 3) };
         match i {
             0 => self.write_dest().is_some(),
-            1 | 2 | 5 => n > 0 && !bin,
+            1 | 2 | 5 => n > 0 && !bin && !drives,
             3 => self.write_dest().is_some() && clipboard_has_files(),
-            4 => n >= 1 && !bin,
-            6 => n > 0,
+            4 => n >= 1 && !bin && !drives,
+            6 => n > 0 && !drives,
             _ => false,
         }
     }
 
     /// F2: the row's name becomes a text box, the name without its extension selected (a folder: all of it).
     pub(super) fn explorer_begin_rename(&mut self, path: PathBuf) {
-        if self.explorer.place == Some(Place::RecycleBin) {
+        if self.explorer.place == Some(Place::RecycleBin) || self.refuse_roots(std::slice::from_ref(&path), "renamed here") {
             return;
         }
         let Some(vi) = self.explorer.index_of(&path) else { return };
@@ -495,7 +544,7 @@ impl App {
     fn replay(&mut self, step: Step, origin: Origin) {
         let owner = Some(self.hwnd.0 as isize);
         match step {
-            Step::Move(pairs) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, origin, owner))),
+            Step::Move(pairs, made) => fileops::spawn(self.hwnd, true, move || Done::Transferred(fileops::transfer_back(&pairs, &made, origin, owner))),
             Step::Copy(pairs) if origin == Origin::Undo => {
                 let copies = pairs.iter().map(|(_, c)| c.clone()).collect();
                 self.recycle_many(copies, Some((pairs, origin, false)));

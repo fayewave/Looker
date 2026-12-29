@@ -55,6 +55,9 @@ pub(super) struct BatchRename {
     /// listing's serial they were read for.
     existing: HashMap<String, HashSet<String>>,
     existing_serial: usize,
+    /// The folders whose names have been asked for since the listing last changed (read on a thread; until they come,
+    /// what was there before stands).
+    asked: HashSet<String>,
     /// Find, Replace with.
     pub(super) fields: [TextField; 2],
     pub(super) focus: usize,
@@ -102,18 +105,24 @@ impl BatchRename {
     /// What's picked in the explorer window now: the new names again (the list keeps its place where it can).
     fn set_items(&mut self, items: Vec<Item>, serial: usize) {
         if serial != self.existing_serial {
-            self.existing.clear();
+            self.asked.clear();
             self.existing_serial = serial;
-        }
-        for it in &items {
-            let k = renamer::folder_key(&it.path);
-            if !self.existing.contains_key(&k) {
-                let names = it.path.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
-                self.existing.insert(k, names);
-            }
         }
         self.items = items;
         self.replan();
+    }
+
+    /// The folders to read the names in: those the items are in, once per listing.
+    fn unread(&mut self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        for it in &self.items {
+            let k = renamer::folder_key(&it.path);
+            if !self.asked.contains(&k) {
+                self.asked.insert(k.clone());
+                out.extend(it.path.parent().map(|d| (k, d.to_path_buf())));
+            }
+        }
+        out
     }
 
     /// Takes `o` (a preset picked, a draft discarded): the boxes say what it says.
@@ -248,6 +257,7 @@ impl App {
             items: Vec::new(),
             existing: HashMap::new(),
             existing_serial: 0,
+            asked: HashSet::new(),
             fields: [TextField::new(TextEdit::new("")), TextField::new(TextEdit::new(""))],
             focus: 0,
             opts: Options::default(),
@@ -261,6 +271,7 @@ impl App {
         b.set_items(items, 0);
         b.fields[0].edit.select_all();
         self.batch = Some(b);
+        self.read_rename_folders();
         self.set_ime(true);
         self.restart_caret();
     }
@@ -271,7 +282,30 @@ impl App {
         if let Some(b) = &mut self.batch {
             b.set_items(items, serial);
         }
+        self.read_rename_folders();
         self.invalidate();
+    }
+
+    /// Reads which names are taken in the items' folders, on a thread (a network drive's can take a while).
+    fn read_rename_folders(&mut self) {
+        let Some(b) = &mut self.batch else { return };
+        let (serial, folders) = (b.existing_serial, b.unread());
+        if folders.is_empty() {
+            return;
+        }
+        fileops::spawn_reading(self.hwnd, false, move || {
+            let read = |d: &Path| std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
+            Done::RenameFolders { serial, names: folders.into_iter().map(|(k, d)| (k, read(&d))).collect() }
+        });
+    }
+
+    /// The names came: which new ones are taken.
+    pub(super) fn on_rename_folders(&mut self, serial: usize, names: Vec<(String, HashSet<String>)>) {
+        if let Some(b) = self.batch.as_mut().filter(|b| b.existing_serial == serial) {
+            b.existing.extend(names);
+            b.replan();
+            self.invalidate();
+        }
     }
 
     /// The batch rename window asked: the explorer window renames them (on a file-op thread, one undo step).

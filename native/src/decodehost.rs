@@ -46,7 +46,7 @@ use windows::core::PCWSTR;
 
 use crate::colour::{Output, Space};
 use crate::format::Format;
-use crate::imaging::archive::{Entry, Extracted};
+use crate::imaging::archive::{Entry, Extracted, Listing};
 use crate::imaging::{Colour, Decoded, Frame};
 use crate::metadata::{Exif, ExifTime};
 
@@ -550,7 +550,7 @@ pub fn icon(kind: &crate::shell_icons::Kind, px: u32) -> Option<Option<crate::sh
 }
 
 /// An archive's listing (imaging/archive.rs `list`) read in a host; in Looker when no host can be had.
-pub fn list_archive(path: &Path) -> Result<Vec<Entry>, String> {
+pub fn list_archive(path: &Path) -> Result<Listing, String> {
     if active() {
         let stamp = crate::engine::stamp(path);
         if let Some(why) = crashed(path, stamp) {
@@ -581,9 +581,11 @@ pub fn archive_can_add(path: &Path) -> Result<(), String> {
     crate::imaging::archive::can_add(path)
 }
 
-/// Whether entry `e` is one of `chosen` (an entry's path, or a folder's with all inside): an extraction's pick.
-pub fn picked(chosen: &[String], e: &Entry) -> bool {
-    chosen.iter().any(|c| e.path == *c || e.path.starts_with(&format!("{c}/")))
+/// Tells whether an entry is one of `chosen` (an entry's path, or a folder's with all inside): an extraction's pick.
+pub fn picker(chosen: &[String]) -> impl Fn(&Entry) -> bool + '_ {
+    let chosen: HashSet<&str> = chosen.iter().map(String::as_str).collect();
+    // Its own path, then each folder it's in.
+    move |e| std::iter::successors(Some(e.path.as_str()), |p| p.rsplit_once('/').map(|(up, _)| up)).any(|p| chosen.contains(p))
 }
 
 /// The archive's pictures among `want` (at most `max` bytes each), each decoded `size` across and handed to `got`
@@ -675,7 +677,7 @@ pub fn archive_extract(path: &Path, dest: &Path, strip: &str, pick: Option<&[Str
     }
     let all = |_: &Entry| true;
     match pick {
-        Some(p) => crate::imaging::archive::extract(path, dest, strip, &|e: &Entry| picked(p, e), progress),
+        Some(p) => crate::imaging::archive::extract(path, dest, strip, &picker(p), progress),
         None => crate::imaging::archive::extract(path, dest, strip, &all, progress),
     }
 }
@@ -1253,7 +1255,7 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             };
             let all = |_: &Entry| true;
             let res = match &pick {
-                Some(p) => crate::imaging::archive::extract(&path, &dest, &strip, &|e: &Entry| picked(p, e), &mut progress),
+                Some(p) => crate::imaging::archive::extract(&path, &dest, &strip, &picker(p), &mut progress),
                 None => crate::imaging::archive::extract(&path, &dest, &strip, &all, &mut progress),
             };
             if go != 0 {
@@ -1723,18 +1725,19 @@ pub(crate) mod wire {
             }
         }
 
-        pub fn list(&mut self, r: &Result<Vec<Entry>, String>) {
+        pub fn list(&mut self, r: &Result<Listing, String>) {
             self.trace();
             match r {
                 Ok(list) => {
                     self.u8(0);
-                    self.u32(list.len() as u32);
-                    for e in list {
+                    self.u32(list.entries.len() as u32);
+                    for e in &list.entries {
                         self.str(&e.path);
                         self.i64(e.size);
                         self.i64(e.mtime);
                         self.u8(e.dir as u8 | (e.encrypted as u8) << 1);
                     }
+                    self.opt_str(&list.damaged);
                 }
                 Err(e) => self.err(e),
             }
@@ -1756,6 +1759,9 @@ pub(crate) mod wire {
                     self.u64(x.files as u64);
                     self.u64(x.skipped_encrypted as u64);
                     self.u64(x.failed as u64);
+                    self.opt_str(&x.why);
+                    self.opt_str(&x.ended);
+                    self.u8(x.full as u8);
                 }
                 Err(e) => self.err(e),
             }
@@ -2056,7 +2062,7 @@ pub(crate) mod wire {
         Some(Ok((w, h, px)))
     }
 
-    pub fn read_list(b: &[u8]) -> Option<Result<Vec<Entry>, String>> {
+    pub fn read_list(b: &[u8]) -> Option<Result<Listing, String>> {
         let mut r = R(b);
         if let Err(e) = r.status()? {
             return Some(Err(e));
@@ -2067,7 +2073,7 @@ pub(crate) mod wire {
             let (path, size, mtime, flags) = (r.str()?, r.i64()?, r.i64()?, r.u8()?);
             out.push(Entry { path, size, mtime, dir: flags & 1 != 0, encrypted: flags & 2 != 0 });
         }
-        Some(Ok(out))
+        Some(Ok(Listing { entries: out, damaged: r.opt_str()? }))
     }
 
     pub fn read_unit(b: &[u8]) -> Option<Result<(), String>> {
@@ -2079,7 +2085,14 @@ pub(crate) mod wire {
         if let Err(e) = r.status()? {
             return Some(Err(e));
         }
-        Some(Ok(Extracted { files: r.u64()? as usize, skipped_encrypted: r.u64()? as usize, failed: r.u64()? as usize }))
+        Some(Ok(Extracted {
+            files: r.u64()? as usize,
+            skipped_encrypted: r.u64()? as usize,
+            failed: r.u64()? as usize,
+            why: r.opt_str()?,
+            ended: r.opt_str()?,
+            full: r.u8()? != 0,
+        }))
     }
 
     pub fn read_added(b: &[u8]) -> Option<Result<usize, String>> {

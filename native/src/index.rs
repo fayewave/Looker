@@ -40,8 +40,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_NOTIFY_FILTER_0_1, CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE, CM_Register_Notification, CM_Unregister_Notification, CR_SUCCESS, HCMNOTIFICATION,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ACTION_ADDED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    CreateFileW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetDriveTypeW, OPEN_EXISTING, ReadDirectoryChangesW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -72,6 +72,10 @@ const DIRTY_SAVE: usize = 256;
 /// Past this many changed folders the drive is `stale` instead (caught up by the folders' dates, not read one by one
 /// as a search waits).
 const DIRTY_MAX: usize = 1024;
+/// The most items read at once, under the lock, of a folder that arrives with things in it; a catch-up reads the rest.
+const ARRIVES_MAX: usize = 200_000;
+/// Items deleted since are left out of the file once there are this many, and one in twenty.
+const DEAD_MAX: usize = 10_000;
 /// Past this many changes during a drive's first walk it's `stale` instead.
 const PENDING_MAX: usize = 50_000;
 /// The change notifications' buffer per drive (64 KB overflowed on C:).
@@ -150,6 +154,17 @@ pub struct Volume {
     heard: bool,
     /// When a gentle catch-up was last tried.
     tried: Option<std::time::Instant>,
+    /// What a rename told of first was called before.
+    renamed_from: Option<u32>,
+    /// The names in the folder a change was last told of in: files arriving by the thousand each looked through the ones
+    /// before.
+    names_in: Option<NamesIn>,
+}
+
+/// One folder's live items by name, in lower case. Filled at the second look in a row (`names` is None until then).
+struct NamesIn {
+    dir: u32,
+    names: Option<HashMap<String, u32>>,
 }
 
 /// What a drive's walk or catch-up is doing, for whoever shows it.
@@ -253,6 +268,8 @@ impl Volume {
             as_of: None,
             heard: false,
             tried: None,
+            renamed_from: None,
+            names_in: None,
             root,
         }
     }
@@ -330,7 +347,49 @@ impl Volume {
         let (off, len) = self.store(name);
         let next = self.first.insert(parent, id).unwrap_or(NONE);
         self.entries.push(Entry { parent, name: off, next, len, flags });
+        self.name_known(parent, name, id);
         id
+    }
+
+    /// `names_in` kept right: folder `dir` has item `i`, called `name`.
+    fn name_known(&mut self, dir: u32, name: &str, i: u32) {
+        if let Some(names) = self.names_in.as_mut().filter(|n| n.dir == dir).and_then(|n| n.names.as_mut()) {
+            names.insert(name.to_lowercase(), i);
+        }
+    }
+
+    /// Item `i` is about to go or be called something else.
+    fn name_forgotten(&mut self, i: u32) {
+        let dir = self.entries[i as usize].parent;
+        if self.names_in.as_ref().is_some_and(|n| n.dir == dir && n.names.is_some()) {
+            let lower = self.name(i).to_lowercase();
+            if let Some(names) = self.names_in.as_mut().and_then(|n| n.names.as_mut()) {
+                if names.get(&lower) == Some(&i) {
+                    names.remove(&lower);
+                }
+            }
+        }
+    }
+
+    /// `child`, for changes told of one after another in the same folder.
+    fn child_again(&mut self, dir: u32, name: &str) -> Option<u32> {
+        match &mut self.names_in {
+            Some(n) if n.dir == dir => {
+                if n.names.is_none() {
+                    // (The first of two alike, as `child` finds it.)
+                    let mut names = HashMap::new();
+                    for c in self.kids(dir).filter(|&c| self.entries[c as usize].flags & GONE == 0) {
+                        names.entry(self.name(c).to_lowercase()).or_insert(c);
+                    }
+                    self.names_in = Some(NamesIn { dir, names: Some(names) });
+                }
+                self.names_in.as_ref()?.names.as_ref()?.get(&name.to_lowercase()).copied()
+            }
+            _ => {
+                self.names_in = Some(NamesIn { dir, names: None });
+                self.child(dir, name)
+            }
+        }
     }
 
     /// Folder `dir`'s items, still there or not.
@@ -410,8 +469,15 @@ impl Volume {
 
     fn mark_gone(&mut self, i: u32) {
         if i != 0 {
+            self.name_forgotten(i);
             self.entries[i as usize].flags |= GONE;
         }
+    }
+
+    /// Item `i`'s flags as they are now (hidden, or shown again).
+    fn set_flags(&mut self, i: u32, flags: u16) {
+        let e = &mut self.entries[i as usize];
+        e.flags = flags | e.flags & GONE;
     }
 
     /// Takes item `i` out of its folder's chain.
@@ -437,14 +503,23 @@ impl Volume {
     }
 
     fn rename(&mut self, i: u32, parent: u32, name: &str) {
-        self.unlink(i);
+        self.name_forgotten(i);
         let (off, len) = self.store(name);
-        let next = self.first.insert(parent, i).unwrap_or(NONE);
+        if self.entries[i as usize].parent != parent {
+            self.unlink(i);
+            let next = self.first.insert(parent, i).unwrap_or(NONE);
+            let e = &mut self.entries[i as usize];
+            e.parent = parent;
+            e.next = next;
+        }
         let e = &mut self.entries[i as usize];
-        e.parent = parent;
         e.name = off;
         e.len = len;
-        e.next = next;
+        self.name_known(parent, name, i);
+    }
+
+    fn mtime(&self, dir: u32) -> Option<u64> {
+        self.mtimes.binary_search_by_key(&dir, |m| m.0).ok().map(|k| self.mtimes[k].1)
     }
 
     /// Folder `dir`'s modified date as read (`t`), or 0: changed since, read again on the next start.
@@ -495,8 +570,15 @@ impl Volume {
         }
         let Some(f) = self.file.clone() else { return false };
         // Stale, writing it wouldn't help: the catch-up after the next load finds what it lacks by date.
-        if !self.stale && (self.dirty.len() > DIRTY_SAVE || !f.exists()) && !self.save_clean() {
-            return false;
+        if !self.stale {
+            let dead = self.entries.iter().filter(|e| e.flags & GONE != 0).count();
+            let compact = dead >= DEAD_MAX && dead >= self.entries.len() / 20;
+            if compact {
+                self.compact();
+            }
+            if (compact || self.dirty.len() > DIRTY_SAVE || !f.exists()) && !self.save_clean() {
+                return false;
+            }
         }
         if !f.exists() {
             return false;
@@ -506,8 +588,44 @@ impl Volume {
         self.names = Vec::new();
         self.first = HashMap::new();
         self.mtimes = Vec::new();
+        (self.renamed_from, self.names_in) = (None, None);
         self.parked = true;
         true
+    }
+
+    /// Leaves out the items that are gone (and what was in them), and the names nothing has any more. Every id changes:
+    /// only while nobody holds any (not `busy`).
+    fn compact(&mut self) {
+        let t = std::time::Instant::now();
+        let before = self.entries.len();
+        let mut ids = vec![NONE; before];
+        let mut n = 0u32;
+        for i in 0..before as u32 {
+            if self.shown_live(i) {
+                ids[i as usize] = n;
+                n += 1;
+            }
+        }
+        let mut names: Vec<u8> = Vec::with_capacity(self.names.len());
+        // Names used many times are stored once: kept so.
+        let mut moved: HashMap<(u32, u16), u32> = HashMap::new();
+        let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
+        let mut first: HashMap<u32, u32> = HashMap::with_capacity(self.first.len());
+        for (i, e) in self.entries.iter().enumerate().filter(|(i, _)| ids[*i] != NONE) {
+            let at = e.name as usize..e.name as usize + e.len as usize;
+            let name = *moved.entry((e.name, e.len)).or_insert_with(|| {
+                let off = names.len() as u32;
+                names.extend_from_slice(self.names.get(at).unwrap_or_default());
+                off
+            });
+            let parent = ids[e.parent as usize];
+            let next = if i == 0 { NONE } else { first.insert(parent, ids[i]).unwrap_or(NONE) };
+            entries.push(Entry { parent, name, next, ..*e });
+        }
+        self.mtimes = self.mtimes.iter().filter(|(id, _)| ids.get(*id as usize).is_some_and(|&new| new != NONE)).map(|&(id, t)| (ids[id as usize], t)).collect();
+        (self.entries, self.names, self.first) = (entries, names, first);
+        (self.renamed_from, self.names_in) = (None, None);
+        crate::trace::mark(format!("index {}: {} of {before} items were gone, left out in {:.0} ms", self.root.display(), before - n as usize, t.elapsed().as_secs_f64() * 1000.0));
     }
 
     /// Loads a parked volume's items again: the saved file, then the folders changed since it was written read
@@ -524,24 +642,35 @@ impl Volume {
         self.mtimes = loaded.mtimes;
         self.parked = false;
         self.count = self.entries.len();
+        (self.renamed_from, self.names_in) = (None, None);
         // (A network drive's are read by the catch-up, out of the lock.)
         let mut dirs: Vec<Box<str>> = if self.remote { Vec::new() } else { self.dirty.iter().cloned().collect() };
         dirs.sort_by_key(|d| d.matches('\\').count());
+        let mut read: HashSet<u32> = HashSet::new();
         for rel in &dirs {
             let Some(id) = self.find(rel) else { continue };
             if self.entries[id as usize].flags & DIR == 0 {
                 continue;
             }
-            let path = self.root.join(&**rel);
-            match std::fs::metadata(&path) {
-                Ok(md) => {
-                    if let Some(items) = read_folder(&path) {
-                        for (c, at, _) in self.reread(id, &path, &items, md.last_write_time()) {
-                            walk_into(self, c, &at);
+            // And the folders in it that aren't what they were (another took its name).
+            let mut todo = vec![(id, self.root.join(&**rel))];
+            while let Some((id, path)) = todo.pop() {
+                if !read.insert(id) {
+                    continue;
+                }
+                match std::fs::metadata(&path) {
+                    Ok(md) => {
+                        let Some(items) = read_folder(&path) else { continue };
+                        for f in self.reread(id, &path, &items, md.last_write_time()) {
+                            if f.new {
+                                walk_into(self, f.id, &f.path, ARRIVES_MAX);
+                            } else {
+                                todo.push((f.id, f.path));
+                            }
                         }
                     }
+                    Err(_) => self.mark_gone(id),
                 }
-                Err(_) => self.mark_gone(id),
             }
         }
         crate::trace::mark(format!("index {} loaded again: {} items, {} folders read again, {:.0} ms", self.root.display(), self.count, dirs.len(), t.elapsed().as_secs_f64() * 1000.0));
@@ -559,22 +688,35 @@ impl Volume {
         true
     }
 
-    /// Folder `id` read again as `items` (its date now `m`): new items added, the ones gone marked. Returns the new folders
-    /// (with their dates), for the caller to read.
-    fn reread(&mut self, id: u32, path: &Path, items: &[(String, u16, u64, bool)], m: u64) -> Vec<(u32, PathBuf, u64)> {
-        let mut new = Vec::new();
+    /// Folder `id` read again as `items` (its date now `m`): new items added, the ones gone marked, the hidden and shown
+    /// ones too. Returns the folders in it for the caller to read: the new ones, and those with another date than when they
+    /// were read.
+    fn reread(&mut self, id: u32, path: &Path, items: &[(String, u16, u64, bool)], m: u64) -> Vec<Reread> {
+        let mut out = Vec::new();
         let live: HashMap<String, u32> = self.kids(id).filter(|&c| self.entries[c as usize].flags & GONE == 0).map(|c| (self.name(c).to_lowercase(), c)).collect();
         let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
         for (name, flags, mtime, walk) in items {
             let lower = name.to_lowercase();
-            if !live.contains_key(&lower) {
-                let c = self.add(id, name, *flags);
-                if flags & DIR != 0 {
-                    self.set_mtime(c, *mtime);
-                    if *walk {
-                        new.push((c, path.join(name), *mtime));
-                    }
+            // (A file where a folder was, or the other way round, is another item.)
+            let known = live.get(&lower).copied().filter(|&c| self.entries[c as usize].flags & DIR == flags & DIR);
+            let c = match known {
+                Some(c) => {
+                    self.set_flags(c, *flags);
+                    c
                 }
+                None => self.add(id, name, *flags),
+            };
+            if flags & DIR != 0 {
+                if *walk && known.is_none_or(|_| self.mtime(c) != Some(*mtime)) {
+                    out.push(Reread { id: c, path: path.join(name), date: *mtime, new: known.is_none() });
+                }
+                if known.is_none() {
+                    // (0 until it's been read, for one that will be.)
+                    self.set_mtime(c, if *walk { 0 } else { *mtime });
+                }
+            }
+            if live.contains_key(&lower) && known.is_none() {
+                continue; // not `seen`: the one that was there goes
             }
             seen.insert(lower);
         }
@@ -584,7 +726,7 @@ impl Volume {
             }
         }
         self.set_mtime(id, m);
-        new
+        out
     }
 
     /// Bytes held.
@@ -704,6 +846,16 @@ impl Volume {
         v.ready = true;
         Some(v)
     }
+}
+
+/// A folder to read, found by `reread`.
+struct Reread {
+    id: u32,
+    path: PathBuf,
+    /// Its date now.
+    date: u64,
+    /// Not there before: nothing in it is known.
+    new: bool,
 }
 
 fn le32(s: &[u8]) -> u32 {
@@ -1362,7 +1514,7 @@ fn finish_build(vol: &Arc<RwLock<Volume>>, built: Volume) {
     if stale {
         v.mark_stale(); // more changed meanwhile than was kept: the next search catches it up
     }
-    take(&mut v, &root, pending, &mut None);
+    take(&mut v, &root, pending);
     v.write_notes();
 }
 
@@ -1482,9 +1634,14 @@ fn refresh(vol: &Arc<RwLock<Volume>>, gentle: bool) {
     let mut done = 0usize;
     let mut from = std::time::Instant::now();
     let mut todo: VecDeque<(u32, Option<u64>)> = changed.into();
+    let mut read: HashSet<u32> = HashSet::new();
     while let Some((id, now)) = todo.pop_front() {
         if work.stop.is_set() {
             return;
+        }
+        // (One that changed is found by its own date, and by its parent's reading.)
+        if !read.insert(id) {
+            continue;
         }
         done += 1;
         if gentle && done.is_multiple_of(64) {
@@ -1504,9 +1661,9 @@ fn refresh(vol: &Arc<RwLock<Volume>>, gentle: bool) {
             (None, _) => v.mark_gone(id),
             (Some(m), Some(items)) => {
                 // New folders are read in their turn; dated 0 until they have been.
-                for (c, _, date) in v.reread(id, &path, &items, m) {
-                    v.set_mtime(c, 0);
-                    todo.push_back((c, Some(date)));
+                for f in v.reread(id, &path, &items, m) {
+                    v.set_mtime(f.id, 0);
+                    todo.push_back((f.id, Some(f.date)));
                 }
             }
             (Some(_), None) => {
@@ -1619,12 +1776,11 @@ fn watch_once(vol: &Arc<RwLock<Volume>>) {
     let eject = if remote { None } else { Eject::new(h, work.clone()) };
     let mut ov = Box::new(OVERLAPPED { hEvent: ev, ..Default::default() });
     let mut buf = vec![0u64; if remote { REMOTE_BUFFER } else { WATCH_BUFFER } / 8];
-    let mut renamed_from: Option<u32> = None;
     loop {
         let mut got = 0u32;
-        let ok = unsafe {
-            ReadDirectoryChangesW(h, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, true, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, None, Some(&mut *ov), None)
-        };
+        // (Attributes: a file hidden, or shown again.)
+        let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+        let ok = unsafe { ReadDirectoryChangesW(h, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, true, what, None, Some(&mut *ov), None) };
         if ok.is_err() {
             break;
         }
@@ -1654,7 +1810,7 @@ fn watch_once(vol: &Arc<RwLock<Volume>>) {
             // changes, so the buffer overflowed again and C: was walked over and over).
             let mut v = vol.write().unwrap();
             v.mark_stale();
-            renamed_from = None;
+            v.renamed_from = None;
             continue;
         }
         let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, got as usize) };
@@ -1675,7 +1831,7 @@ fn watch_once(vol: &Arc<RwLock<Volume>>) {
         if v.dead {
             break;
         }
-        take(&mut v, &root, changes, &mut renamed_from);
+        take(&mut v, &root, changes);
     }
     unsafe {
         let _ = CloseHandle(h);
@@ -1747,7 +1903,7 @@ unsafe extern "system" fn on_eject(_: HCMNOTIFICATION, context: *const core::ffi
 }
 
 /// Changes the drive told of, into `v`.
-fn take(v: &mut Volume, root: &Path, changes: Vec<(u32, String)>, renamed_from: &mut Option<u32>) {
+fn take(v: &mut Volume, root: &Path, changes: Vec<(u32, String)>) {
     v.heard = true;
     if !v.ready {
         if v.pending.len() + changes.len() > PENDING_MAX {
@@ -1759,11 +1915,11 @@ fn take(v: &mut Volume, root: &Path, changes: Vec<(u32, String)>, renamed_from: 
         return;
     }
     for (action, rel) in changes {
-        v.note(&rel);
         if v.parked || v.remote {
-            *renamed_from = None;
-        } else {
-            apply(v, root, action, &rel, renamed_from);
+            v.note(&rel);
+            v.renamed_from = None;
+        } else if apply(v, root, action, &rel) {
+            v.note(&rel);
         }
     }
 }
@@ -1776,72 +1932,97 @@ fn split(rel: &str) -> (&str, &str) {
 }
 
 /// One change, by path relative to the root. The folders it touches are dated 0 (read again on the next start: the
-/// saved file isn't rewritten for each change).
-fn apply(v: &mut Volume, root: &Path, action: u32, rel: &str, renamed_from: &mut Option<u32>) {
+/// saved file isn't rewritten for each change). False when it's nothing the index holds (some other attribute).
+fn apply(v: &mut Volume, root: &Path, action: u32, rel: &str) -> bool {
     let (dir, name) = split(rel);
     match windows::Win32::Storage::FileSystem::FILE_ACTION(action) {
         FILE_ACTION_ADDED => {
-            let Some(parent) = v.find(dir) else { return };
+            let Some(parent) = v.find(dir) else { return true };
             v.set_mtime(parent, 0);
-            if v.child(parent, name).is_some() {
-                return;
+            if v.child_again(parent, name).is_some() {
+                return true;
             }
             let path = root.join(rel);
-            let Ok(md) = std::fs::symlink_metadata(&path) else { return };
+            let Ok(md) = std::fs::symlink_metadata(&path) else { return true };
             let id = v.add(parent, name, flags_of(&md));
             // A folder moved in from elsewhere arrives full: its contents too.
             if md.is_dir() {
                 v.set_mtime(id, 0);
                 if md.file_attributes() & 0x400 == 0 {
-                    walk_into(v, id, &path);
+                    walk_into(v, id, &path, ARRIVES_MAX);
                 }
             }
         }
+        FILE_ACTION_MODIFIED => {
+            let Some(i) = v.find(dir).and_then(|d| v.child_again(d, name)) else { return false };
+            let Ok(md) = std::fs::symlink_metadata(root.join(rel)) else { return false };
+            let (was, now) = (v.entries[i as usize].flags, flags_of(&md));
+            if was == now {
+                return false;
+            }
+            v.set_flags(i, now);
+        }
         FILE_ACTION_REMOVED => {
-            if let Some(i) = v.find(rel) {
+            if let Some(i) = v.find(dir).and_then(|d| v.child_again(d, name)) {
                 let p = v.entries[i as usize].parent;
                 v.mark_gone(i);
                 v.set_mtime(p, 0);
             }
         }
-        FILE_ACTION_RENAMED_OLD_NAME => *renamed_from = v.find(rel),
+        FILE_ACTION_RENAMED_OLD_NAME => v.renamed_from = v.find(dir).and_then(|d| v.child_again(d, name)),
         FILE_ACTION_RENAMED_NEW_NAME => {
-            if let (Some(i), Some(parent)) = (renamed_from.take(), v.find(dir)) {
+            if let (Some(i), Some(parent)) = (v.renamed_from.take(), v.find(dir)) {
                 let old = v.entries[i as usize].parent;
                 v.set_mtime(old, 0);
                 v.set_mtime(parent, 0);
                 // Moved during the first walk, it can have been seen in both places.
-                if v.child(parent, name).is_some_and(|c| c != i) {
+                if v.child_again(parent, name).is_some_and(|c| c != i) {
                     v.mark_gone(i);
                 } else {
                     v.rename(i, parent, name);
                 }
             } else {
-                apply(v, root, FILE_ACTION_ADDED.0, rel, renamed_from);
+                apply(v, root, FILE_ACTION_ADDED.0, rel);
             }
         }
         _ => {}
     }
+    true
 }
 
-/// Indexes a folder that arrived with things in it (small: done under the lock, depth-first).
-fn walk_into(v: &mut Volume, id: u32, dir: &Path) {
-    let mut stack = vec![(id, dir.to_path_buf())];
+/// Indexes a folder that arrived with things in it (small: done under the lock, depth-first). Of a big one, the first
+/// `most` items: the drive is `stale` then, and the catch-up reads the folders left, dated 0 with those they're in so it
+/// finds them.
+fn walk_into(v: &mut Volume, id: u32, dir: &Path, most: usize) {
+    let top = id;
+    let mut stack = vec![(id, dir.to_path_buf(), v.mtime(id).unwrap_or(0))];
     let mut n = 0usize;
-    while let Some((id, dir)) = stack.pop() {
+    while let Some((id, dir, date)) = stack.pop() {
+        if n >= most {
+            for id in stack.iter().map(|s| s.0).chain([id]) {
+                let mut at = id;
+                loop {
+                    v.set_mtime(at, 0);
+                    if at == top || at == 0 {
+                        break;
+                    }
+                    at = v.entries[at as usize].parent;
+                }
+            }
+            v.mark_stale();
+            return;
+        }
         for (name, flags, mtime, walk) in read_folder(&dir).unwrap_or_default() {
             let c = v.add(id, &name, flags);
             if flags & DIR != 0 {
                 v.set_mtime(c, mtime);
             }
             if walk {
-                stack.push((c, dir.join(&name)));
+                stack.push((c, dir.join(&name), mtime));
             }
             n += 1;
-            if n > 200_000 {
-                return;
-            }
         }
+        v.set_mtime(id, date);
     }
 }
 
@@ -2361,7 +2542,7 @@ mod tests {
         std::fs::remove_file(root.join("a").join("gone.txt")).unwrap();
         std::fs::create_dir_all(root.join("a").join("new").join("deep")).unwrap();
         std::fs::write(root.join("a").join("new").join("deep").join("added.txt"), b"x").unwrap();
-        take(&mut vol.write().unwrap(), &root, vec![(FILE_ACTION_ADDED.0, "a\\new".into()), (FILE_ACTION_REMOVED.0, "a\\gone.txt".into())], &mut None);
+        take(&mut vol.write().unwrap(), &root, vec![(FILE_ACTION_ADDED.0, "a\\new".into()), (FILE_ACTION_REMOVED.0, "a\\gone.txt".into())]);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["gone.txt"]);
         refresh(&vol, false);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt"]);
@@ -2583,16 +2764,15 @@ mod tests {
             assert_eq!(v.path(hit), root.join("a").join("b").join("Holiday photo.jpg"));
         }
         // Changes, applied as notifications would name them.
-        let mut from = None;
         std::fs::write(root.join("a").join("new photo.png"), b"x").unwrap();
         std::fs::rename(root.join("a").join("b"), root.join("a").join("trip")).unwrap();
         std::fs::remove_file(root.join("notes.txt")).unwrap();
         {
             let mut v = vol.write().unwrap();
-            apply(&mut v, &root, FILE_ACTION_ADDED.0, r"a\new photo.png", &mut from);
-            apply(&mut v, &root, FILE_ACTION_RENAMED_OLD_NAME.0, r"a\b", &mut from);
-            apply(&mut v, &root, FILE_ACTION_RENAMED_NEW_NAME.0, r"a\trip", &mut from);
-            apply(&mut v, &root, FILE_ACTION_REMOVED.0, "notes.txt", &mut from);
+            apply(&mut v, &root, FILE_ACTION_ADDED.0, r"a\new photo.png");
+            apply(&mut v, &root, FILE_ACTION_RENAMED_OLD_NAME.0, r"a\b");
+            apply(&mut v, &root, FILE_ACTION_RENAMED_NEW_NAME.0, r"a\trip");
+            apply(&mut v, &root, FILE_ACTION_REMOVED.0, "notes.txt");
             assert!(v.find(r"a\trip\Holiday photo.jpg").is_some() && v.find(r"a\b").is_none() && v.find("notes.txt").is_none());
             assert_eq!(live_names(&v, "photo"), ["Holiday photo.jpg", "new photo.png"]);
         }
@@ -2704,7 +2884,6 @@ mod tests {
             &mut vol.write().unwrap(),
             &root,
             vec![c(FILE_ACTION_ADDED, "a\\added.txt"), c(FILE_ACTION_RENAMED_OLD_NAME, "a\\old name.txt"), c(FILE_ACTION_RENAMED_NEW_NAME, "a\\new name.txt"), c(FILE_ACTION_REMOVED, "a\\deleted.txt")],
-            &mut None,
         );
         finish_build(&vol, built);
         assert_eq!(live_names(&vol.read().unwrap(), "txt"), ["added.txt", "new name.txt"]);
@@ -2713,8 +2892,186 @@ mod tests {
         let (a, top) = (v.find("a").unwrap(), v.find("").unwrap());
         assert!(v.child(a, "added.txt").is_some());
         v.add(top, "added.txt", 0);
-        take(&mut v, &root, vec![c(FILE_ACTION_RENAMED_OLD_NAME, "a\\added.txt"), c(FILE_ACTION_RENAMED_NEW_NAME, "added.txt")], &mut None);
+        take(&mut v, &root, vec![c(FILE_ACTION_RENAMED_OLD_NAME, "a\\added.txt"), c(FILE_ACTION_RENAMED_NEW_NAME, "added.txt")]);
         assert_eq!(live_names(&v, "txt"), ["added.txt", "new name.txt"]);
+    }
+
+    fn scratch(name: &str) -> (PathBuf, Arc<RwLock<Volume>>) {
+        let root = std::env::temp_dir().join(format!("looker-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.with_extension("lkix");
+        remove_saved(&file);
+        let vol = Arc::new(RwLock::new(Volume { file: Some(file), ..Volume::new(root.clone()) }));
+        (root, vol)
+    }
+
+    /// An updater puts a new folder in the old one's place while the drive is parked: its files are found, the old ones
+    /// aren't. The same when Windows' log names the folder it's in, and by the folders' dates.
+    #[test]
+    fn a_folder_put_in_anothers_place_is_read() {
+        let (root, vol) = scratch("swap");
+        let app = |dir: &str, file: &str| {
+            std::fs::create_dir_all(root.join(dir).join("bin")).unwrap();
+            std::fs::write(root.join(dir).join("bin").join(file), b"x").unwrap();
+        };
+        app("app", "one.txt");
+        build(&vol);
+        assert!(vol.write().unwrap().park());
+        let mut last = "one.txt".to_string();
+        for (round, now) in ["two.txt", "three.txt", "four.txt"].into_iter().enumerate() {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            app("new", now);
+            std::fs::rename(root.join("app"), root.join(format!("old{round}"))).unwrap();
+            std::fs::rename(root.join("new"), root.join("app")).unwrap();
+            match round {
+                0 => {
+                    let mut v = vol.write().unwrap();
+                    v.note("app");
+                    assert!(v.unpark());
+                }
+                1 => {
+                    vol.write().unwrap().dirty.insert("".into());
+                    vol.write().unwrap().as_of = None;
+                    refresh(&vol, false);
+                }
+                _ => {
+                    // By Windows' log, or the dates where there's none.
+                    vol.write().unwrap().mark_stale();
+                    refresh(&vol, false);
+                }
+            }
+            let v = vol.read().unwrap();
+            assert!(v.find(&format!(r"app\bin\{now}")).is_some(), "round {round}");
+            assert!(v.find(&format!(r"app\bin\{last}")).is_none(), "round {round}");
+            assert!(v.find(&format!(r"old{round}\bin\{last}")).is_some(), "round {round}");
+            last = now.into();
+        }
+    }
+
+    /// A file hidden and shown again, told of as it happens, and while parked.
+    #[test]
+    fn hiding_and_showing_are_noticed() {
+        let (root, vol) = scratch("hide");
+        let f = root.join("secret.txt");
+        std::fs::write(&f, b"x").unwrap();
+        build(&vol);
+        let hide = |on: bool| {
+            let a = if on { windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN } else { windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL };
+            unsafe { windows::Win32::Storage::FileSystem::SetFileAttributesW(&HSTRING::from(f.as_os_str()), a) }.unwrap();
+        };
+        let hidden = |v: &Volume| v.entries[v.find("secret.txt").unwrap() as usize].flags & HIDDEN != 0;
+        let told = |v: &mut Volume| take(v, &root, vec![(FILE_ACTION_MODIFIED.0, "secret.txt".into())]);
+        let mut v = vol.write().unwrap();
+        hide(true);
+        told(&mut v);
+        assert!(hidden(&v) && v.dirty.contains(""));
+        assert!(v.save_clean());
+        told(&mut v);
+        assert!(v.dirty.is_empty(), "nothing the index holds changed");
+        assert!(v.park());
+        hide(false);
+        told(&mut v);
+        assert!(v.unpark() && !hidden(&v));
+        drop(v);
+        if crate::usn::mark(&root).is_some() {
+            // Hidden while Looker was closed.
+            let now = crate::usn::mark(&root);
+            {
+                let mut v = vol.write().unwrap();
+                v.as_of = now;
+                assert!(v.save_clean() && v.park());
+                hide(true);
+            }
+            assert!(follow(&vol));
+            let mut v = vol.write().unwrap();
+            assert!(v.unpark() && hidden(&v));
+        }
+    }
+
+    /// Thousands of files arriving in one folder, renamed and deleted there: right, and not slower with each.
+    #[test]
+    fn a_flood_into_one_folder() {
+        let (root, vol) = scratch("flood");
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        build(&vol);
+        let mut v = vol.write().unwrap();
+        const N: usize = 3000;
+        for i in 0..N {
+            std::fs::write(root.join("in").join(format!("{i}.txt")), b"").unwrap();
+        }
+        let t = std::time::Instant::now();
+        take(&mut v, &root, (0..N).map(|i| (FILE_ACTION_ADDED.0, format!(r"in\{i}.txt"))).collect());
+        println!("{N} added: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        // Told of twice: still once.
+        take(&mut v, &root, vec![(FILE_ACTION_ADDED.0, r"in\7.TXT".into())]);
+        let change = |a: windows::Win32::Storage::FileSystem::FILE_ACTION, n: &str| (a.0, format!(r"in\{n}"));
+        take(&mut v, &root, vec![change(FILE_ACTION_RENAMED_OLD_NAME, "8.txt"), change(FILE_ACTION_RENAMED_NEW_NAME, "eight.txt"), change(FILE_ACTION_REMOVED, "9.txt")]);
+        assert_eq!(live_names(&v, "txt").len(), N - 1);
+        let dir = v.find("in").unwrap();
+        assert!(v.child(dir, "eight.txt").is_some() && v.child(dir, "8.txt").is_none() && v.child(dir, "9.txt").is_none());
+        // Back again under a name that went.
+        take(&mut v, &root, vec![change(FILE_ACTION_ADDED, "9.txt"), change(FILE_ACTION_RENAMED_OLD_NAME, "eight.txt"), change(FILE_ACTION_RENAMED_NEW_NAME, "8.txt")]);
+        assert_eq!(live_names(&v, "txt").len(), N);
+        assert_eq!(v.kids(dir).filter(|&c| v.entries[c as usize].flags & GONE == 0).count(), N);
+    }
+
+    /// A folder too big to read at once arrives: the drive is behind, and the catch-up reads what's left.
+    #[test]
+    fn a_big_arrival_is_completed() {
+        let (root, vol) = scratch("arrival");
+        build(&vol);
+        for a in 0..6 {
+            for b in 0..4 {
+                let d = root.join("big").join(a.to_string()).join(b.to_string());
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("f.txt"), b"x").unwrap();
+            }
+        }
+        {
+            let mut v = vol.write().unwrap();
+            let top = v.add(0, "big", DIR);
+            v.set_mtime(top, 0);
+            walk_into(&mut v, top, &root.join("big"), 15);
+            assert!(v.stale && live_names(&v, "txt").len() < 24);
+        }
+        refresh(&vol, false);
+        let v = vol.read().unwrap();
+        assert!(!v.stale);
+        assert_eq!(live_names(&v, "txt").len(), 24);
+    }
+
+    /// What's gone is left out of the file, with the rest as it was.
+    #[test]
+    fn gone_items_are_left_out() {
+        let (root, vol) = scratch("compact");
+        for d in ["a", "b", r"gone\deep"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("same.txt"), b"x").unwrap();
+        }
+        std::fs::write(root.join("a").join("only.txt"), b"x").unwrap();
+        build(&vol);
+        let mut v = vol.write().unwrap();
+        // Into a folder with a higher number than its own, as a move can leave it.
+        let late = v.add(0, "late", DIR);
+        v.set_mtime(late, 5);
+        let (a, gone) = (v.find("a").unwrap(), v.find("gone").unwrap());
+        let date = v.mtime(v.find("b").unwrap());
+        v.rename(a, late, "a2");
+        v.mark_gone(gone);
+        let mut before = live_names(&v, "");
+        before.retain(|n| n != "deep");
+        let had = v.entries.len();
+        v.compact();
+        assert_eq!(v.entries.len(), had - 3, "the folder, the one in it and its file");
+        assert_eq!(live_names(&v, "").len(), v.entries.len() - 1);
+        assert!(v.find(r"late\a2\only.txt").is_some() && v.find(r"b\same.txt").is_some() && v.find("gone").is_none());
+        assert_eq!(v.mtime(v.find("b").unwrap()), date);
+        assert_eq!(v.mtime(v.find("late").unwrap()), Some(5));
+        assert_eq!(v.path(v.find(r"late\a2\only.txt").unwrap()), root.join("late").join("a2").join("only.txt"));
+        assert!(v.save_clean());
+        let again = Volume::load(v.file.as_deref().unwrap(), &root).unwrap();
+        assert_eq!(live_names(&again, ""), live_names(&v, ""));
     }
 
     /// This PC with a drive the index doesn't cover (a USB stick): that one is searched too.

@@ -35,10 +35,24 @@ fn global(bytes: &[u8]) -> Option<HGLOBAL> {
     }
 }
 
+/// Opens the clipboard. One app at a time can have it (a clipboard history reads each copy as it's made), for a few
+/// milliseconds as a rule: tried for a fifth of a second.
+fn open(hwnd: HWND) -> bool {
+    for i in 0..20 {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Opens and empties the clipboard, runs `fill`, closes it.
 fn with_clipboard(hwnd: HWND, fill: impl FnOnce() -> bool) -> bool {
     unsafe {
-        if OpenClipboard(Some(hwnd)).is_err() {
+        if !open(hwnd) {
             return false;
         }
         let _ = EmptyClipboard();
@@ -71,7 +85,9 @@ pub fn set_text(hwnd: HWND, text: &str) -> bool {
 /// The clipboard's text, if it has any (paste into a text box).
 pub fn get_text(hwnd: HWND) -> Option<String> {
     unsafe {
-        OpenClipboard(Some(hwnd)).ok()?;
+        if !open(hwnd) {
+            return None;
+        }
         let text = (|| {
             let h = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
             let mem = HGLOBAL(h.0);
@@ -152,10 +168,21 @@ pub fn set_files(hwnd: HWND, paths: &[std::path::PathBuf], cut: bool) -> Option<
 pub fn set_shell_items(paths: &[std::path::PathBuf]) -> Option<u32> {
     ole_init();
     let data = shell_data(paths)?;
-    unsafe {
-        windows::Win32::System::Ole::OleSetClipboard(&data).ok()?;
-        Some(windows::Win32::System::DataExchange::GetClipboardSequenceNumber())
+    // (As `open`: another app may have it for a moment.)
+    for i in 0..20 {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if unsafe { windows::Win32::System::Ole::OleSetClipboard(&data) }.is_ok() {
+            return Some(sequence());
+        }
     }
+    None
+}
+
+/// The clipboard's sequence number: it goes up each time something is put on it.
+pub fn sequence() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 
 /// Whether the ID list at `at` (items, each with its size in front, up to one of size 0) ends within `b`.
@@ -208,18 +235,108 @@ unsafe fn idlist_paths(mem: HGLOBAL) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// Files being dragged that are still on their way (an archive's rows, extracted on a thread).
+#[derive(Default)]
+pub struct Coming {
+    /// 0: not yet. 1: they're all there. 2: they won't be.
+    state: std::sync::atomic::AtomicU8,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl Coming {
+    pub fn finish(&self, ok: bool) {
+        self.state.store(if ok { 1 } else { 2 }, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether they're there, or None while they aren't yet.
+    pub fn here(&self) -> Option<bool> {
+        match self.state.load(std::sync::atomic::Ordering::Acquire) {
+            0 => None,
+            s => Some(s == 1),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The drag of files still on their way: let go, it waits for them before the drop. Messages are handled meanwhile, as
+/// in the rest of the drag; Escape gives up.
+#[windows::core::implement(windows::Win32::System::Ole::IDropSource)]
+struct Waits {
+    coming: std::sync::Arc<Coming>,
+    /// Called once when the wait starts.
+    waiting: Box<dyn Fn()>,
+}
+
+impl windows::Win32::System::Ole::IDropSource_Impl for Waits_Impl {
+    fn QueryContinueDrag(&self, escape: windows::core::BOOL, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK};
+        use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        if escape.as_bool() {
+            self.coming.stop();
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.0 & (MK_LBUTTON.0 | MK_RBUTTON.0) != 0 {
+            return S_OK;
+        }
+        if self.coming.here().is_none() {
+            (self.waiting)();
+        }
+        loop {
+            match self.coming.here() {
+                Some(true) => return DRAGDROP_S_DROP,
+                Some(false) => return DRAGDROP_S_CANCEL,
+                None => {}
+            }
+            unsafe {
+                if GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 {
+                    self.coming.stop();
+                    return DRAGDROP_S_CANCEL;
+                }
+                MsgWaitForMultipleObjectsEx(None, 30, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    if m.message == WM_QUIT {
+                        PostQuitMessage(m.wParam.0 as i32);
+                        self.coming.stop();
+                        return DRAGDROP_S_CANCEL;
+                    }
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+        }
+    }
+
+    fn GiveFeedback(&self, _: windows::Win32::System::Ole::DROPEFFECT) -> windows::core::HRESULT {
+        windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
 /// Files dragged out of the window into another app (Explorer, the desktop, an editor, a browser): Windows' own
 /// drag, with Explorer's drag image, from a shell data object. Copy or link only, never move (as VEIL Transient's).
 /// Blocks in the system's drag loop until the drop or a cancel; it pumps messages, so the window keeps painting.
 /// The UI thread is a single-threaded apartment already; OLE is set up on first use.
-pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf]) {
+/// `coming`: the files at `paths` are only stand-ins until it says they're there, and what to do when the drop has to
+/// wait for them.
+pub fn drag_files(hwnd: HWND, paths: &[std::path::PathBuf], coming: Option<(std::sync::Arc<Coming>, Box<dyn Fn()>)>) {
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, IDropSource};
     use windows::Win32::UI::Shell::SHDoDragDrop;
     ole_init();
     if let Some(data) = shell_data(paths) {
+        // (Without a source of its own, Windows' says "Copy to Desktop" beside the pointer.)
+        let source: Option<IDropSource> = coming.map(|(coming, waiting)| Waits { coming, waiting }.into());
         DRAGGING_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
         unsafe {
-            let _ = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_LINK);
+            let _ = SHDoDragDrop(Some(hwnd), &data, source.as_ref(), DROPEFFECT_COPY | DROPEFFECT_LINK);
         }
         DRAGGING_OUT.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -256,11 +373,15 @@ pub fn ole_init() {
     });
 }
 
-/// The clipboard's file list, from Looker, Explorer or any app, and whether it was cut (a paste moves).
-pub fn get_files(hwnd: HWND) -> Option<(Vec<std::path::PathBuf>, bool)> {
+/// The clipboard's file list, from Looker, Explorer or any app (None: it has none), and whether it was cut (a paste
+/// moves). An error when another app has the clipboard and doesn't let go of it.
+#[allow(clippy::type_complexity)]
+pub fn get_files(hwnd: HWND) -> Result<Option<(Vec<std::path::PathBuf>, bool)>, ()> {
     use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
     unsafe {
-        OpenClipboard(Some(hwnd)).ok()?;
+        if !open(hwnd) {
+            return Err(());
+        }
         let r = (|| {
             let mut paths = Vec::new();
             match GetClipboardData(CF_HDROP.0 as u32) {
@@ -294,13 +415,13 @@ pub fn get_files(hwnd: HWND) -> Option<(Vec<std::path::PathBuf>, bool)> {
             (!paths.is_empty()).then_some((paths, cut))
         })();
         let _ = CloseClipboard();
-        r
+        Ok(r)
     }
 }
 
 /// The clipboard has been written since `seq` (cut rows stop showing faded).
 pub fn changed_since(seq: u32) -> bool {
-    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() != seq }
+    sequence() != seq
 }
 
 /// Empties the clipboard (after pasting cut files, as Explorer does).
@@ -351,6 +472,36 @@ mod tests {
         let px = &d[size_of::<BITMAPV5HEADER>()..];
         assert_eq!(&px[0..4], &[255, 0, 0, 255]); // bottom row first
         assert_eq!(&px[4..8], &[0, 0, 255, 128]);
+    }
+
+    /// Let go before the files are there, the drop waits for them; Escape or files that never come cancel it.
+    #[test]
+    fn a_drop_waits_for_its_files() {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK};
+        use windows::Win32::System::Ole::IDropSource;
+        use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+        let said = std::rc::Rc::new(std::cell::Cell::new(0));
+        let source = |c: &std::sync::Arc<Coming>| -> IDropSource {
+            let s = said.clone();
+            Waits { coming: c.clone(), waiting: Box::new(move || s.set(s.get() + 1)) }.into()
+        };
+        for ok in [true, false] {
+            let c = std::sync::Arc::new(Coming::default());
+            let s = source(&c);
+            unsafe {
+                assert_eq!(s.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+                let (t, late) = (std::time::Instant::now(), c.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    late.finish(ok);
+                });
+                assert_eq!(s.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), if ok { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL });
+                assert!(t.elapsed().as_millis() >= 100);
+                assert_eq!(s.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
+                assert!(c.stopped());
+            }
+        }
+        assert_eq!(said.get(), 2);
     }
 
     #[test]

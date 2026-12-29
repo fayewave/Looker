@@ -32,6 +32,7 @@ pub mod audio;
 pub mod video;
 pub mod webp;
 pub mod wic;
+mod zipnames;
 
 use std::path::Path;
 

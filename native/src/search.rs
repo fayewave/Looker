@@ -40,13 +40,49 @@ pub enum Source {
 }
 
 
-/// The search running (its serial); 0 when none. Workers stop when it changes.
-static CURRENT: AtomicU64 = AtomicU64::new(0);
+/// The searches running: each window's panes have one of their own (`serial >> 40` is the pane's key: app/panes.rs), and
+/// what stops it.
+static RUNNING: Mutex<Vec<((isize, u64), Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
-/// Stops the search running (its last batch never comes) for one explorer pane (`serial >> 40` is the pane's key: app/panes.rs), if it is
-/// that pane's: another pane listing again (its folder changed on disk, a file operation ended) leaves it be.
-pub fn stop_pane(key: u64) {
-    let _ = CURRENT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| (c != 0 && c >> 40 == key).then_some(0));
+/// Stops the search running (its last batch never comes) for one explorer pane of one window: another's goes on.
+pub fn stop_pane(hwnd: HWND, key: u64) {
+    let owner = (hwnd.0 as isize, key);
+    if let Ok(mut r) = RUNNING.lock() {
+        r.retain(|(o, stop)| {
+            if *o == owner {
+                stop.store(true, Ordering::Relaxed);
+            }
+            *o != owner
+        });
+    }
+}
+
+/// A new search for a pane, its last one stopped: what will stop this one.
+fn begin(hwnd: HWND, key: u64) -> Arc<AtomicBool> {
+    stop_pane(hwnd, key);
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut r) = RUNNING.lock() {
+        r.push(((hwnd.0 as isize, key), stop.clone()));
+    }
+    stop
+}
+
+fn ended(stop: &Arc<AtomicBool>) {
+    if let Ok(mut r) = RUNNING.lock() {
+        r.retain(|(_, s)| !Arc::ptr_eq(s, stop));
+    }
+}
+
+/// A batch to the window; false when the window is gone.
+fn post(hwnd: isize, b: Batch) -> bool {
+    let ptr = Box::into_raw(Box::new(b));
+    unsafe {
+        let sent = PostMessageW(Some(HWND(hwnd as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_ok();
+        if !sent {
+            drop(Box::from_raw(ptr));
+        }
+        sent
+    }
 }
 
 /// What a name must have: every word, and the `ext:` words' extensions.
@@ -111,33 +147,29 @@ struct Shared {
 /// Starts search `serial` for `query` under each of `roots`; batches go to `hwnd` as `WM_SEARCH`. Looker's own index
 /// answers at once when it's built (`index.rs`, started now if it isn't); the drives it doesn't cover are walked.
 pub fn start(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query) {
-    CURRENT.store(serial, Ordering::Relaxed);
-    let hwnd_raw = hwnd.0 as isize;
+    let stop = begin(hwnd, serial >> 40);
+    let hwnd = hwnd.0 as isize;
     let _ = std::thread::Builder::new().name("search-start".into()).spawn(move || {
         crate::index::ensure_started();
         if let Some((rows, left)) = crate::index::search(&roots, &query) {
             let found = rows.len();
             let done = left.is_empty() || found >= CAP;
-            if CURRENT.load(Ordering::Relaxed) == serial {
-                let b = Batch { serial, rows, scanned: 0, done, capped: found >= CAP, source: Source::Index };
-                let ptr = Box::into_raw(Box::new(b));
-                unsafe {
-                    if PostMessageW(Some(HWND(hwnd_raw as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-                        drop(Box::from_raw(ptr));
-                    }
-                }
+            if !stop.load(Ordering::Relaxed) {
+                post(hwnd, Batch { serial, rows, scanned: 0, done, capped: found >= CAP, source: Source::Index });
             }
-            if !done {
-                walk_all(HWND(hwnd_raw as _), serial, left, query, found);
+            if done {
+                ended(&stop);
+            } else {
+                walk_all(hwnd, serial, stop, left, query, found);
             }
             return;
         }
-        walk_all(HWND(hwnd_raw as _), serial, roots, query, 0);
+        walk_all(hwnd, serial, stop, roots, query, 0);
     });
 }
 
-/// The plain walk (no index, or none yet), `found` matches being listed already.
-fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query, found: usize) {
+/// The plain walk (no index, or none yet), `found` matches being listed already. `stop` ends it.
+fn walk_all(hwnd: isize, serial: u64, stop: Arc<AtomicBool>, roots: Vec<PathBuf>, query: Query, found: usize) {
     let shared = Arc::new(Shared {
         queue: Mutex::new(roots.into_iter().collect()),
         wake: Condvar::new(),
@@ -151,14 +183,13 @@ fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query, found: u
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
     let mut handles = Vec::new();
     for _ in 0..workers {
-        let (s, q) = (shared.clone(), query.clone());
-        if let Ok(h) = std::thread::Builder::new().name("search".into()).spawn(move || walk(serial, &s, &q)) {
+        let (s, q, stop) = (shared.clone(), query.clone(), stop.clone());
+        if let Ok(h) = std::thread::Builder::new().name("search".into()).spawn(move || walk(&stop, &s, &q)) {
             handles.push(h);
         }
     }
-    let hwnd = hwnd.0 as isize;
     let _ = std::thread::Builder::new().name("search-post".into()).spawn(move || {
-        let post = |rows: Vec<Row>, done: bool| {
+        let send = |rows: Vec<Row>, done: bool| {
             let b = Batch {
                 serial,
                 rows,
@@ -167,37 +198,36 @@ fn walk_all(hwnd: HWND, serial: u64, roots: Vec<PathBuf>, query: Query, found: u
                 capped: shared.total.load(Ordering::Relaxed) >= CAP,
                 source: Source::Walk,
             };
-            let ptr = Box::into_raw(Box::new(b));
-            unsafe {
-                if PostMessageW(Some(HWND(hwnd as _)), WM_SEARCH, WPARAM(0), LPARAM(ptr as isize)).is_err() {
-                    drop(Box::from_raw(ptr));
-                }
+            // (Nobody is left to walk for once the window has closed.)
+            if !post(hwnd, b) {
+                stop.store(true, Ordering::Relaxed);
             }
         };
         loop {
             std::thread::sleep(std::time::Duration::from_millis(120));
-            if CURRENT.load(Ordering::Relaxed) != serial {
+            if stop.load(Ordering::Relaxed) {
                 break;
             }
             let done = shared.finished.load(Ordering::Relaxed);
             let rows = std::mem::take(&mut *shared.found.lock().unwrap());
-            post(rows, done);
+            send(rows, done);
             if done {
                 break;
             }
         }
+        ended(&stop);
         for h in handles {
             let _ = h.join();
         }
     });
 }
 
-fn walk(serial: u64, s: &Shared, q: &Query) {
+fn walk(stop: &AtomicBool, s: &Shared, q: &Query) {
     loop {
         let dir = {
             let mut queue = s.queue.lock().unwrap();
             loop {
-                if CURRENT.load(Ordering::Relaxed) != serial || s.total.load(Ordering::Relaxed) >= CAP {
+                if stop.load(Ordering::Relaxed) || s.total.load(Ordering::Relaxed) >= CAP {
                     s.finished.store(true, Ordering::Relaxed);
                     s.wake.notify_all();
                     return;
@@ -277,6 +307,23 @@ mod tests {
         assert!(only.matches("d", true) && !only.matches("b.jpg", false));
     }
 
+    /// Two windows and two panes search at once; only a new search in the same pane (or leaving it) stops one.
+    #[test]
+    fn searches_stop_only_their_own() {
+        let w = |n: isize| HWND(n as _);
+        let on = |s: &Arc<AtomicBool>| !s.load(Ordering::Relaxed);
+        let (a, b, pane) = (begin(w(-71), 0), begin(w(-72), 0), begin(w(-71), 1));
+        assert!(on(&a) && on(&b) && on(&pane));
+        let again = begin(w(-71), 0);
+        assert!(!on(&a) && on(&again) && on(&b) && on(&pane));
+        stop_pane(w(-72), 0);
+        assert!(!on(&b) && on(&again) && on(&pane));
+        ended(&again);
+        stop_pane(w(-71), 0);
+        assert!(on(&again), "one that ended isn't kept");
+        stop_pane(w(-71), 1);
+    }
+
     /// The walk on a scratch tree: every match at every depth, hidden ones left out, through `WM_SEARCH`'s batches
     /// (read here off the shared state instead of a window).
     #[test]
@@ -298,10 +345,10 @@ mod tests {
             scanned: AtomicU64::new(0),
             finished: AtomicBool::new(false),
         };
-        CURRENT.store(77, Ordering::Relaxed);
+        let stop = AtomicBool::new(false);
         std::thread::scope(|sc| {
             for _ in 0..3 {
-                sc.spawn(|| walk(77, &s, &Query::parse("photo")));
+                sc.spawn(|| walk(&stop, &s, &Query::parse("photo")));
             }
         });
         let mut names: Vec<String> = s.found.lock().unwrap().iter().map(|r| r.name.clone()).collect();
@@ -328,12 +375,12 @@ mod tests {
             scanned: AtomicU64::new(0),
             finished: AtomicBool::new(false),
         };
-        CURRENT.store(78, Ordering::Relaxed);
+        let stop = AtomicBool::new(false);
         let t = std::time::Instant::now();
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
         std::thread::scope(|sc| {
             for _ in 0..workers {
-                sc.spawn(|| walk(78, &s, &Query::parse(&what)));
+                sc.spawn(|| walk(&stop, &s, &Query::parse(&what)));
             }
         });
         let found = s.found.lock().unwrap();

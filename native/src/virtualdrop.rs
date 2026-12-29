@@ -24,6 +24,8 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 /// whether it's a folder, and what the descriptor says of its size and write time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
+    /// Its place in the source's list, by which its contents are asked for.
+    pub index: i32,
     pub name: String,
     pub dir: bool,
     pub size: Option<u64>,
@@ -70,6 +72,7 @@ pub fn items(data: &IDataObject) -> Vec<Item> {
                 let flags = d.dwFlags as i32;
                 let has = |f: windows::Win32::UI::Shell::FD_FLAGS| flags & f.0 != 0;
                 out.push(Item {
+                    index: i as i32,
                     name,
                     dir: has(FD_ATTRIBUTES) && d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
                     size: has(FD_FILESIZE).then(|| ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64),
@@ -85,12 +88,32 @@ pub fn items(data: &IDataObject) -> Vec<Item> {
     out
 }
 
-/// Item `index`'s bytes into `to` (a new file).
-fn write_item(data: &IDataObject, index: i32, item: &Item, to: &Path) -> Result<(), String> {
+/// The zone the files come from, when their source says it's the internet: a browser marks its drags as untrusted, a
+/// mail app or Explorer's zip folder names the zone. They're marked with it, as Explorer marks them (`mark.rs`).
+fn zone(data: &IDataObject) -> Option<u32> {
+    let number = |name| unsafe {
+        let mut med = data.GetData(&fmt(format(name), -1, TYMED_HGLOBAL.0 as u32)).ok()?;
+        let h = med.u.hGlobal;
+        let p = GlobalLock(h) as *const u32;
+        let v = (!p.is_null() && GlobalSize(h) >= 4).then(|| p.read_unaligned());
+        if !p.is_null() {
+            let _ = GlobalUnlock(h);
+        }
+        ReleaseStgMedium(&mut med);
+        v
+    };
+    match number(w!("ZoneIdentifier")) {
+        Some(z) => (crate::mark::INTERNET..=4).contains(&z).then_some(z),
+        None => number(w!("UntrustedDragDrop")).map(|_| crate::mark::INTERNET),
+    }
+}
+
+/// An item's bytes into `to` (a new file), marked as from `zone`.
+fn write_item(data: &IDataObject, item: &Item, to: &Path, zone: Option<u32>) -> Result<(), String> {
     let cf = format(w!("FileContents"));
     unsafe {
         let mut med = data
-            .GetData(&fmt(cf, index, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0) as u32))
+            .GetData(&fmt(cf, item.index, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0) as u32))
             .map_err(|e| e.message().to_string())?;
         let r = (|| -> Result<(), String> {
             if med.tymed == TYMED_ISTORAGE.0 as u32 {
@@ -98,7 +121,12 @@ fn write_item(data: &IDataObject, index: i32, item: &Item, to: &Path) -> Result<
                 let src = (*med.u.pstg).as_ref().ok_or("No storage")?;
                 let dst = StgCreateDocfile(&HSTRING::from(to.as_os_str()), STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, None).map_err(|e| e.message().to_string())?;
                 src.CopyTo(None, None, &dst).map_err(|e| e.message().to_string())?;
-                return dst.Commit(0).map_err(|e| e.message().to_string());
+                dst.Commit(0).map_err(|e| e.message().to_string())?;
+                drop(dst);
+                if let Some(z) = zone {
+                    crate::mark::set(to, z);
+                }
+                return Ok(());
             }
             let mut file = std::fs::File::create(to).map_err(|e| e.to_string())?;
             if med.tymed == TYMED_ISTREAM.0 as u32 {
@@ -128,6 +156,9 @@ fn write_item(data: &IDataObject, index: i32, item: &Item, to: &Path) -> Result<
                 let _ = GlobalUnlock(h);
                 r?;
             }
+            if let Some(z) = zone {
+                crate::mark::set(to, z);
+            }
             if let Some(t) = item.written {
                 let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
                 let h = windows::Win32::Foundation::HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&file));
@@ -152,32 +183,42 @@ pub struct Written {
     pub failed: Vec<(String, String)>,
 }
 
-/// Writes every item into `dest`. A top-level name already taken becomes "name (2)" (everything under it
-/// follows). COM must be up on the calling thread.
+/// Writes every item into `dest`. A name already taken, here or by another of the items (two attachments called
+/// "invoice.pdf"), becomes "name (2)"; everything in a folder follows it. COM must be up on the calling thread.
 pub fn write_all(data: &IDataObject, items: &[Item], dest: &Path) -> Written {
     let mut out = Written { dest: dest.to_path_buf(), ..Default::default() };
-    // Top-level name as offered (lowercased) -> the name it got here.
+    let zone = zone(data);
+    // A top-level folder's name as offered (lowercased) -> the name it got here.
     let mut tops: Vec<(String, PathBuf)> = Vec::new();
-    for (i, it) in items.iter().enumerate() {
+    for it in items {
         let (top, rest) = match it.name.split_once('\\') {
             Some((t, r)) => (t, Some(r)),
             None => (it.name.as_str(), None),
         };
-        let key = top.to_lowercase();
-        let base = match tops.iter().find(|(k, _)| *k == key) {
-            Some((_, p)) => p.clone(),
-            None => {
-                let p = crate::explorer::free_name(dest, top);
-                tops.push((key, p.clone()));
-                out.made.push(p.clone());
-                p
-            }
-        };
-        let to = rest.map_or(base.clone(), |r| base.join(r));
-        let r = if it.dir {
-            std::fs::create_dir_all(&to).map_err(|e| e.to_string())
+        let r = if rest.is_none() && !it.dir {
+            let to = crate::explorer::free_name(dest, top);
+            write_item(data, it, &to, zone).map(|_| out.made.push(to))
         } else {
-            to.parent().map_or(Ok(()), |p| std::fs::create_dir_all(p).map_err(|e| e.to_string())).and_then(|_| write_item(data, i as i32, it, &to))
+            let key = top.to_lowercase();
+            let base = match tops.iter().find(|(k, _)| *k == key) {
+                Some((_, p)) => p.clone(),
+                None => {
+                    let p = crate::explorer::free_name(dest, top);
+                    // (Made now, so a file of the same name offered next sees it's taken.)
+                    let _ = std::fs::create_dir_all(&p);
+                    tops.push((key, p.clone()));
+                    out.made.push(p.clone());
+                    p
+                }
+            };
+            let to = rest.map_or(base.clone(), |r| base.join(r));
+            if it.dir {
+                std::fs::create_dir_all(&to).map_err(|e| e.to_string())
+            } else {
+                let dir = to.parent().unwrap_or(&base);
+                let name = to.file_name().unwrap_or_default().to_string_lossy();
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string()).and_then(|_| write_item(data, it, &crate::explorer::free_name(dir, &name), zone))
+            }
         };
         if let Err(why) = r {
             out.failed.push((it.name.clone(), why));
@@ -216,6 +257,8 @@ mod tests {
     #[implement(IDataObject)]
     struct Source {
         items: Vec<(String, bool, Vec<u8>)>,
+        /// A browser's: says its files aren't to be trusted.
+        untrusted: bool,
     }
 
     fn global(bytes: &[u8]) -> HGLOBAL {
@@ -247,6 +290,9 @@ mod tests {
                     bytes.extend_from_slice(raw);
                 }
                 return Ok(STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: global(&bytes) }, pUnkForRelease: std::mem::ManuallyDrop::new(None) });
+            }
+            if self.untrusted && f.cfFormat == format(w!("UntrustedDragDrop")) {
+                return Ok(STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: global(&0x180Bu32.to_le_bytes()) }, pUnkForRelease: std::mem::ManuallyDrop::new(None) });
             }
             if f.cfFormat == format(w!("FileContents")) {
                 let (_, _, data) = self.items.get(f.lindex as usize).ok_or(windows::core::Error::from(HRESULT(0x8004_0064_u32 as i32)))?;
@@ -311,6 +357,7 @@ mod tests {
                 (r"Album\a.txt".into(), false, b"in the album".to_vec()),
                 (r"Album\Sub\b.txt".into(), false, b"deeper".to_vec()),
             ],
+            untrusted: false,
         }
         .into();
         let items = items(&src);
@@ -323,6 +370,44 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("photo.jpg")).unwrap(), b"already here");
         assert_eq!(std::fs::read(dest.join("Album").join("a.txt")).unwrap(), b"in the album");
         assert_eq!(std::fs::read(dest.join("Album").join("Sub").join("b.txt")).unwrap(), b"deeper");
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// Items of the same name, or the same once cleaned, are all kept; one with no name doesn't shift the contents of
+    /// those after it; a browser's are marked as from the internet.
+    #[test]
+    fn names_that_clash_and_names_missing() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let dest = std::env::temp_dir().join(format!("looker-vclash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let f = |name: &str, says: &str| (name.to_string(), false, says.as_bytes().to_vec());
+        let src: IDataObject = Source {
+            items: vec![
+                f("invoice.pdf", "one"),
+                f("Invoice.pdf", "two"),
+                f("..", "nobody's"),
+                f("a?.txt", "query"),
+                f("a*.txt", "star"),
+                f(r"Mail\x.txt", "x"),
+                f(r"Mail\x.txt", "x again"),
+                f("Mail", "a file"),
+            ],
+            untrusted: true,
+        }
+        .into();
+        let its = items(&src);
+        assert_eq!(its.iter().map(|i| i.index).collect::<Vec<_>>(), [0, 1, 3, 4, 5, 6, 7]);
+        let w = write_all(&src, &its, &dest);
+        assert!(w.failed.is_empty(), "{:?}", w.failed);
+        let read = |n: &str| std::fs::read_to_string(dest.join(n)).unwrap();
+        assert_eq!([read("invoice.pdf"), read("Invoice (2).pdf")], ["one", "two"]);
+        assert_eq!([read("a_.txt"), read("a_ (2).txt")], ["query", "star"]);
+        assert_eq!([read(r"Mail\x.txt"), read(r"Mail\x (2).txt"), read("Mail (2)")], ["x", "x again", "a file"]);
+        assert_eq!(w.made.len(), 6);
+        assert_eq!(crate::mark::of(&dest.join("invoice.pdf")), Some(3));
         let _ = std::fs::remove_dir_all(&dest);
     }
 

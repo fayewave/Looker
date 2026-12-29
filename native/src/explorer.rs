@@ -1920,6 +1920,11 @@ pub fn outermost(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.into_iter().filter(|p| !p.ancestors().skip(1).any(|a| with_norm(a, |k| all.contains(k)))).collect()
 }
 
+/// A drive itself (`D:\`), or a computer's share: not something to move, rename or delete.
+pub fn is_root(p: &Path) -> bool {
+    p.parent().is_none() && !p.to_string_lossy().starts_with("::")
+}
+
 /// A computer's share as a folder row (nothing read from it: it may be slow or need signing in to).
 fn share_row(path: PathBuf) -> Row {
     let name = folder_name(&path);

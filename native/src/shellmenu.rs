@@ -18,7 +18,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -81,9 +81,16 @@ enum Job {
 // --shell-menu-host` (`host_main`), started on the first menu and kept, which does what the menu thread did
 // (`worker`) and talks over its stdin/stdout (`wire`). Looker's side (`client_send`) starts it again after it dies,
 // and kills it when a menu takes over 10 s (a hung extension). Should it not start, the menus run in Looker as before.
+//
+// What a picked row does (Send to > Compressed folder) goes on in that process after the pick. So one that has run a row
+// isn't killed: it's let go (its stdin closes, as when Looker closes) and ends by itself once it's quiet (`linger`).
 
 /// This process is the menu host: `post` writes to stdout instead of posting to the window.
 static HOST: AtomicBool = AtomicBool::new(false);
+/// In the host: rows picked and not done with yet, whether any was picked at all, and a menu being built.
+static INVOKING: AtomicUsize = AtomicUsize::new(0);
+static INVOKED: AtomicBool = AtomicBool::new(false);
+static BUILDING: AtomicBool = AtomicBool::new(false);
 /// The host couldn't be started (or `LOOKER_SHELL_INPROC` is set): menus run in Looker's own thread.
 static IN_PROCESS: AtomicBool = AtomicBool::new(false);
 /// How long a menu may take before its host is taken for hung and killed.
@@ -133,6 +140,13 @@ fn push(job: Job) {
     }
 }
 
+/// A number for a menu, one for all of this process's windows: they share the host, and it's what tells whose rows are
+/// whose.
+pub fn next_request() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Asks for the shell's rows for `target`; they come back to `hwnd` as `WM_SHELL_MENU` with the same `req`.
 /// `extended` is Shift held (Windows' extended verbs: Copy as path, Open PowerShell window here...).
 pub fn request(hwnd: HWND, req: u64, target: Target, extended: bool) {
@@ -173,6 +187,7 @@ fn worker() {
         };
         match job {
             Job::Build { req, target, extended, hwnd } => {
+                BUILDING.store(true, Ordering::Relaxed);
                 current = None; // the old menu goes first (its extensions let go)
                 let hwnd = HWND(hwnd as _);
                 let built = match &target {
@@ -190,6 +205,7 @@ fn worker() {
                     None => Vec::new(),
                 };
                 post(hwnd, Built { req, nodes });
+                BUILDING.store(false, Ordering::Relaxed);
             }
             Job::Invoke { req, id, at, ctrl, shift, hwnd } => {
                 if let Some((r, menu)) = &current {
@@ -197,6 +213,7 @@ fn worker() {
                         let _ = menu.invoke(HWND(hwnd as _), id, POINT { x: at.0, y: at.1 }, ctrl, shift);
                     }
                 }
+                let _ = INVOKING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
             }
         }
     }
@@ -208,9 +225,8 @@ fn post(hwnd: HWND, built: Built) {
         static OUT: Mutex<()> = Mutex::new(());
         let _g = OUT.lock();
         let mut out = std::io::stdout().lock();
-        if wire::write_frame(&mut out, &wire::built(&built)).is_err() {
-            std::process::exit(0); // Looker is gone
-        }
+        // (Should it fail, Looker is gone or has let this host go: `host_main` ends it.)
+        let _ = wire::write_frame(&mut out, &wire::built(&built));
         return;
     }
     post_to_window(hwnd, built);
@@ -240,10 +256,82 @@ pub fn host_main() {
     let mut input = std::io::stdin().lock();
     while let Some(frame) = wire::read_frame(&mut input) {
         if let Some(job) = wire::job_from(&frame) {
+            if matches!(job, Job::Invoke { .. }) {
+                INVOKED.store(true, Ordering::Relaxed);
+                INVOKING.fetch_add(1, Ordering::Relaxed);
+            }
             push_local(job);
         }
     }
+    if INVOKED.load(Ordering::Relaxed) {
+        linger();
+    }
     std::process::exit(0);
+}
+
+/// How long the host has to be quiet before it ends, once Looker is done with it: after its picked rows have returned,
+/// and while one hasn't (it can be waiting for something).
+const QUIET: std::time::Duration = std::time::Duration::from_secs(5);
+const STUCK: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Waits for what the picked rows started: Windows' zipping, a window of an extension's. Nothing says when that's done, so
+/// it's taken to be once this process shows no window and does next to nothing for a while.
+fn linger() {
+    let from = std::time::Instant::now();
+    let mut busy = from;
+    let mut last = work_done();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = work_done();
+        // 64 KB read or written, or 50 ms of processor time: an extension that only looks in on something now and then
+        // does less.
+        if now.0.saturating_sub(last.0) > 64 << 10 || now.1.saturating_sub(last.1) > 500_000 {
+            (busy, last) = (std::time::Instant::now(), now);
+        }
+        if shows_a_window() {
+            busy = std::time::Instant::now();
+        } else if BUILDING.load(Ordering::Relaxed) && from.elapsed() > STUCK {
+            return; // the hung menu it was let go for, going round and round
+        }
+        let quiet = if INVOKING.load(Ordering::Relaxed) > 0 { STUCK } else { QUIET };
+        if busy.elapsed() > quiet {
+            return;
+        }
+    }
+}
+
+/// The bytes this process has read and written, and its processor time in 100 ns.
+fn work_done() -> (u64, u64) {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS};
+    let mut io = IO_COUNTERS::default();
+    let (mut made, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe {
+        let _ = GetProcessIoCounters(GetCurrentProcess(), &mut io);
+        let _ = GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user);
+    }
+    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    (io.ReadTransferCount + io.WriteTransferCount, ticks(kernel) + ticks(user))
+}
+
+fn shows_a_window() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible};
+    unsafe extern "system" fn each(h: HWND, found: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let (mut pid, mut r) = (0, RECT::default());
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                *(found.0 as *mut bool) = true;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut found = false;
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut bool as isize));
+    }
+    found
 }
 
 /// Looker's side of the host: the process, its stdin, which start of it this is, and the menu it's working on
@@ -258,9 +346,11 @@ struct Client {
     /// This host has answered a menu; hosts in a row that ended without answering any.
     answered: bool,
     dud: u32,
+    /// This host has run a row, which may still be at work.
+    invoked: bool,
 }
 
-static CLIENT: Mutex<Client> = Mutex::new(Client { child: None, stdin: None, life: 0, pending: None, last: None, answered: false, dud: 0 });
+static CLIENT: Mutex<Client> = Mutex::new(Client { child: None, stdin: None, life: 0, pending: None, last: None, answered: false, dud: 0, invoked: false });
 
 /// Starts the host (and its reader), unless it's running.
 fn ensure_host(c: &mut Client) -> bool {
@@ -284,6 +374,7 @@ fn ensure_host(c: &mut Client) -> bool {
     };
     c.life += 1;
     c.answered = false;
+    c.invoked = false;
     let life = c.life;
     c.child = Some(child);
     c.stdin = Some(stdin);
@@ -320,6 +411,7 @@ fn client_send(job: Job) -> Result<(), Job> {
             match &job {
                 Job::Build { req, hwnd, .. } => c.pending = Some((*req, *hwnd, std::time::Instant::now())),
                 Job::Invoke { .. } => {
+                    c.invoked = true;
                     // A verb that opens a window (Properties, an editor) may bring it to the front.
                     if let Some(pid) = c.child.as_ref().map(|ch| ch.id()) {
                         unsafe {
@@ -352,10 +444,8 @@ fn read_host(life: u64, mut out: std::process::ChildStdout) {
             if c.life != life {
                 return;
             }
-            let hwnd = c.pending.map(|p| p.1);
-            if c.pending.is_some_and(|p| p.0 == built.req) {
-                c.pending = None;
-            }
+            // (One asked for before the newest, by this window or another, has no menu any more.)
+            let hwnd = c.pending.take_if(|p| p.0 == built.req).map(|p| p.1);
             c.answered = true;
             c.dud = 0;
             hwnd
@@ -396,18 +486,35 @@ fn read_host(life: u64, mut out: std::process::ChildStdout) {
 }
 
 /// A menu the host hasn't answered in `HUNG`: an extension hangs, so the host goes (`read_host` then answers it
-/// with no rows).
+/// with no rows). One that has run a row is only let go.
 fn watchdog() {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let mut c = CLIENT.lock().unwrap();
-        if c.pending.is_some_and(|p| p.2.elapsed() > HUNG) {
+        if !c.pending.is_some_and(|p| p.2.elapsed() > HUNG) {
+            continue;
+        }
+        if !c.invoked {
             crate::trace::mark("shell menu host hung: killed");
             if let Some(ch) = c.child.as_mut() {
                 let _ = ch.kill();
             }
+            continue;
+        }
+        crate::trace::mark("shell menu host hung: let go");
+        let unanswered = let_go(&mut c);
+        drop(c);
+        if let Some((req, hwnd, _)) = unanswered {
+            post_to_window(HWND(hwnd as _), Built { req, nodes: Vec::new() });
         }
     }
+}
+
+/// Leaves the host to end by itself (`linger`); the next menu starts another. Returns the menu it hadn't answered.
+fn let_go(c: &mut Client) -> Option<(u64, isize, std::time::Instant)> {
+    c.life += 1; // its `read_host` stops listening
+    (c.child, c.stdin, c.last) = (None, None, None);
+    c.pending.take()
 }
 
 /// The pipe's format: frames of a u32 length and that many bytes; jobs and menus in little-endian fields, strings
@@ -712,6 +819,41 @@ const OWN_LABELS: &[&str] = &["Open in Looker", "Open folder in Looker", "Open f
 /// Submenus Looker has its own of, by label (a submenu has no verb).
 const OWN_SUBS: &[&str] = &["open with", "share"];
 
+/// The same in Windows' language, from where Windows takes them (Open with, Share).
+fn own_subs() -> &'static [String] {
+    static SUBS: OnceLock<Vec<String>> = OnceLock::new();
+    SUBS.get_or_init(|| {
+        let theirs = [("shell32.dll", &[5376u32, 5377, 9016, 33011, 33016][..]), ("ntshrui.dll", &[107, 5151, 5168])];
+        let mut out: Vec<String> = OWN_SUBS.iter().map(|s| s.to_string()).collect();
+        for (dll, ids) in theirs {
+            out.extend(strings_of(dll, ids).iter().map(|s| sub_label(s)).filter(|s| !s.is_empty()));
+        }
+        out
+    })
+}
+
+fn sub_label(raw: &str) -> String {
+    clean_label(raw).trim_end_matches(['.', '\u{2026}']).trim_end().to_lowercase()
+}
+
+/// Texts of one of Windows' own DLLs, by number, in the user's language.
+fn strings_of(dll: &str, ids: &[u32]) -> Vec<String> {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    unsafe {
+        let Ok(m) = LoadLibraryExW(&windows::core::HSTRING::from(dll), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_SEARCH_SYSTEM32) else { return Vec::new() };
+        let out = ids
+            .iter()
+            .filter_map(|&id| {
+                let mut buf = [0u16; 256];
+                let n = windows::Win32::UI::WindowsAndMessaging::LoadStringW(Some(m.into()), id, PWSTR(buf.as_mut_ptr()), buf.len() as i32);
+                (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+            })
+            .collect();
+        let _ = windows::Win32::Foundation::FreeLibrary(m);
+        out
+    }
+}
+
 /// The shell's menu for files, folders or drives (one parent each, or any mix: then under the desktop by full
 /// path, as Explorer's search results do). `extended` is Shift held (Windows' extended verbs: Copy as path,
 /// Open PowerShell window here...). `skip` names more verbs to leave out (Edit, Print when Looker shows its own).
@@ -838,7 +980,7 @@ impl Walker<'_> {
                 }
                 let enabled = mii.fState.0 & MFS_DISABLED.0 == 0;
                 if !mii.hSubMenu.is_invalid() {
-                    if OWN_SUBS.contains(&label.to_lowercase().as_str()) || depth >= DEPTH {
+                    if own_subs().contains(&sub_label(&raw)) || depth >= DEPTH {
                         continue;
                     }
                     // Filled when opened: Send to, New, Open with...
@@ -1155,6 +1297,77 @@ mod tests {
         let pid2 = CLIENT.lock().unwrap().child.as_ref().map(|c| c.id()).unwrap();
         assert_ne!(pid, pid2, "a new host");
         assert!(!IN_PROCESS.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn numbers_are_one_windows_each() {
+        let (a, b) = (next_request(), next_request());
+        assert!(a != 0 && b > a);
+    }
+
+    /// Windows' own names for the submenus Looker has itself (whatever language this runs in, there are some).
+    #[test]
+    fn windows_own_submenu_names_are_found() {
+        assert!(own_subs().len() > OWN_SUBS.len(), "{:?}", own_subs());
+        assert_eq!(sub_label("Open &with..."), "open with");
+        assert_eq!(sub_label("Sen&d to"), "send to");
+    }
+
+    /// Send to > Compressed folder goes on after Looker lets the host go, and the host ends once it's done. (English
+    /// Windows; makes its zip in a scratch folder.) Run: `cargo test -- --ignored picked_rows_outlive_looker`.
+    #[test]
+    #[ignore]
+    fn picked_rows_outlive_looker() {
+        if std::env::var_os("LOOKER_SHELL_HOST_EXE").is_none() {
+            let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("looker.exe");
+            unsafe { std::env::set_var("LOOKER_SHELL_HOST_EXE", exe) };
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *TEST_SINK.lock().unwrap() = Some(tx);
+        let dir = std::env::temp_dir().join(format!("looker-sendto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("noise.bin");
+        // Noise: it doesn't compress, so the zip is as big and takes a moment.
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let noise: Vec<u8> = (0..(24usize << 20) / 8)
+            .flat_map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()
+            })
+            .collect();
+        std::fs::write(&file, &noise).unwrap();
+        let req = next_request();
+        request(HWND::default(), req, Target::Items(vec![file], Vec::new()), false);
+        let b = rx.recv_timeout(std::time::Duration::from_secs(15)).expect("an answer");
+        fn find(nodes: &[Node]) -> Option<u16> {
+            nodes.iter().find_map(|n| match n {
+                Node::Item { id, label, .. } if label.to_lowercase().starts_with("compressed") => Some(*id),
+                Node::Sub { children, .. } => find(children),
+                _ => None,
+            })
+        }
+        let id = find(&b.nodes).expect("Send to > Compressed folder");
+        invoke(HWND::default(), req, id, POINT::default());
+        let mut host = {
+            let mut c = CLIENT.lock().unwrap();
+            let host = c.child.take().unwrap();
+            let_go(&mut c);
+            host
+        };
+        let t = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = host.try_wait().unwrap() {
+                break s;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(60), "the host never ended");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        println!("the host ended after {:.1} s", t.elapsed().as_secs_f64());
+        assert!(status.success());
+        let zip = std::fs::metadata(dir.join("noise.zip")).expect("the zip");
+        assert!(zip.len() as usize >= noise.len(), "whole: {} of {}", zip.len(), noise.len());
     }
 
     #[test]

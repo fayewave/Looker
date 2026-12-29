@@ -132,7 +132,8 @@ impl App {
     /// A listing's rows: each folder's size if known, the rest asked for (and the folder they're in watched, so
     /// sizes follow changes inside). Returns whether any was filled in.
     pub(super) fn fill_folder_sizes(&mut self, rows: &mut [Row]) -> bool {
-        if !self.wants_folder_sizes() {
+        // (A search's results can be thousands of folders, one inside another: their sizes aren't asked for.)
+        if !self.wants_folder_sizes() || matches!(self.explorer.place, Some(crate::explorer::Place::Search(..))) {
             // Nothing wanted here: what this pane asked for before stops, and isn't watched.
             crate::foldersize::request(self.size_owner(), Vec::new());
             self.size_fx.forget_pane(self.explorer.pane_key());

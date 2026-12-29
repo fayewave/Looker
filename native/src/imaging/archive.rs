@@ -145,6 +145,9 @@ struct Reader {
     raw_name: Option<String>,
     /// What the entry `next` gave points at, when it's a link: a path inside the archive ("" when it leads outside).
     link: Option<String>,
+    path: PathBuf,
+    /// A zip's names in an old code page, once one is met (zipnames.rs).
+    names: Option<super::zipnames::Names>,
 }
 
 impl Drop for Reader {
@@ -196,7 +199,7 @@ impl Reader {
         if a.is_null() {
             return Err("archive_read_new failed".into());
         }
-        let mut r = Reader { l, a, raw_name: None, link: None };
+        let mut r = Reader { l, a, raw_name: None, link: None, path: path.to_path_buf(), names: None };
         unsafe {
             (l.support_filter_all)(a);
             (l.support_format_all)(a);
@@ -218,6 +221,20 @@ impl Reader {
         if e.is_empty() { "the archive couldn't be read".into() } else { e }
     }
 
+    /// Whether the file is read as is, as one entry, and isn't even compressed: it's no archive at all. (libarchive's raw
+    /// format takes anything: a web page saved as "photos.zip" was an archive of one file, "photos".)
+    fn no_archive(&self) -> bool {
+        let raw = cstr(unsafe { (self.l.format_name)(self.a) }) == "raw";
+        raw && !(0..unsafe { (self.l.filter_count)(self.a) }).any(|i| unsafe { (self.l.filter_code)(self.a, i) } != 0)
+    }
+
+    /// `name` as it should read: archives needn't say how their names are written (zipnames.rs).
+    fn mended(&mut self, name: String) -> String {
+        let zip = unsafe { (self.l.format)(self.a) } & 0xFF0000 == 0x50000;
+        let path = &self.path;
+        super::zipnames::mend(&name, || zip.then(|| super::zipnames::Names::of(path)), &mut self.names).unwrap_or(name)
+    }
+
     /// The next entry, or None at the end.
     fn next(&mut self) -> Result<Option<Entry>, String> {
         let mut e: *mut c_void = std::ptr::null_mut();
@@ -228,13 +245,17 @@ impl Reader {
         if (r != ARCHIVE_OK && r != ARCHIVE_WARN) || e.is_null() {
             return Err(self.error());
         }
+        if self.no_archive() {
+            return Err("it isn't an archive, or it's damaged".into());
+        }
         let raw = cstr(unsafe { (self.l.format_name)(self.a) }) == "raw";
         let w = unsafe { (self.l.entry_pathname_w)(e) };
-        let mut path = if !w.is_null() {
+        let path = if !w.is_null() {
             wstr(w)
         } else {
             cstr(unsafe { (self.l.entry_pathname_utf8)(e) })
         };
+        let mut path = self.mended(path);
         if raw {
             path = self.raw_name.clone().unwrap_or(path);
         }
@@ -245,9 +266,10 @@ impl Reader {
         // A hard link names a path in the archive, a symbolic one a path from its own folder.
         let hard = wstr(unsafe { (self.l.entry_hardlink_w)(e) });
         self.link = if !hard.is_empty() {
-            Some(follow("", hard.trim_start_matches('/')))
+            Some(follow("", self.mended(hard).trim_start_matches('/')))
         } else if kind == AE_IFLNK {
-            Some(follow(path.rsplit_once('/').map_or("", |(d, _)| d), &wstr(unsafe { (self.l.entry_symlink_w)(e) })))
+            let to = self.mended(wstr(unsafe { (self.l.entry_symlink_w)(e) }));
+            Some(follow(path.rsplit_once('/').map_or("", |(d, _)| d), &to))
         } else {
             None
         };
@@ -290,13 +312,31 @@ impl WideNul for std::ffi::OsStr {
     }
 }
 
+/// What's in an archive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// Why the rest couldn't be read, when it's damaged part way (a download cut short): `entries` are those before.
+    pub damaged: Option<String>,
+}
+
 /// Every entry of the archive at `path`, with the folders its files imply added (zips often list none), in the
 /// archive's order.
-pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
+pub fn list(path: &Path) -> Result<Listing, String> {
     let mut r = Reader::open(path)?;
     let mut out: Vec<Entry> = Vec::new();
+    let mut damaged = None;
     let mut seen = std::collections::HashSet::new();
-    while let Some(e) = r.next()? {
+    loop {
+        let e = match r.next() {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(why) if out.is_empty() => return Err(why),
+            Err(why) => {
+                damaged = Some(why);
+                break;
+            }
+        };
         r.skip();
         if e.path.is_empty() || !seen.insert(e.path.clone()) {
             continue;
@@ -312,7 +352,7 @@ pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
         }
         out.push(e);
     }
-    Ok(out)
+    Ok(Listing { entries: out, damaged })
 }
 
 /// Reads the files `want` picks, in the archive's order, handing each to `f` with its bytes (up to `max` bytes; a
@@ -369,11 +409,23 @@ pub struct Extracted {
     pub files: usize,
     pub skipped_encrypted: usize,
     pub failed: usize,
+    /// Why the first of the failed ones did.
+    pub why: Option<String>,
+    /// It ended before the last file, and why: the disk is full, or the rest of the archive can't be read.
+    pub ended: Option<String>,
+    /// The first of those: another archive won't fit either.
+    pub full: bool,
+}
+
+/// There's no room left on the disk (or the user's share of it).
+fn disk_full(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(112 | 39 | 1295))
 }
 
 /// Extracts the entries `pick` chooses into `dest`, each at its path with `strip` (a folder prefix, or "") taken off
 /// the front. An existing file of the same name isn't overwritten: the new one gets " (2)" and so on. `progress` is
-/// told the bytes written so far and each file's name; returning false from it stops.
+/// told the bytes written so far and each file's name; returning false from it stops. The files of a downloaded archive
+/// are marked as downloaded too (`mark.rs`).
 pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> bool, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<Extracted, String> {
     let mut r = Reader::open(path)?;
     let mut done = Extracted::default();
@@ -382,8 +434,20 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
     let mut links: Vec<(PathBuf, String)> = Vec::new();
     let mut made: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
     let mut stop = false;
+    let zone = crate::mark::of(path);
     std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    while let Some(e) = r.next()? {
+    let mut any = false;
+    loop {
+        let e = match r.next() {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Err(why) if !any => return Err(why),
+            Err(why) => {
+                done.ended = Some(format!("the rest is damaged ({why})"));
+                break;
+            }
+        };
+        any = true;
         if !pick(&e) {
             r.skip();
             continue;
@@ -411,15 +475,27 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
             let _ = std::fs::create_dir_all(parent);
         }
         let target = unique(&target);
-        let Ok(mut file) = std::fs::File::create(&target) else {
-            done.failed += 1;
-            r.skip();
-            continue;
+        let mut file = match std::fs::File::create(&target) {
+            Ok(f) => f,
+            Err(err) => {
+                done.failed += 1;
+                if disk_full(&err) {
+                    done.full = true;
+                    break;
+                }
+                done.why.get_or_insert(format!("{}: {err}", e.name()));
+                r.skip();
+                continue;
+            }
         };
         let name = e.name().to_string();
+        let mut full = false;
         let res = r.data(&mut |b| {
             use std::io::Write;
-            file.write_all(b).map_err(|e| e.to_string())?;
+            file.write_all(b).map_err(|e| {
+                full = disk_full(&e);
+                e.to_string()
+            })?;
             written += b.len() as u64;
             if !progress(written, &name) {
                 stop = true;
@@ -429,10 +505,20 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
         });
         if res.is_err() || stop {
             // (Stopped part way: a cut-off file would pass for the whole one.)
-            done.failed += res.is_err() as usize;
             drop(file);
             let _ = std::fs::remove_file(&target);
+            if let Err(err) = res {
+                done.failed += 1;
+                if full {
+                    done.full = true;
+                    break;
+                }
+                done.why.get_or_insert(format!("{name}: {err}"));
+            }
         } else {
+            if let Some(z) = zone {
+                crate::mark::set(&target, z);
+            }
             if e.mtime > 0 {
                 // (A damaged one can be past any date.)
                 if let Some(t) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(e.mtime as u64)) {
@@ -446,8 +532,11 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
             break;
         }
     }
+    if done.full {
+        done.ended = Some("the disk is full".into());
+    }
     // Again while some are found: a link can point at another.
-    while !stop && !links.is_empty() {
+    while !stop && !done.full && !links.is_empty() {
         let before = links.len();
         links.retain(|(at, to)| {
             let Some(from) = made.get(to) else { return true };
@@ -457,12 +546,17 @@ pub fn extract(path: &Path, dest: &Path, strip: &str, pick: &dyn Fn(&Entry) -> b
             let at = unique(at);
             match std::fs::copy(from, &at) {
                 Ok(_) => done.files += 1,
-                Err(_) => done.failed += 1,
+                Err(err) => {
+                    done.failed += 1;
+                    done.why.get_or_insert(format!("{}: {err}", at.file_name().unwrap_or_default().to_string_lossy()));
+                }
             }
             false
         });
         if links.len() == before {
-            done.failed += before; // to a folder, or to something that isn't here
+            // To a folder, or to something that isn't here.
+            done.failed += before;
+            done.why.get_or_insert(format!("{}: it's a link to something that wasn't extracted", links[0].0.file_name().unwrap_or_default().to_string_lossy()));
             break;
         }
     }
@@ -514,9 +608,12 @@ pub fn can_add(path: &Path) -> Result<(), String> {
     }
     let code = unsafe { (r.l.format)(r.a) };
     let raw = cstr(unsafe { (r.l.format_name)(r.a) }) == "raw";
-    if raw || writable(code).is_none() {
+    if raw {
+        return Err("files can't be added to this kind of archive".into());
+    }
+    if writable(code).is_none() {
         let name = cstr(unsafe { (r.l.format_name)(r.a) });
-        return Err(format!("files can't be added to a {} archive", if name.is_empty() { "this kind of".into() } else { name }));
+        return Err(format!("files can't be added to {} archive", if name.is_empty() { "this kind of".into() } else { format!("a {name}") }));
     }
     Ok(())
 }
@@ -528,7 +625,7 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
     let tmp = unfinished(path);
     let r = add_as(path, &tmp, files, dir, progress);
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp); // (once libarchive has let go of it)
+        discard(&tmp); // (once libarchive has let go of it)
     }
     let added = r?;
     // In its place (MoveFileEx replaces): the old one is gone only once the new one is whole.
@@ -539,14 +636,18 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
 /// `add`'s work: the archive with the files in it, written as `tmp`.
 fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     // What goes in, and where: each file at dir/name, a folder's files under dir/folder/...
-    let mut items: Vec<(String, PathBuf)> = Vec::new();
-    for f in files {
-        walk(dir.trim_matches('/'), f, &mut items, &mut 0);
+    let mut w = Walk::default();
+    w.all(dir.trim_matches('/'), files);
+    // (A folder that can't be read stops it before anything is changed. Links are counted beforehand: `measure`.)
+    if let Some((p, why)) = w.left.first() {
+        return Err(format!("{}: {why}", p.display()));
     }
-    let replaced: std::collections::HashSet<&str> = items.iter().map(|(a, _)| a.as_str()).collect();
+    let items = w.items;
+    // (Windows takes "Photo.jpg" and "photo.JPG" for one file: so does this.)
+    let replaced: std::collections::HashSet<String> = items.iter().map(|(a, _)| a.to_lowercase()).collect();
 
     let l = lib()?;
-    let r = Reader::open(path)?;
+    let mut r = Reader::open(path)?;
     let w = unsafe { (l.write_new)() };
     if w.is_null() {
         return Err("archive_write_new failed".into());
@@ -581,6 +682,9 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
             if unsafe { (l.write_set_format)(w.1, fmt) } != ARCHIVE_OK {
                 return Err(werr(&w));
             }
+            if fmt == 0x50000 {
+                unsafe { (l.write_set_options)(w.1, c"zip:hdrcharset=UTF-8".as_ptr()) };
+            }
             let n = unsafe { (l.filter_count)(r.a) };
             for i in 0..n {
                 let f = unsafe { (l.filter_code)(r.a, i) };
@@ -611,13 +715,19 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
             let n = (0..).take_while(|&i| unsafe { *w16.add(i) } != 0).count();
             String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(w16, n) })
         };
-        let key = p.replace('\\', "/");
+        // (One in an old code page is written on as it reads.)
+        let mended = r.mended(p.clone());
+        if mended != p {
+            let w16 = std::ffi::OsStr::new(&mended).encode_wide_nul();
+            unsafe { (l.entry_copy_pathname_w)(e, w16.as_ptr()) };
+        }
+        let key = mended.replace('\\', "/");
         let key = key.trim_start_matches("./").trim_matches('/');
         // (Heard about here too: copying a large archive across takes a while, and can be stopped.)
         if !progress(written, key) {
             return Err("cancelled".into());
         }
-        if replaced.contains(key) {
+        if replaced.contains(&key.to_lowercase()) {
             unsafe { (l.data_skip)(r.a) };
             continue;
         }
@@ -641,7 +751,7 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
         }
     }
     drop(r);
-    let added = match write_items(l, w.1, &items, &mut buf, written, progress) {
+    let added = match write_items(l, w.1, &items, &mut buf, written, None, progress) {
         Ok(n) => n,
         Err(e) => {
             return Err(if e.is_empty() { werr(&w) } else { e });
@@ -655,19 +765,25 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
 
 /// Each `(path inside, file on disk)` of `items` written into the open archive `w` (folders as folder entries, files
 /// with their bytes), counting on from `written` bytes for `progress`. Returns how many files went in; an error is
-/// libarchive's for "" (the caller reads it from `w`), "cancelled", or a file that couldn't be read.
-fn write_items(l: &Lib, w: *mut c_void, items: &[(String, PathBuf)], buf: &mut [u8], mut written: u64, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+/// libarchive's for "" (the caller reads it from `w`), "cancelled", or a file that couldn't be read. With `left`, one that
+/// can't be opened (another app has it locked) goes there instead, and the rest go on.
+fn write_items(l: &Lib, w: *mut c_void, items: &[(String, PathBuf)], buf: &mut [u8], mut written: u64, mut left: Option<&mut Vec<Left>>, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     let mut added = 0;
     for (at, src) in items {
+        // Opened before it's named in the archive, where it can't be taken back.
+        let opened = std::fs::metadata(src).and_then(|m| Ok((if m.is_dir() { None } else { Some(std::fs::File::open(src)?) }, m)));
+        let (file, meta) = match opened {
+            Ok(x) => x,
+            Err(err) => match left.as_deref_mut() {
+                Some(left) => {
+                    left.push((src.clone(), err.to_string()));
+                    continue;
+                }
+                None => return Err(format!("{}: {err}", src.display())),
+            },
+        };
         let e = unsafe { (l.entry_new)() };
         let pw: Vec<u16> = std::ffi::OsStr::new(at).encode_wide_nul();
-        let meta = match std::fs::metadata(src) {
-            Ok(m) => m,
-            Err(err) => {
-                unsafe { (l.entry_free)(e) };
-                return Err(format!("{}: {err}", src.display()));
-            }
-        };
         let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         unsafe {
             (l.entry_copy_pathname_w)(e, pw.as_ptr());
@@ -687,11 +803,8 @@ fn write_items(l: &Lib, w: *mut c_void, items: &[(String, PathBuf)], buf: &mut [
         if !ok {
             return Err(String::new());
         }
-        if meta.is_dir() {
-            continue;
-        }
+        let Some(mut f) = file else { continue };
         use std::io::Read;
-        let mut f = std::fs::File::open(src).map_err(|err| format!("{}: {err}", src.display()))?;
         let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         loop {
             let n = f.read(buf).map_err(|err| format!("{}: {err}", src.display()))?;
@@ -714,18 +827,28 @@ fn write_items(l: &Lib, w: *mut c_void, items: &[(String, PathBuf)], buf: &mut [
 /// Renames the finished `tmp` to `to` (replacing it), retrying for a moment while something holds the new file
 /// (Defender scans a freshly written archive: "being used by another process"); on failure `tmp` is removed.
 fn put_in_place(tmp: &Path, to: &Path) -> Result<(), String> {
+    patiently(|| std::fs::rename(tmp, to)).map_err(|e| {
+        discard(tmp);
+        format!("{}: {e}", to.display())
+    })
+}
+
+/// An unfinished archive nobody wants any more.
+fn discard(tmp: &Path) {
+    let _ = patiently(|| std::fs::remove_file(tmp));
+}
+
+/// `f`, tried again for two seconds while another program has the file (Defender, a sync app): a sharing violation, or
+/// access denied, which is what a rename over an open file gives.
+fn patiently(f: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
-        match std::fs::rename(tmp, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.raw_os_error() == Some(32) && tries < 40 => {
+        match f() {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && tries < 40 => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => {
-                let _ = std::fs::remove_file(tmp);
-                return Err(format!("{}: {e}", to.display()));
-            }
+            r => return r,
         }
     }
 }
@@ -735,28 +858,74 @@ pub fn unfinished(path: &Path) -> PathBuf {
     path.with_extension(format!("{}.looker-new", path.extension().and_then(|e| e.to_str()).unwrap_or("")))
 }
 
-/// `p` as `base/name` and everything below it, in `out`, their sizes added to `bytes`. Links aren't followed: junctions
-/// and symbolic links are left out (one can lead back to a folder it's in).
-fn walk(base: &str, p: &Path, out: &mut Vec<(String, PathBuf)>, bytes: &mut u64) {
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let at = if base.is_empty() { name.to_string() } else { format!("{base}/{name}") };
-    let Ok(meta) = std::fs::symlink_metadata(p) else { return };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    if meta.is_dir() {
-        out.push((at.clone(), p.to_path_buf()));
-        if let Ok(rd) = std::fs::read_dir(p) {
-            let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            kids.sort();
-            for k in kids {
-                walk(&at, &k, out, bytes);
+/// Something that didn't go into an archive, and why.
+pub type Left = (PathBuf, String);
+
+/// Files and folders on their way into an archive.
+#[derive(Default)]
+struct Walk {
+    /// Each one's path in the archive, and on the disk.
+    items: Vec<(String, PathBuf)>,
+    bytes: u64,
+    /// Folders that can't be read.
+    left: Vec<Left>,
+    /// Junctions and symbolic links: they aren't followed (one can lead back to a folder it's in).
+    links: Vec<PathBuf>,
+}
+
+impl Walk {
+    /// Each of `files` in the archive's folder `base`, with all inside. Two of the same name (from different folders)
+    /// can't share a path in it: the second is "name (2)".
+    fn all(&mut self, base: &str, files: &[PathBuf]) {
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for f in files {
+            let name = f.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+            let mut free = name.clone();
+            let mut n = 2;
+            while !taken.insert(free.to_lowercase()) {
+                let p = Path::new(&name);
+                free = match (p.file_stem(), p.extension()) {
+                    (Some(s), Some(x)) if !f.is_dir() => format!("{} ({n}).{}", s.to_string_lossy(), x.to_string_lossy()),
+                    _ => format!("{name} ({n})"),
+                };
+                n += 1;
             }
+            self.one(if base.is_empty() { free } else { format!("{base}/{free}") }, f);
         }
-    } else {
-        *bytes += meta.len();
-        out.push((at, p.to_path_buf()));
     }
+
+    fn one(&mut self, at: String, p: &Path) {
+        let meta = match std::fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(e) => return self.left.push((p.to_path_buf(), e.to_string())),
+        };
+        if meta.file_type().is_symlink() {
+            self.links.push(p.to_path_buf());
+        } else if meta.is_dir() {
+            self.items.push((at.clone(), p.to_path_buf()));
+            match std::fs::read_dir(p) {
+                Ok(rd) => {
+                    let mut kids: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                    kids.sort();
+                    for k in kids {
+                        let name = k.file_name().unwrap_or_default().to_string_lossy();
+                        self.one(format!("{at}/{name}"), &k);
+                    }
+                }
+                Err(e) => self.left.push((p.to_path_buf(), e.to_string())),
+            }
+        } else {
+            self.bytes += meta.len();
+            self.items.push((at, p.to_path_buf()));
+        }
+    }
+}
+
+/// How many bytes adding `files` (folders with all inside) reads, and how many links among them are left out.
+pub fn measure(files: &[PathBuf]) -> (u64, usize) {
+    let mut w = Walk::default();
+    w.all("", files);
+    (w.bytes, w.links.len())
 }
 
 /// What `create` writes.
@@ -780,14 +949,17 @@ impl NewKind {
 /// `files` and `folders` (each folder with all inside, links not followed: junctions and symbolic links are left
 /// out) as each one's name and below, in a new archive written to `dest` (written beside it first, then named, so
 /// a cancelled or failed one leaves nothing behind). `total` is set to the bytes to read before any are; `progress`
-/// hears the bytes read and each file's name, and stops it by returning false. Returns how many files went in.
-pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnMut(u64), progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
-    let mut items: Vec<(String, PathBuf)> = Vec::new();
-    let mut bytes = 0u64;
-    for f in files {
-        walk("", f, &mut items, &mut bytes);
+/// hears the bytes read and each file's name, and stops it by returning false. Returns how many files went in, and
+/// what couldn't be read or is a link, with why.
+pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnMut(u64), progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<(usize, Vec<Left>), String> {
+    let mut walked = Walk::default();
+    walked.all("", files);
+    let (items, mut left) = (walked.items, walked.left);
+    left.extend(walked.links.into_iter().map(|p| (p, "it's a link to somewhere else".to_string())));
+    if items.is_empty() {
+        return Err(left.first().map_or("there's nothing to compress".into(), |(_, why)| why.clone()));
     }
-    total(bytes);
+    total(walked.bytes);
     let l = lib()?;
     let tmp = dest.with_extension(format!("{}.looker-new", kind.ext()));
     let w = unsafe { (l.write_new)() };
@@ -821,24 +993,30 @@ pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnM
         }
     }
     let mut buf = vec![0u8; 1 << 18];
-    let added = match write_items(l, w.1, &items, &mut buf, 0, progress) {
+    let added = write_items(l, w.1, &items, &mut buf, 0, Some(&mut left), progress);
+    let added = match added {
+        // (Not one of them could be read.)
+        Ok(0) if !left.is_empty() && !items.iter().any(|(_, p)| p.is_dir()) => Err(left[0].1.clone()),
+        Err(e) if e.is_empty() => Err(werr(&w)),
+        r => r,
+    };
+    let added = match added {
         Ok(n) => n,
-        Err(e) => {
-            let msg = if e.is_empty() { werr(&w) } else { e };
+        Err(msg) => {
             drop(w);
-            let _ = std::fs::remove_file(&tmp);
+            discard(&tmp);
             return Err(msg);
         }
     };
     if unsafe { (l.write_close)(w.1) } != ARCHIVE_OK {
         let msg = werr(&w);
         drop(w);
-        let _ = std::fs::remove_file(&tmp);
+        discard(&tmp);
         return Err(msg);
     }
     drop(w);
     put_in_place(&tmp, dest)?;
-    Ok(added)
+    Ok((added, left))
 }
 
 /// `p`, or "name (2).ext", "name (3).ext"... when it's taken.
@@ -884,7 +1062,7 @@ mod tests {
             assert!(ok.success(), "tar made {name}");
             can_add(&ar).unwrap();
             assert_eq!(add(&ar, &[extra.clone()], "inner", &mut |_, _| true).unwrap(), 1, "{name}");
-            let names: Vec<String> = list(&ar).unwrap().into_iter().map(|e| e.path).collect();
+            let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
             assert!(names.contains(&"inner/added.txt".to_string()) && names.contains(&"a.txt".to_string()) && names.contains(&"inner/b.txt".to_string()), "{name}: {names:?}");
             let mut got = None;
             read_files(&ar, 1 << 20, &|e| e.path == "inner/added.txt", &mut |_, b| {
@@ -895,7 +1073,7 @@ mod tests {
             assert_eq!(got.as_deref(), Some(&b"added later"[..]), "{name}");
             // Again: it replaces, not doubles.
             add(&ar, &[extra.clone()], "inner", &mut |_, _| true).unwrap();
-            assert_eq!(list(&ar).unwrap().iter().filter(|e| e.path == "inner/added.txt").count(), 1, "{name}");
+            assert_eq!(list(&ar).unwrap().entries.iter().filter(|e| e.path == "inner/added.txt").count(), 1, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -913,8 +1091,8 @@ mod tests {
             let ar = dir.join(format!("out.{}", kind.ext()));
             let mut total = 0;
             let n = create(&ar, &[src.join("a.txt"), src.join("inner")], kind, &mut |t| total = t, &mut |_, _| true).unwrap();
-            assert_eq!((n, total), (2, 11), "{kind:?}");
-            let names: Vec<String> = list(&ar).unwrap().into_iter().map(|e| e.path).collect();
+            assert_eq!((n, total), ((2, Vec::new()), 11), "{kind:?}");
+            let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
             assert!(names.contains(&"a.txt".to_string()) && names.contains(&"inner/caf\u{e9} b.txt".to_string()), "{kind:?}: {names:?}");
             let mut got = None;
             read_files(&ar, 1 << 20, &|e| e.path.ends_with(" b.txt"), &mut |_, b| {
@@ -942,7 +1120,7 @@ mod tests {
         let Some(p) = std::env::var_os("LOOKER_ARCHIVE") else { return };
         let p = PathBuf::from(p);
         let t = std::time::Instant::now();
-        let list = list(&p).expect("lists");
+        let list = list(&p).expect("lists").entries;
         println!("{} entries in {:.1} ms", list.len(), t.elapsed().as_secs_f64() * 1000.0);
         for e in list.iter().take(12) {
             println!("  {}{} {} bytes {}", e.path, if e.dir { "/" } else { "" }, e.size, if e.encrypted { "(encrypted)" } else { "" });
@@ -994,6 +1172,175 @@ mod tests {
         d
     }
 
+    /// A zip with each `(name, UTF-8 flag, bytes)`, stored.
+    fn zip(path: &Path, items: &[(&[u8], bool, &[u8])]) {
+        let crc = |data: &[u8]| {
+            !data.iter().fold(u32::MAX, |mut c, &b| {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+                c
+            })
+        };
+        let (mut out, mut dir) = (Vec::new(), Vec::new());
+        for (name, utf8, data) in items {
+            let at = out.len() as u32;
+            let mut common = Vec::new();
+            for v in [20u16, if *utf8 { 0x800 } else { 0 }, 0, 0, 0x5A21] {
+                common.extend(v.to_le_bytes());
+            }
+            for v in [crc(data), data.len() as u32, data.len() as u32] {
+                common.extend(v.to_le_bytes());
+            }
+            common.extend((name.len() as u16).to_le_bytes());
+            common.extend([0, 0]);
+            out.extend(b"PK\x03\x04");
+            out.extend(&common);
+            out.extend(*name);
+            out.extend(*data);
+            dir.extend(b"PK\x01\x02\x14\x00");
+            dir.extend(&common);
+            dir.extend([0u8; 10]);
+            dir.extend(at.to_le_bytes());
+            dir.extend(*name);
+        }
+        let (at, size, n) = (out.len() as u32, dir.len() as u32, items.len() as u16);
+        out.extend(dir);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend(n.to_le_bytes());
+        out.extend(n.to_le_bytes());
+        out.extend(size.to_le_bytes());
+        out.extend(at.to_le_bytes());
+        out.extend([0, 0]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn names_in(p: &Path) -> Vec<String> {
+        let mut n: Vec<String> = list(p).unwrap().entries.into_iter().map(|e| e.path).collect();
+        n.sort();
+        n
+    }
+
+    /// (These need LOOKER_CODECS, as `adds_files`.) Names as they were written, listed, extracted and after adding to it.
+    #[test]
+    #[ignore]
+    fn names_come_out_right() {
+        let d = scratch("names");
+        let sjis = b"\x8E\xCA\x90\x5E\x82\xCC\x83\x74\x83\x48\x83\x8B\x83\x5F.txt"; // "写真のフォルダ"
+        zip(&d.join("flag.zip"), &[("caf\u{e9}.txt".as_bytes(), true, b"1")]);
+        zip(&d.join("noflag.zip"), &[("caf\u{e9}.txt".as_bytes(), false, b"1")]);
+        zip(&d.join("dos.zip"), &[(b"caf\x82.txt", false, b"1")]);
+        zip(&d.join("japan.zip"), &[(sjis, false, b"1")]);
+        tar(&d.join("utf8.tar"), &[("caf\u{e9}.txt", b'0', "", 1, b"1")]);
+        std::fs::write(d.join("more.txt"), b"2").unwrap();
+        for (ar, want) in [("flag.zip", "caf\u{e9}.txt"), ("noflag.zip", "caf\u{e9}.txt"), ("dos.zip", "caf\u{e9}.txt"), ("japan.zip", "\u{5199}\u{771F}\u{306E}\u{30D5}\u{30A9}\u{30EB}\u{30C0}.txt"), ("utf8.tar", "caf\u{e9}.txt")] {
+            let p = d.join(ar);
+            assert_eq!(names_in(&p), [want], "{ar}");
+            let out = d.join(format!("{ar}.out"));
+            extract(&p, &out, "", &|_| true, &mut |_, _| true).unwrap();
+            assert!(out.join(want).exists(), "{ar}");
+            add(&p, &[d.join("more.txt")], "", &mut |_, _| true).unwrap();
+            assert!(names_in(&p).contains(&want.to_string()) && names_in(&p).len() == 2, "{ar}: {:?}", names_in(&p));
+        }
+    }
+
+    /// A file that isn't an archive isn't opened as one; one that's cut short gives what's whole, and says so.
+    #[test]
+    #[ignore]
+    fn damaged_archives_give_what_they_have() {
+        let d = scratch("damaged");
+        for (name, bytes) in [("page.zip", &b"<html>Not found</html>"[..]), ("junk.7z", b"nothing like it"), ("junk.rar", b"nor this")] {
+            std::fs::write(d.join(name), bytes).unwrap();
+            assert!(list(&d.join(name)).is_err(), "{name}");
+            assert!(extract(&d.join(name), &d.join("out"), "", &|_| true, &mut |_, _| true).is_err(), "{name}");
+        }
+        let big = vec![7u8; 4000];
+        tar(&d.join("whole.tar"), &[("a.txt", b'0', "", 1, b"first"), ("b.txt", b'0', "", 1, &big), ("c.txt", b'0', "", 1, &big)]);
+        assert_eq!(list(&d.join("whole.tar")).unwrap().damaged, None);
+        let bytes = std::fs::read(d.join("whole.tar")).unwrap();
+        // In the last file, and in its header.
+        for (name, at) in [("data.tar", 512 * 2 + 512 + 4096 + 512 + 1000), ("head.tar", 512 * 2 + 512 + 4096 + 100)] {
+            std::fs::write(d.join(name), &bytes[..at]).unwrap();
+            let l = list(&d.join(name)).unwrap();
+            assert!(l.damaged.is_some() && l.entries.iter().any(|e| e.path == "b.txt"), "{name}: {l:?}");
+            let out = d.join(format!("{name}.out"));
+            let r = extract(&d.join(name), &out, "", &|_| true, &mut |_, _| true).unwrap();
+            assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"first", "{name}");
+            assert_eq!(std::fs::read(out.join("b.txt")).unwrap(), big, "{name}");
+            assert!(!out.join("c.txt").exists(), "{name}: nothing cut short is left");
+            assert!(r.ended.is_some() || r.failed > 0, "{name}: {r:?}");
+        }
+        // A zip without its end, where the list of what's in it is.
+        zip(&d.join("whole.zip"), &[(b"a.txt", false, b"first"), (b"b.txt", false, &big), (b"c.txt", false, &big)]);
+        let bytes = std::fs::read(d.join("whole.zip")).unwrap();
+        std::fs::write(d.join("cut.zip"), &bytes[..4000 + 1000]).unwrap();
+        let l = list(&d.join("cut.zip")).unwrap();
+        assert!(l.damaged.is_some() && l.entries.iter().any(|e| e.path == "b.txt"), "{l:?}");
+        let r = extract(&d.join("cut.zip"), &d.join("cut"), "", &|_| true, &mut |_, _| true).unwrap();
+        assert_eq!(std::fs::read(d.join("cut").join("b.txt")).unwrap(), big);
+        assert!(!d.join("cut").join("c.txt").exists() && (r.ended.is_some() || r.failed > 0), "{r:?}");
+    }
+
+    /// Two files of one name from two folders both go in, under names of their own; what can't be read is told of.
+    #[test]
+    #[ignore]
+    fn compressing_keeps_every_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("same");
+        for (dir, text) in [("one", "1"), ("two", "2")] {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+            std::fs::write(d.join(dir).join("report.txt"), text).unwrap();
+        }
+        std::fs::write(d.join("held.txt"), b"x").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("held.txt")).unwrap();
+        for kind in [NewKind::Zip, NewKind::SevenZip] {
+            let ar = d.join(format!("out.{}", kind.ext()));
+            let files = [d.join("one").join("report.txt"), d.join("two").join("report.txt"), d.join("held.txt")];
+            let (n, left) = create(&ar, &files, kind, &mut |_| {}, &mut |_, _| true).unwrap();
+            assert_eq!((n, left.len()), (2, 1), "{left:?}");
+            assert_eq!(left[0].0, files[2]);
+            assert_eq!(names_in(&ar), ["report (2).txt", "report.txt"], "{kind:?}");
+        }
+        drop(held);
+    }
+
+    /// The archive is open in another program for a moment (Defender reads it): the new one takes its place all the same.
+    #[test]
+    #[ignore]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("held");
+        zip(&d.join("t.zip"), &[(b"a.txt", false, b"1")]);
+        std::fs::write(d.join("more.txt"), b"2").unwrap();
+        for share in [1, 7] {
+            let held = std::fs::OpenOptions::new().read(true).share_mode(share).open(d.join("t.zip")).unwrap();
+            let t = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                drop(held);
+            });
+            add(&d.join("t.zip"), &[d.join("more.txt")], "", &mut |_, _| true).unwrap();
+            t.join().unwrap();
+            assert_eq!(names_in(&d.join("t.zip")), ["a.txt", "more.txt"]);
+        }
+        assert!(!unfinished(&d.join("t.zip")).exists());
+    }
+
+    /// What comes out of a downloaded archive is marked as downloaded too.
+    #[test]
+    #[ignore]
+    fn the_download_mark_goes_along() {
+        let d = scratch("mark");
+        zip(&d.join("t.zip"), &[(b"setup.exe", false, b"MZ"), (b"in/doc.docm", false, b"x")]);
+        extract(&d.join("t.zip"), &d.join("plain"), "", &|_| true, &mut |_, _| true).unwrap();
+        assert_eq!(crate::mark::of(&d.join("plain").join("setup.exe")), None);
+        crate::mark::set(&d.join("t.zip"), crate::mark::INTERNET);
+        extract(&d.join("t.zip"), &d.join("out"), "", &|_| true, &mut |_, _| true).unwrap();
+        for f in ["setup.exe", r"in\doc.docm"] {
+            assert_eq!(crate::mark::of(&d.join("out").join(f)), Some(crate::mark::INTERNET), "{f}");
+        }
+    }
+
     /// (These need LOOKER_CODECS, as `adds_files`.)
     #[test]
     #[ignore]
@@ -1017,7 +1364,7 @@ mod tests {
             ("hard.txt", b'1', "real/f.txt", 1, b""),
             ("gone.txt", b'2', "../../outside.txt", 1, b""),
         ]);
-        let l = list(&d.join("t.tar")).unwrap();
+        let l = list(&d.join("t.tar")).unwrap().entries;
         assert!(l.iter().filter(|e| e.path != "real").all(|e| !e.dir), "{l:?}");
         let r = extract(&d.join("t.tar"), &d.join("out"), "", &|_| true, &mut |_, _| true).unwrap();
         for f in ["early.txt", "real/up.txt", "hard.txt", "real/f.txt"] {

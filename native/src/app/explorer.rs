@@ -1227,11 +1227,11 @@ impl Explorer {
         self.cut.as_ref().is_some_and(|(set, seq)| !crate::clipboard::changed_since(*seq) && explorer::with_norm(path, |k| set.contains(k)))
     }
 
-    /// What the file actions act on: the selection, else the cursor's row. A folder open in the list stands for the
-    /// rows picked inside it (they go with it).
+    /// What the file actions act on: the selection, else the cursor's row. A folder stands for the rows picked inside
+    /// it (they go with it): one open in the list, or among a search's results.
     pub(super) fn targets(&self) -> Vec<PathBuf> {
         let all = self.all_targets();
-        if self.depths.is_empty() { all } else { explorer::outermost(all) }
+        if all.windows(2).all(|w| w[0].parent() == w[1].parent()) { all } else { explorer::outermost(all) }
     }
 
     /// `targets` with the rows inside a picked folder too: what tags go on.
@@ -2188,7 +2188,7 @@ impl App {
 
     fn start_list(&mut self, place: Place, refresh: bool, hand: Option<Arc<(std::sync::Mutex<Handover>, std::sync::Condvar)>>) {
         // This pane's search still walking for the results being left (or refreshed) stops; another pane's goes on.
-        crate::search::stop_pane(self.explorer.pane_key());
+        crate::search::stop_pane(self.hwnd, self.explorer.pane_key());
         if !refresh {
             self.explorer.loading = Some(Instant::now());
             self.explorer.error = None;
@@ -3144,7 +3144,7 @@ impl App {
             e.selected = [explorer::norm(&r.path)].into();
             e.reveal = Some(vi);
             let parsing = r.path.to_string_lossy().into_owned();
-            let dir = std::env::temp_dir().join("looker-device").join(format!("{:016x}", {
+            let dir = std::env::temp_dir().join(crate::tempfiles::DEVICE).join(format!("{:016x}", {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 r.path.parent().hash(&mut h);
@@ -5188,6 +5188,7 @@ impl App {
         self.update_shell_window();
         if self.explorer_shown() {
             crate::shellmenu::warm();
+            crate::tempfiles::clean_later();
             // Looker's own search index, built in the background.
             crate::index::ensure_started();
         }
@@ -5495,13 +5496,11 @@ impl App {
             let _ = ReleaseCapture();
         }
         self.invalidate();
-        // Archive rows: extracted to a temporary folder first, then dragged as those files.
-        let paths = match &d.archive {
-            Some(src) => self.archive_drag_files(src),
-            None => d.paths,
-        };
-        if !paths.is_empty() {
-            crate::clipboard::drag_files(self.hwnd, &paths);
+        match &d.archive {
+            // Archive rows: extracted to a temporary folder meanwhile, and dragged as those files.
+            Some(src) => self.archive_drag_out(src),
+            None if !d.paths.is_empty() => crate::clipboard::drag_files(self.hwnd, &d.paths, None),
+            None => {}
         }
         self.invalidate();
     }

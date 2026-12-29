@@ -116,6 +116,10 @@ impl Extracting {
         (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
     }
 
+    pub(super) fn set_total(&self, n: u64) {
+        self.total.store(n, Ordering::Relaxed);
+    }
+
     pub(super) fn set_done(&self, n: u64) {
         self.done.store(n, Ordering::Relaxed);
     }
@@ -136,48 +140,83 @@ impl Extracting {
 
 /// The files that failed and why, a line each, for the work's window.
 fn failures(failed: &[(PathBuf, String)]) -> String {
-    const MOST: usize = 5;
-    let mut out: Vec<String> = failed.iter().take(MOST).map(|(p, e)| format!("{}: {e}", file_name(p))).collect();
-    if failed.len() > MOST {
-        out.push(format!("and {} more", failed.len() - MOST));
-    }
-    out.join("\n")
+    first_few(&failed.iter().map(|(p, e)| format!("{}: {e}", file_name(p))).collect::<Vec<_>>())
 }
 
-/// What a finished extraction did: the folders written into, files, encrypted left out, failed; or why not.
+/// What an extraction did, over all its archives.
+#[derive(Default)]
+pub struct Extraction {
+    pub files: usize,
+    pub encrypted: usize,
+    pub failed: usize,
+    /// What went wrong and with which archive, a line each: "photos.zip: the disk is full".
+    pub notes: Vec<String>,
+}
+
+impl Extraction {
+    /// One archive's: its counts, and what it says went wrong.
+    pub(super) fn add(&mut self, archive: &Path, x: &arc::Extracted) {
+        self.files += x.files;
+        self.encrypted += x.skipped_encrypted;
+        self.failed += x.failed;
+        for why in x.why.iter().chain(&x.ended) {
+            self.notes.push(format!("{}: {why}", file_name(archive)));
+        }
+    }
+
+    fn whole(&self) -> bool {
+        self.encrypted + self.failed == 0 && self.notes.is_empty()
+    }
+}
+
+/// A finished extraction: the folders written into, and what it did; or why not.
 pub struct ExtractResult {
     pub dests: Vec<PathBuf>,
-    pub result: Result<(usize, usize, usize), String>,
+    pub result: Result<Extraction, String>,
 }
 
 impl ExtractResult {
-    /// What was extracted, and where to: "Extracted 3 files to “photos”, 1 couldn't be written".
-    fn says(&self, files: usize, enc: usize, failed: usize) -> String {
+    /// What was extracted, and where to: "Extracted 3 files to “photos”, 1 couldn't be extracted".
+    fn says(&self, x: &Extraction) -> String {
         let to = match self.dests.as_slice() {
             [one] => format!("\u{201c}{}\u{201d}", file_name(one)),
             more => format!("{} folders", more.len()),
         };
-        let mut msg = format!("Extracted {files} file{} to {to}", if files == 1 { "" } else { "s" });
-        if enc > 0 {
-            msg.push_str(&format!(", {enc} encrypted left out"));
+        let mut msg = format!("Extracted {} file{} to {to}", x.files, if x.files == 1 { "" } else { "s" });
+        if x.encrypted > 0 {
+            msg.push_str(&format!(", {} encrypted left out", x.encrypted));
         }
-        if failed > 0 {
-            msg.push_str(&format!(", {failed} couldn't be written"));
+        if x.failed > 0 {
+            msg.push_str(&format!(", {} couldn't be extracted", x.failed));
         }
         msg
     }
+}
+
+/// A list of what went wrong, cut to what a window or a message has room for.
+fn first_few(lines: &[String]) -> String {
+    const MOST: usize = 5;
+    let mut out: Vec<String> = lines.iter().take(MOST).cloned().collect();
+    if lines.len() > MOST {
+        out.push(format!("and {} more", lines.len() - MOST));
+    }
+    out.join("\n")
 }
 
 /// What the work's own window stays open to say: a title and the details, when it failed or left files out.
 pub(super) fn problem(done: &Done) -> Option<(&'static str, String)> {
     match done {
         Done::Extracted(r) => match &r.result {
-            Ok((files, enc, failed)) if enc + failed > 0 => Some(("Some files weren't extracted", format!("{}.", r.says(*files, *enc, *failed)))),
-            Ok(_) => None,
+            Ok(x) if x.whole() => None,
+            Ok(x) if x.files + x.encrypted == 0 && !x.notes.is_empty() => Some(("Couldn't extract", first_few(&x.notes))),
+            Ok(x) => Some(("Some files weren't extracted", format!("{}.\n{}", r.says(x), first_few(&x.notes)).trim_end().to_string())),
             Err(e) if e == "cancelled" => None,
             Err(e) => Some(("Couldn't extract", e.clone())),
         },
+        Done::Compressed { result: Ok((_, left)), .. } if !left.is_empty() => Some(("Some files weren't compressed", failures(left))),
         Done::Compressed { dest, result: Err(e) } if e != "cancelled" => Some(("Couldn't compress", format!("{}: {e}", file_name(dest)))),
+        Done::ArchiveAdded { archive, result: Err(e), .. } if e != "cancelled" => Some(("Couldn't add the files", format!("{}: {e}", file_name(archive)))),
+        Done::ArchiveCopied { result: Err(e) } if e != "cancelled" => Some(("Couldn't copy from the archive", e.clone())),
         Done::Converted { written, failed, cancelled: false, .. } if !failed.is_empty() => {
             Some((if written.is_empty() { "Couldn't convert" } else { "Some pictures weren't converted" }, failures(failed)))
         }
@@ -258,42 +297,54 @@ impl App {
         let w = ex.clone();
         let run = move || {
             let n = jobs.len();
-            let dests: Vec<PathBuf> = jobs.iter().map(|(_, d)| d.clone()).collect();
-            // Listed first: the total for the bar, and whether each is all in one folder of its own name.
+            let mut dests: Vec<PathBuf> = Vec::new();
+            let mut all = Extraction::default();
+            let unpacked = |l: &arc::Listing| l.entries.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum::<u64>();
+            // Listed first: the total for the bar, and whether each is all in one folder of its own name. (One that can't
+            // be read doesn't keep the others from being extracted.)
             let mut lists = Vec::new();
             for (a, _) in &jobs {
                 w.set_label(file_name(a));
-                match crate::decodehost::list_archive(a) {
-                    Ok(list) => {
-                        w.total.fetch_add(list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum(), Ordering::Relaxed);
-                        lists.push(list);
+                let list = crate::decodehost::list_archive(a);
+                match &list {
+                    Ok(l) => w.total.fetch_add(unpacked(l), Ordering::Relaxed),
+                    Err(e) => {
+                        all.notes.push(format!("{}: {e}", file_name(a)));
+                        0
                     }
-                    Err(e) => return Done::Extracted(ExtractResult { dests, result: Err(format!("{}: {e}", file_name(a))) }),
-                }
-            }
-            let (mut files, mut enc, mut failed) = (0, 0, 0);
-            let mut base = 0u64;
-            for (i, ((a, d), list)) in jobs.iter().zip(&lists).enumerate() {
-                w.set_label(if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) });
-                let strip = own_folder(list, &archive::base_name(a));
-                let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
-                    w.set_done(base + written);
-                    w.go_on()
-                });
-                base += list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum::<u64>();
-                match r {
-                    Ok(x) => {
-                        files += x.files;
-                        enc += x.skipped_encrypted;
-                        failed += x.failed;
-                    }
-                    Err(e) => return Done::Extracted(ExtractResult { dests, result: Err(format!("{}: {e}", file_name(a))) }),
-                }
+                };
+                lists.push(list.ok());
                 if w.stopping() {
                     return Done::Extracted(ExtractResult { dests, result: Err("cancelled".into()) });
                 }
             }
-            Done::Extracted(ExtractResult { dests, result: Ok((files, enc, failed)) })
+            let mut base = 0u64;
+            for (i, ((a, d), list)) in jobs.iter().zip(&lists).enumerate() {
+                let Some(list) = list else { continue };
+                w.set_label(if n > 1 { format!("{} ({} of {n})", file_name(a), i + 1) } else { file_name(a) });
+                let strip = own_folder(&list.entries, &archive::base_name(a));
+                let r = crate::decodehost::archive_extract(a, d, &strip, None, &mut |written, _| {
+                    w.set_done(base + written);
+                    w.go_on()
+                });
+                base += unpacked(list);
+                let mut full = false;
+                match r {
+                    Ok(x) => {
+                        all.add(a, &x);
+                        full = x.full;
+                        dests.push(d.clone());
+                    }
+                    Err(e) => all.notes.push(format!("{}: {e}", file_name(a))),
+                }
+                if w.stopping() {
+                    return Done::Extracted(ExtractResult { dests, result: Err("cancelled".into()) });
+                }
+                if full {
+                    break;
+                }
+            }
+            Done::Extracted(ExtractResult { dests, result: Ok(all) })
         };
         self.start_in_window(ex, Box::new(run));
     }
@@ -301,8 +352,12 @@ impl App {
     pub(super) fn on_extracted(&mut self, r: ExtractResult) {
         let own_window = self.job_over(Slot::Files);
         match &r.result {
-            Ok((_, enc, failed)) if own_window && enc + failed > 0 => {}
-            Ok((files, enc, failed)) => self.show_tab_toast(r.says(*files, *enc, *failed), false),
+            Ok(x) if own_window && !x.whole() => {}
+            Ok(x) if x.files == 0 && !x.notes.is_empty() => self.show_tab_toast(format!("Couldn't extract: {}", x.notes[0]), false),
+            Ok(x) => {
+                let why = x.notes.first().map_or(String::new(), |n| format!(". {n}"));
+                self.show_tab_toast(format!("{}{why}", r.says(x)), false);
+            }
             Err(e) if e == "cancelled" => self.show_tab_toast("Extraction cancelled", false),
             Err(_) if own_window => {}
             Err(e) => self.show_tab_toast(format!("Couldn't extract: {e}"), false),
@@ -312,7 +367,8 @@ impl App {
 
     /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder.
     pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind) {
-        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect();
+        // (A file in a folder that's picked too goes in with the folder.)
+        let paths = crate::explorer::outermost(paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect());
         if self.extracting.is_some() || paths.is_empty() {
             return;
         }
@@ -355,11 +411,12 @@ impl App {
         windowed
     }
 
-    pub(super) fn on_compressed(&mut self, dest: PathBuf, result: Result<usize, String>) {
+    pub(super) fn on_compressed(&mut self, dest: PathBuf, result: Result<(usize, Vec<(PathBuf, String)>), String>) {
         let own_window = self.job_over(Slot::Files);
         match result {
-            Ok(n) => {
-                self.show_tab_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
+            Ok((n, left)) => {
+                let out = if left.is_empty() { String::new() } else { format!(", {} left out", left.len()) };
+                self.show_tab_toast(format!("Compressed {n} file{} into \u{201c}{}\u{201d}{out}", if n == 1 { "" } else { "s" }, file_name(&dest)), false);
                 // Picked with its name ready to type once it's listed, as a new folder is.
                 if self.explorer.folder().is_some_and(|f| dest.parent().is_some_and(|p| crate::explorer::same_path(p, &f))) {
                     self.explorer.pending_rename = Some(dest);
@@ -492,7 +549,8 @@ impl App {
 mod tests {
     use super::*;
 
-    fn extracted(result: Result<(usize, usize, usize), String>) -> Done {
+    fn extracted(result: Result<(usize, usize, usize), String>, notes: &[&str]) -> Done {
+        let result = result.map(|(files, encrypted, failed)| Extraction { files, encrypted, failed, notes: notes.iter().map(|n| n.to_string()).collect() });
         Done::Extracted(ExtractResult { dests: vec![PathBuf::from("C:\\a\\photos")], result })
     }
 
@@ -515,13 +573,19 @@ mod tests {
     /// The work's window stays open for what failed or was left out, and closes for the rest.
     #[test]
     fn stays_for_problems_only() {
-        assert_eq!(problem(&extracted(Ok((3, 0, 0)))), None);
-        assert_eq!(problem(&extracted(Err("cancelled".into()))), None);
+        assert_eq!(problem(&extracted(Ok((3, 0, 0)), &[])), None);
+        assert_eq!(problem(&extracted(Err("cancelled".into()), &[])), None);
         assert_eq!(problem(&Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Err("cancelled".into()) }), None);
-        assert_eq!(problem(&Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Ok(2) }), None);
-        let (title, says) = problem(&extracted(Ok((1, 2, 1)))).unwrap();
-        assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out, 1 couldn't be written."));
-        assert_eq!(problem(&extracted(Err("a.zip: damaged".into()))), Some(("Couldn't extract", "a.zip: damaged".into())));
+        assert_eq!(problem(&Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Ok((2, Vec::new())) }), None);
+        let left = Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Ok((2, vec![("C:\\a\\locked".into(), "Access is denied.".into())])) };
+        assert_eq!(problem(&left), Some(("Some files weren't compressed", "locked: Access is denied.".into())));
+        let (title, says) = problem(&extracted(Ok((1, 2, 1)), &["p.zip: the disk is full"])).unwrap();
+        assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out, 1 couldn't be extracted.\np.zip: the disk is full"));
+        assert_eq!(problem(&extracted(Ok((1, 2, 0)), &[])).unwrap().1, "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out.");
+        // Of several archives, one can't be read: said, though the others went well.
+        assert_eq!(problem(&extracted(Ok((5, 0, 0)), &["b.zip: damaged"])).unwrap().0, "Some files weren't extracted");
+        assert_eq!(problem(&extracted(Ok((0, 0, 0)), &["a.zip: damaged"])), Some(("Couldn't extract", "a.zip: damaged".into())));
+        assert_eq!(problem(&extracted(Err("a.zip: damaged".into()), &[])), Some(("Couldn't extract", "a.zip: damaged".into())));
         assert_eq!(problem(&Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Err("disk full".into()) }), Some(("Couldn't compress", "b.zip: disk full".into())));
         let converted = |good: usize, bad: usize, cancelled| Done::Converted {
             target: crate::convert::Target::MAIN[0],

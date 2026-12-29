@@ -1173,7 +1173,7 @@ impl App {
                             }
                             Some(Hit::ArchiveExtractAll) => self.archive_extract_beside(),
                             Some(Hit::ArchiveExtractTo) => self.archive_extract_to(),
-                            Some(Hit::ArchiveCancel) => self.archive_cancel(),
+
                             Some(Hit::AudioClear) => {
                                 self.audio_clear_region();
                             }

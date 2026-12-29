@@ -14,7 +14,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+    FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_BASIC_INFO_CHANGE, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
     USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
 };
 use windows::core::HSTRING;
@@ -57,8 +57,8 @@ pub fn mark(root: &Path) -> Option<Mark> {
     journal(root).map(|(_, d)| Mark { journal: d.UsnJournalID, at: d.NextUsn })
 }
 
-/// The folders under `root` (relative to it, "" for itself) that something was added to, deleted from or renamed in since
-/// `since`, as they're called now, and where the log has got to. Folders that are gone themselves are left out: the one
+/// The folders under `root` (relative to it, "" for itself) that something was added to, deleted from, renamed or hidden in
+/// (or had its attributes or dates set, which the log doesn't tell apart: few folders more) since `since`, as they're called now, and where the log has got to. Folders that are gone themselves are left out: the one
 /// they were in is there. None when the log doesn't go back that far.
 pub fn changed(root: &Path, since: Mark) -> Option<(Vec<String>, Mark)> {
     let (h, d) = journal(root)?;
@@ -71,7 +71,7 @@ pub fn changed(root: &Path, since: Mark) -> Option<(Vec<String>, Mark)> {
     while from < d.NextUsn {
         let ask = READ_USN_JOURNAL_DATA_V0 {
             StartUsn: from,
-            ReasonMask: USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE,
+            ReasonMask: USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_BASIC_INFO_CHANGE,
             UsnJournalID: d.UsnJournalID,
             ..Default::default()
         };

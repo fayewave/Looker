@@ -221,6 +221,7 @@ pub fn plan(items: &[Item], o: &Options, existing: &HashMap<String, HashSet<Stri
     } else {
         None
     };
+    let replace = if re.is_some() { group_refs(&o.replace) } else { o.replace.clone() };
     let mut out: Vec<Planned> = items
         .iter()
         .enumerate()
@@ -230,11 +231,11 @@ pub fn plan(items: &[Item], o: &Options, existing: &HashMap<String, HashSet<Stri
             let (stem, ext) = split(&old, whole);
             let fill = |s: &str| tokens(s, i + 1, it, stem, ext, re.is_some());
             let mut new_stem = if o.find.is_empty() {
-                if o.replace.is_empty() { stem.to_string() } else { fill(&o.replace) }
+                if replace.is_empty() { stem.to_string() } else { fill(&replace) }
             } else if let Some(re) = &re {
-                re.replace_all(stem, fill(&o.replace).as_str()).into_owned()
+                re.replace_all(stem, fill(&replace).as_str()).into_owned()
             } else {
-                replace_text(stem, &o.find, &fill(&o.replace), o.match_case)
+                replace_text(stem, &o.find, &fill(&replace), o.match_case)
             };
             new_stem = change_case(&new_stem, o.case);
             let new = if ext.is_empty() { new_stem } else { format!("{new_stem}.{ext}") };
@@ -290,6 +291,33 @@ fn regex_error(e: &regex::Error) -> String {
     if last.is_empty() { "That isn't a regular expression".into() } else { format!("Regular expression: {last}") }
 }
 
+/// A regex replacement with its groups in braces: `$2_$1` is group 2, a `_` and group 1 (the regex crate reads a group
+/// called "2_"), and a token's number after one stays apart from it (`$1{nn}`).
+fn group_refs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut rest = s;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if after.starts_with('$') {
+            out.push_str("$$");
+            rest = &after[1..];
+            continue;
+        }
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let word = after.len() - after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
+        let n = if digits > 0 { digits } else { word };
+        if n > 0 {
+            out.push_str(&format!("${{{}}}", &after[..n]));
+        } else {
+            out.push('$');
+        }
+        rest = &after[n..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Replace with's tokens filled in for item number `n` ({nn}: at least two digits). In a regex replacement every
 /// `$` that came from a file's own name is doubled, so it stays a `$`.
 fn tokens(s: &str, n: usize, it: &Item, stem: &str, ext: &str, for_regex: bool) -> String {
@@ -304,7 +332,11 @@ fn tokens(s: &str, n: usize, it: &Item, stem: &str, ext: &str, for_regex: bool) 
             return out;
         };
         let word = &after[..close];
-        let value = if !word.is_empty() && word.chars().all(|c| c == 'n') {
+        // A group's braces in a regex replacement (`${1}`), not a token.
+        let dollars = rest[..open].len() - rest[..open].trim_end_matches('$').len();
+        let value = if for_regex && dollars % 2 == 1 {
+            None
+        } else if !word.is_empty() && word.chars().all(|c| c == 'n') {
             Some(format!("{n:0w$}", w = word.len()))
         } else {
             match word {
@@ -386,7 +418,7 @@ fn change_case(s: &str, case: Case) -> String {
 
 /// Whether Windows takes `name` as a file name.
 pub fn valid(name: &str) -> bool {
-    if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || name.len() > 255 {
+    if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || name.encode_utf16().count() > 255 {
         return false;
     }
     if name.chars().any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')) {
@@ -442,10 +474,23 @@ mod tests {
         assert_eq!(names(&it, &o)[0], "IMG_0001.jpeg");
         let o = Options { find: r"(\w+)_(\d+)".into(), replace: "$2-$1".into(), regex: true, ..Default::default() };
         assert_eq!(names(&it, &o)[0], "0001-IMG.jpg");
+        // A group next to a letter, a digit or `_`, a named one, a token after one, and a `$` of its own.
+        let re = |find: &str, replace: &str| names(&it, &Options { find: find.into(), replace: replace.into(), regex: true, ..Default::default() })[0].clone();
+        assert_eq!(re(r"(\w+)_(\d+)", "$2_$1"), "0001_IMG.jpg");
+        assert_eq!(re(r"(\w+)_(\d+)", "$1x$2"), "IMGx0001.jpg");
+        assert_eq!(re(r"(\w+)_\d+", "$1{nn}"), "IMG01.jpg");
+        assert_eq!(re(r"(?<what>\w+)_(\d+)", "$2 ${what}$what"), "0001 IMGIMG.jpg");
+        assert_eq!(re(r"(\w+)_(\d+)", "$$$2 {name}"), "$0001 IMG_0001.jpg");
         let o = Options { find: "(".into(), regex: true, ..Default::default() };
         assert!(plan(&it, &o, &HashMap::new()).is_err());
         let o = Options { case: Case::Title, ..Default::default() };
         assert_eq!(names(&items(&["the BIG day.JPG"]), &o)[0], "The Big Day.JPG");
+    }
+
+    #[test]
+    fn long_names_count_as_windows_does() {
+        assert!(valid(&"\u{5199}".repeat(255)) && !valid(&"\u{5199}".repeat(256)));
+        assert!(!valid(&"\u{1F600}".repeat(128)), "two units each");
     }
 
     #[test]

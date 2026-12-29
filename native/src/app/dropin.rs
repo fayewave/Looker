@@ -311,9 +311,9 @@ impl App {
         }
         let ext = d.external.unwrap_or(External { keys, allowed: 0, mine: false, virtual_files: false });
         if d.target.as_deref().is_some_and(crate::explorer::is_bin_target) {
-            // Looker recycles them itself (undo-able through the bin): the source deletes nothing.
+            // Looker recycles them itself (undo-able through the bin): the source deletes nothing, as with a move.
             self.recycle_many(d.paths, None);
-            return (DROPEFFECT_MOVE, true);
+            return (DROPEFFECT_NONE, true);
         }
         match (op, &d.target, &d.into) {
             (Some(super::explorer::DropOp::Ask), Some(dest), None) => {
@@ -362,8 +362,7 @@ impl App {
         let dest = match dest {
             Some(d) => d,
             None => {
-                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                let t = std::env::temp_dir().join("looker-drop").join(stamp.to_string());
+                let t = crate::tempfiles::fresh(crate::tempfiles::DROPPED);
                 if std::fs::create_dir_all(&t).is_err() {
                     return (DROPEFFECT_NONE, false);
                 }

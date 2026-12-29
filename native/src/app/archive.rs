@@ -4,17 +4,20 @@
 //! and cursor), thumbnails for its pictures. Rows are selected as in the explorer (click, Ctrl, Shift, the selection
 //! rectangle from beside the names, Ctrl+A, the arrows); double-clicking a folder goes in (a file: nothing). Rows drag
 //! out onto the explorer's folders (extracted there) or out of the window (extracted to a temporary folder first);
-//! files dragged in from the explorer are added (the archive written anew, for the formats libarchive writes).
+//! files dragged in from the explorer are added (the archive written anew, for the formats libarchive writes). The work
+//! runs in a window of its own (app/jobwindow.rs), so it goes on, and can be stopped, whatever is shown here.
 //! Extract all unpacks beside the archive into a folder named after it, Extract to… into a folder picked; with rows
 //! selected, both take only those. (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use super::extract::{ExtractResult, Extracting, Extraction, Slot};
 use super::*;
-use crate::imaging::archive::{self as arc, Entry};
+use crate::fileops::Done;
+use crate::imaging::archive::{self as arc, Entry, Listing};
 
 /// The explorer's own row and header heights (explorer_view.rs: row_h, HEADER), and the footer's.
 const ROW_BASE: f32 = 26.0;
@@ -24,28 +27,6 @@ const FOOT_H: f32 = 44.0;
 /// A press moved this far is a drag or a rectangle, not a click (the explorer's DRAG_START).
 const DRAG_START: f32 = 5.0;
 
-/// What an extraction or an add is doing, for the footer, and what to say once it's done.
-struct Work {
-    state: Arc<Mutex<WorkState>>,
-    cancel: Arc<AtomicBool>,
-    total: u64,
-    kind: WorkKind,
-}
-
-enum WorkKind {
-    /// Extracting into this folder.
-    Extract(PathBuf),
-    /// Adding files into this folder of the archive (it's listed again after).
-    Add(String),
-}
-
-#[derive(Default)]
-struct WorkState {
-    written: u64,
-    name: String,
-    /// Files done, or what went wrong.
-    result: Option<Result<(usize, usize, usize), String>>,
-}
 
 type Thumbs = Arc<Mutex<Vec<(String, u32, u32, Vec<u8>)>>>;
 
@@ -61,8 +42,8 @@ struct Rubber {
 
 pub(super) struct ArchiveView {
     pub path: PathBuf,
-    listing: Arc<Mutex<Option<Result<Vec<Entry>, String>>>>,
-    entries: Option<Result<Vec<Entry>, String>>,
+    listing: Arc<Mutex<Option<Result<Listing, String>>>>,
+    entries: Option<Result<Listing, String>>,
     /// The folder of the archive showing ("" its top), and its rows: indexes into `entries`, folders first.
     dir: String,
     rows: Vec<usize>,
@@ -82,9 +63,8 @@ pub(super) struct ArchiveView {
     thumb_px: Thumbs,
     /// Bumped when the folder changes: the thumbnail thread for an older one stops.
     thumb_gen: Arc<AtomicU64>,
-    work: Option<Work>,
-    /// Whether files can be added (asked once, when something is first dragged over it).
-    writable: Option<Result<(), String>>,
+    /// Whether files can be added: asked on a thread when something is first dragged over it.
+    writable: Option<Arc<OnceLock<Result<(), String>>>>,
     /// Whether it has the arrows (clicked into, or nothing else to have them): arrowing through the explorer onto
     /// an archive mustn't stop there.
     focused: bool,
@@ -98,7 +78,7 @@ impl ArchiveView {
     }
 
     fn list(&self) -> Option<&Vec<Entry>> {
-        self.entries.as_ref()?.as_ref().ok()
+        self.entries.as_ref()?.as_ref().ok().map(|l| &l.entries)
     }
 
     fn entry(&self, row: usize) -> Option<&Entry> {
@@ -232,7 +212,8 @@ fn date_text(secs: i64) -> String {
     if secs <= 0 {
         return String::new();
     }
-    let t = ((secs + 11_644_473_600) as u64) * 10_000_000;
+    // (A damaged archive's can be past any date.)
+    let Some(t) = secs.checked_add(11_644_473_600).and_then(|s| s.checked_mul(10_000_000)).map(|t| t as u64) else { return String::new() };
     format_column_time(windows::Win32::Foundation::FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 })
 }
 
@@ -309,7 +290,6 @@ impl App {
                     thumbs: HashMap::new(),
                     thumb_px: Arc::new(Mutex::new(Vec::new())),
                     thumb_gen: Arc::new(AtomicU64::new(0)),
-                    work: None,
                     writable: None,
                     focused,
                 };
@@ -333,40 +313,12 @@ impl App {
                 a.thumbs.insert(p, b);
             }
         }
-        // An extraction or an add finished.
-        let finished = a.work.as_ref().and_then(|w| w.state.lock().ok().and_then(|mut s| s.result.take()));
-        if let Some(result) = finished {
-            let w = a.work.take().unwrap();
-            match (result, w.kind) {
-                (Ok((files, enc, failed)), WorkKind::Extract(dest)) => {
-                    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-                    let mut msg = format!("Extracted {files} file{} to \u{201c}{name}\u{201d}", if files == 1 { "" } else { "s" });
-                    if enc > 0 {
-                        msg.push_str(&format!(", {enc} encrypted left out"));
-                    }
-                    if failed > 0 {
-                        msg.push_str(&format!(", {failed} couldn't be written"));
-                    }
-                    self.show_toast(msg, false);
-                }
-                (Ok((files, _, _)), WorkKind::Add(dir)) => {
-                    a.relist(dir);
-                    self.show_toast(format!("Added {files} file{}", if files == 1 { "" } else { "s" }), false);
-                }
-                (Err(e), WorkKind::Add(dir)) => {
-                    a.relist(dir);
-                    self.show_toast(format!("Couldn't add: {e}"), false);
-                }
-                (Err(e), WorkKind::Extract(_)) => self.show_toast(format!("Couldn't extract: {e}"), false),
-            }
-            self.invalidate();
-        }
     }
 
-    /// Still reading the listing or thumbnails, or working: looked at again on the poll timer (`TIMER_POLL`), not
+    /// Still reading the listing or thumbnails: looked at again on the poll timer (`TIMER_POLL`), not
     /// every vsync (a big solid 7z's thumbnails drew whole frames flat out for as long as they took).
     pub(super) fn archive_waiting(&self) -> bool {
-        self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.work.is_some() || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
+        self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
     }
 
     /// The card: the photo area's width, the explorer card's top and bottom.
@@ -420,7 +372,7 @@ impl App {
         let name = a.path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         let dir = a.dir.clone();
         let nsel = a.selected.len();
-        let working = a.work.is_some();
+        let working = self.extracting.is_some();
         let (can_back, can_fwd, can_up) = (!a.back.is_empty(), !a.forward.is_empty(), !a.dir.is_empty());
         let ready = matches!(a.entries, Some(Ok(_))) && !working;
 
@@ -600,33 +552,19 @@ impl App {
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
         }
 
-        // The footer: what's here, or the work's progress.
+        // The footer: what's here.
         let foot = D2D_RECT_F { top: card.bottom - FOOT_H, ..card };
         let text_r = D2D_RECT_F { left: card.left + 16.0, right: card.right - 16.0, ..foot };
-        if let Some(w) = &a.work {
-            let (written, file) = w.state.lock().map(|s| (s.written, s.name.clone())).unwrap_or_default();
-            let k = if w.total > 0 { (written as f64 / w.total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let what = match w.kind {
-                WorkKind::Extract(_) => "Extracting",
-                WorkKind::Add(_) => "Adding",
-            };
-            let cancel_w = 76.0;
-            let r_cancel = rect(card.right - 12.0 - cancel_w, foot.top + 8.0, cancel_w, FOOT_H - 16.0);
-            let bar = rect(text_r.left, foot.bottom - 9.0, r_cancel.left - 12.0 - text_r.left, 2.0);
-            g.fill_round(bar, 1.0, rgb(t.track));
-            g.fill_round(D2D_RECT_F { right: bar.left + (bar.right - bar.left) * k, ..bar }, 1.0, rgb(t.accent));
-            g.text(&wide(&format!("{what} {file}\u{2026} {:.0} %", k * 100.0)), &g.fonts.body, D2D_RECT_F { right: r_cancel.left - 12.0, bottom: foot.bottom - 10.0, ..text_r }, rgb(t.label), Align::Left);
-            self.hits.add(Hit::ArchiveCancel, r_cancel);
-            let st = self.state(Hit::ArchiveCancel, true);
-            let fg = ui::quiet_frame(g, r_cancel, ui::Kind::Standard, &st);
-            g.text(&wide("Cancel"), &g.fonts.body, r_cancel, fg, Align::Center);
-        } else if let Some(all) = a.list() {
+        if let Some(all) = a.list() {
             let files = all.iter().filter(|e| !e.dir).count();
             let bytes: i64 = all.iter().map(|e| e.size).sum();
             let enc = all.iter().filter(|e| e.encrypted).count();
             let mut s = format!("{files} file{} \u{b7} {} unpacked", if files == 1 { "" } else { "s" }, format_bytes(bytes as u64));
             if enc > 0 {
                 s.push_str(&format!(" \u{b7} {enc} encrypted (can't be opened)"));
+            }
+            if matches!(&a.entries, Some(Ok(l)) if l.damaged.is_some()) {
+                s.push_str(" \u{b7} the archive is damaged, so some files are missing");
             }
             if nsel > 0 {
                 s = format!("{nsel} selected \u{b7} {s}");
@@ -828,10 +766,21 @@ impl App {
         let geo = self.archive_geom();
         let a = self.archive.as_mut()?;
         a.list()?;
+        // (Not known yet: asked, and a drop does nothing for that moment. A slow drive froze the drag.)
         if a.writable.is_none() {
-            a.writable = Some(crate::decodehost::archive_can_add(&a.path));
+            let known = Arc::new(OnceLock::new());
+            let (k, p) = (known.clone(), a.path.clone());
+            let _ = std::thread::Builder::new().name("archive-can-add".into()).spawn(move || k.set(crate::decodehost::archive_can_add(&p)));
+            // (A local archive answers at once: no blink of "can't be dropped".)
+            for _ in 0..10 {
+                if known.get().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            a.writable = Some(known);
         }
-        if a.writable.as_ref().is_some_and(|w| w.is_err()) {
+        if !matches!(a.writable.as_ref()?.get(), Some(Ok(()))) {
             return None;
         }
         if let Hit::ArchiveRow(i) = hit {
@@ -845,61 +794,134 @@ impl App {
 
     /// Why files can't be dropped in, when that's known (for the drag card).
     pub(super) fn archive_drop_refused(&self) -> Option<String> {
-        self.archive.as_ref()?.writable.as_ref()?.as_ref().err().cloned()
+        self.archive.as_ref()?.writable.as_ref()?.get()?.as_ref().err().cloned()
     }
 
     /// Archive rows dropped onto a folder: extracted there.
     pub(super) fn archive_drop_out(&mut self, src: super::explorer::ArchiveSource, dest: PathBuf) {
         let chosen = src.entries.clone();
-        let total = self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum());
+        let total = self.archive_size(&chosen);
         self.archive_run(Some(chosen), src.strip, dest, total);
+    }
+
+    /// How big `chosen` of the archive showing are, unpacked.
+    fn archive_size(&self, chosen: &[String]) -> u64 {
+        let picked = crate::decodehost::picker(chosen);
+        self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && picked(e)).map(|e| e.size.max(0) as u64).sum())
     }
 
     /// Files dropped onto the card: added to the archive, in folder `dir`.
     pub(super) fn archive_drop_in(&mut self, paths: Vec<PathBuf>, dir: String) {
-        let Some(a) = self.archive.as_mut() else { return };
-        if a.work.is_some() || paths.is_empty() {
+        let Some(a) = self.archive.as_mut().filter(|_| !paths.is_empty()) else { return };
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
             return;
         }
-        let total = paths.iter().map(|p| dir_size(p)).sum();
-        let state = Arc::new(Mutex::new(WorkState::default()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (s, c, path, d) = (state.clone(), cancel.clone(), a.path.clone(), dir.clone());
         // The thumbnail thread may still be reading it: stop that first.
         a.thumb_gen.fetch_add(1, Ordering::Relaxed);
-        std::thread::Builder::new()
-            .name("archive-add".into())
-            .spawn(move || {
-                let _working = crate::fileops::Working::start();
-                let r = crate::decodehost::archive_add(&path, &paths, &d, &mut |written, name| {
-                    if let Ok(mut st) = s.lock() {
-                        st.written = written;
-                        st.name = name.to_string();
-                    }
-                    !c.load(Ordering::Relaxed)
-                });
-                if let Ok(mut st) = s.lock() {
-                    st.result = Some(r.map(|n| (n, 0, 0)));
-                }
-            })
-            .ok();
-        a.work = Some(Work { state, cancel, total, kind: WorkKind::Add(dir) });
+        let archive = a.path.clone();
+        let paths = crate::explorer::outermost(paths);
+        let ex = Extracting::new(Slot::Files, "Adding", file_name(&archive), 0, None);
+        let w = ex.clone();
+        let run = move || {
+            let (total, links) = arc::measure(&paths);
+            w.set_total(total);
+            let r = crate::decodehost::archive_add(&archive, &paths, &dir, &mut |written, _| {
+                w.set_done(written);
+                w.go_on()
+            });
+            Done::ArchiveAdded { archive, dir, result: r.map(|n| (n, links)) }
+        };
+        self.start_in_window(ex, Box::new(run));
+    }
+
+    pub(super) fn on_archive_added(&mut self, archive: PathBuf, dir: String, result: Result<(usize, usize), String>) {
+        let own_window = self.job_over(Slot::Files);
+        if let Some(a) = self.archive.as_mut().filter(|a| a.path == archive) {
+            a.relist(dir);
+        }
+        match result {
+            Ok((n, links)) => {
+                let left = match links {
+                    0 => String::new(),
+                    1 => ", 1 link left out".into(),
+                    n => format!(", {n} links left out"),
+                };
+                self.show_toast(format!("Added {n} file{} to \u{201c}{}\u{201d}{left}", if n == 1 { "" } else { "s" }, file_name(&archive)), false);
+            }
+            Err(e) if e == "cancelled" => self.show_toast("Adding cancelled", false),
+            Err(_) if own_window => {}
+            Err(e) => self.show_toast(format!("Couldn't add: {e}"), false),
+        }
         self.invalidate();
     }
 
-    /// Archive rows dragged out of the window: extracted to a temporary folder (they're small, or the wait is the
-    /// price), then handed to Windows' drag as those files.
-    pub(super) fn archive_drag_files(&mut self, src: &super::explorer::ArchiveSource) -> Vec<PathBuf> {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        src.archive.hash(&mut h);
-        src.entries.hash(&mut h);
-        let dest = std::env::temp_dir().join("looker-archive-drag").join(format!("{:016x}", h.finish()));
-        let _ = std::fs::remove_dir_all(&dest);
-        if crate::decodehost::archive_extract(&src.archive, &dest, &src.strip, Some(&src.entries), &mut |_, _| true).is_err() {
-            return Vec::new();
+    /// Archive rows dragged out of the window, as files in a temporary folder. They're extracted on a thread while they're
+    /// dragged: until then empty ones stand in, and a drop waits for the real ones (`clipboard::Coming`).
+    pub(super) fn archive_drag_out(&mut self, src: &super::explorer::ArchiveSource) {
+        let dirs: std::collections::HashSet<&str> = self.archive.as_ref().and_then(|a| a.list()).into_iter().flatten().filter(|e| e.dir).map(|e| e.path.as_str()).collect();
+        let dest = crate::tempfiles::fresh(crate::tempfiles::ARCHIVE);
+        if std::fs::create_dir_all(&dest).is_err() {
+            return;
         }
-        src.entries.iter().filter_map(|e| arc::safe_target(&dest, e, &src.strip)).filter(|p| p.exists()).collect()
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for e in &src.entries {
+            let Some(p) = arc::safe_target(&dest, e, &src.strip).filter(|p| !p.exists()) else { continue };
+            let made = if dirs.contains(e.as_str()) { std::fs::create_dir_all(&p) } else { std::fs::File::create(&p).map(|_| ()) };
+            if made.is_ok() {
+                paths.push(p);
+            }
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let coming = Arc::new(crate::clipboard::Coming::default());
+        let (c, s, d, tops) = (coming.clone(), src.clone(), dest.clone(), paths.clone());
+        let started = std::thread::Builder::new().name("archive-drag".into()).spawn(move || {
+            // Beside them, then each in its stand-in's place: never half a file under its own name.
+            let part = d.with_extension("part");
+            let r = crate::decodehost::archive_extract(&s.archive, &part, &s.strip, Some(&s.entries), &mut |_, _| !c.stopped());
+            let mut here = 0;
+            if r.is_ok() && !c.stopped() {
+                for t in &tops {
+                    let _ = std::fs::remove_dir(t); // (an empty stand-in: a file's is replaced)
+                    let Ok(rel) = t.strip_prefix(&d) else { continue };
+                    here += std::fs::rename(part.join(rel), t).is_ok() as usize;
+                }
+            }
+            let _ = std::fs::remove_dir_all(&part);
+            c.finish(here == tops.len());
+        });
+        if started.is_err() {
+            return;
+        }
+        // Small ones are out before the drag has begun.
+        for _ in 0..25 {
+            if coming.here().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let hwnd = self.hwnd;
+        match coming.here() {
+            Some(true) => crate::clipboard::drag_files(hwnd, &paths, None),
+            Some(false) => {}
+            None => {
+                let waiting = Box::new(move || unsafe {
+                    // (In Windows' drag loop, outside anything of the app's: as its drop target, app/dropin.rs.)
+                    if let Some(app) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App).as_mut() {
+                        app.show_toast("Extracting them first. Press Esc to stop.", false);
+                    }
+                });
+                crate::clipboard::drag_files(hwnd, &paths, Some((coming.clone(), waiting)));
+                if coming.here().is_none() {
+                    coming.stop();
+                }
+            }
+        }
+        if coming.here() == Some(false) && !coming.stopped() {
+            self.show_toast("Couldn't extract them", false);
+        }
     }
 
     /// What Extract takes: the rows selected (folders with all inside), from the folder showing; else all of it.
@@ -912,7 +934,7 @@ impl App {
             return Some((None, String::new(), total));
         }
         let chosen: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
-        let total = list.iter().filter(|e| !e.dir && crate::decodehost::picked(&chosen, e)).map(|e| e.size.max(0) as u64).sum();
+        let total = self.archive_size(&chosen);
         let strip = a.dir.clone();
         Some((Some(chosen), strip, total))
     }
@@ -953,36 +975,33 @@ impl App {
         }
     }
 
-    /// Runs an extraction on a thread of its own: the footer shows it, Cancel stops it.
+    /// Extracts from the archive showing into `dest`, in a window of its own.
     fn archive_run(&mut self, pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64) {
-        let Some(a) = self.archive.as_mut() else { return };
-        if a.work.is_some() {
+        let Some(a) = self.archive.as_ref() else { return };
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
             return;
         }
-        let state = Arc::new(Mutex::new(WorkState::default()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (s, c, path, d) = (state.clone(), cancel.clone(), a.path.clone(), dest.clone());
-        std::thread::Builder::new()
-            .name("archive-extract".into())
-            .spawn(move || {
-                let _working = crate::fileops::Working::start();
-                let r = crate::decodehost::archive_extract(&path, &d, &strip, pick.as_deref(), &mut |written, name| {
-                    if let Ok(mut st) = s.lock() {
-                        st.written = written;
-                        if st.name != name {
-                            st.name = name.to_string();
-                        }
-                    }
-                    !c.load(Ordering::Relaxed)
-                });
-                let r = if c.load(Ordering::Relaxed) { Err("cancelled".to_string()) } else { r };
-                if let Ok(mut st) = s.lock() {
-                    st.result = Some(r.map(|x| (x.files, x.skipped_encrypted, x.failed)));
+        let archive = a.path.clone();
+        let ex = Extracting::new(Slot::Files, "Extracting", file_name(&archive), total, None);
+        let w = ex.clone();
+        let run = move || {
+            let r = crate::decodehost::archive_extract(&archive, &dest, &strip, pick.as_deref(), &mut |written, _| {
+                w.set_done(written);
+                w.go_on()
+            });
+            let result = match r {
+                _ if w.stopping() => Err("cancelled".to_string()),
+                Ok(x) => {
+                    let mut all = Extraction::default();
+                    all.add(&archive, &x);
+                    Ok(all)
                 }
-            })
-            .ok();
-        a.work = Some(Work { state, cancel, total, kind: WorkKind::Extract(dest) });
-        self.invalidate();
+                Err(e) => Err(format!("{}: {e}", file_name(&archive))),
+            };
+            Done::Extracted(ExtractResult { dests: vec![dest], result })
+        };
+        self.start_in_window(ex, Box::new(run));
     }
 
     // --- The right-click menu --------------------------------------------------------------------------------
@@ -1012,7 +1031,7 @@ impl App {
         }
         let n = a.selected.len();
         let folder = (n == 1).then(|| a.selected.first().and_then(|&r| a.entry(r))).flatten().is_some_and(|e| e.dir);
-        let busy = a.work.is_some();
+        let busy = self.extracting.is_some();
         let here = base_name(&a.path);
         let all = n == 0;
         let mut e = Vec::new();
@@ -1025,7 +1044,7 @@ impl App {
         e.push(menus::item(menus::Action::ArchiveExtractTo, 0xE8DE, if all { "Extract all to\u{2026}" } else { "Extract to\u{2026}" }, None, !busy));
         e.push(ui::Entry::Separator);
         let copy = if n > 1 { format!("Copy {n} items") } else { "Copy".to_string() };
-        e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, accel(Cmd::Copy), !all));
+        e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, accel(Cmd::Copy), !all && !busy));
         e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true));
         self.show_menu(menus::MenuKind::Archive, e, x, y);
         self.hide_tooltip();
@@ -1054,30 +1073,53 @@ impl App {
         self.invalidate();
     }
 
-    /// Copy (Ctrl+C): the rows selected, extracted to a temporary folder, on the clipboard as files (Explorer's
-    /// Paste takes them, and so does the explorer's).
+    /// Copy (Ctrl+C): the rows selected, extracted to a temporary folder (each time a new one: the clipboard may still
+    /// have the last), then on the clipboard as files (Explorer's Paste takes them, and so does the explorer's).
     fn archive_copy(&mut self) {
         let Some(a) = self.archive.as_ref() else { return };
         let entries: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
         if entries.is_empty() {
             return;
         }
-        let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip: a.dir.clone() };
-        let paths = self.archive_drag_files(&src);
-        if paths.is_empty() {
-            self.show_toast("Couldn't extract them to copy", false);
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
             return;
         }
-        match crate::clipboard::set_files(self.hwnd, &paths, false) {
-            Some(_) => self.show_toast(if paths.len() == 1 { "Copied 1 item".to_string() } else { format!("Copied {} items", paths.len()) }, false),
-            None => self.show_toast("Couldn't use the clipboard", false),
-        }
+        let (archive, strip) = (a.path.clone(), a.dir.clone());
+        let ex = Extracting::new(Slot::Files, "Copying", file_name(&archive), self.archive_size(&entries), None);
+        let w = ex.clone();
+        let run = move || {
+            let dest = crate::tempfiles::fresh(crate::tempfiles::ARCHIVE);
+            let r = crate::decodehost::archive_extract(&archive, &dest, &strip, Some(&entries), &mut |written, _| {
+                w.set_done(written);
+                w.go_on()
+            });
+            let result = match r {
+                _ if w.stopping() => Err("cancelled".to_string()),
+                Err(e) => Err(format!("{}: {e}", file_name(&archive))),
+                // (Part of what was asked for isn't a copy of it: a paste would leave the rest out without a word.)
+                Ok(arc::Extracted { why: Some(e), .. } | arc::Extracted { ended: Some(e), .. }) => Err(format!("{}: {e}", file_name(&archive))),
+                Ok(x) if x.skipped_encrypted > 0 => Err(format!("{}: it's encrypted", file_name(&archive))),
+                Ok(_) => Ok(entries.iter().filter_map(|e| arc::safe_target(&dest, e, &strip)).filter(|p| p.exists()).collect()),
+            };
+            Done::ArchiveCopied { result }
+        };
+        self.start_in_window(ex, Box::new(run));
     }
 
-    pub(super) fn archive_cancel(&mut self) {
-        if let Some(w) = self.archive.as_ref().and_then(|a| a.work.as_ref()) {
-            w.cancel.store(true, Ordering::Relaxed);
+    pub(super) fn on_archive_copied(&mut self, result: Result<Vec<PathBuf>, String>) {
+        let own_window = self.job_over(Slot::Files);
+        match result {
+            Ok(paths) if paths.is_empty() => self.show_toast("Couldn't extract them to copy", false),
+            Ok(paths) => match crate::clipboard::set_files(self.hwnd, &paths, false) {
+                Some(_) => self.show_toast(if paths.len() == 1 { "Copied 1 item".to_string() } else { format!("Copied {} items", paths.len()) }, false),
+                None => self.show_toast("Another app is using the clipboard. Try again.", false),
+            },
+            Err(e) if e == "cancelled" => self.show_toast("Copying cancelled", false),
+            Err(_) if own_window => {}
+            Err(e) => self.show_toast(format!("Couldn't copy: {e}"), false),
         }
+        self.invalidate();
     }
 
     /// The wheel over the card: four rows a notch, as the explorer.
@@ -1144,11 +1186,4 @@ impl App {
     }
 }
 
-/// A file's size, or everything in a folder.
-fn dir_size(p: &Path) -> u64 {
-    if p.is_dir() {
-        std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| dir_size(&e.path())).sum()).unwrap_or(0)
-    } else {
-        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-    }
-}
+
