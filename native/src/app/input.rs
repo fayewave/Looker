@@ -2265,10 +2265,20 @@ impl App {
                         && self.batch.is_none()
                         && !self.page_open()
                         && self.text_focused()
-                        && matches!(VIRTUAL_KEY(wp.0 as u16), VK_F | VK_E | VK_V)
-                        && !Chord::now(VIRTUAL_KEY(wp.0 as u16)).used() =>
+                        && matches!(VIRTUAL_KEY(wp.0 as u16), VK_F | VK_E | VK_V) =>
                 {
-                    let k = match VIRTUAL_KEY(wp.0 as u16) {
+                    let vk = VIRTUAL_KEY(wp.0 as u16);
+                    // A command given that key goes first, unless it's one that does nothing from here (the file list's).
+                    if Chord::now(vk).used() {
+                        self.key_held = lp.0 & (1 << 30) != 0;
+                        let r = self.key_down(vk, true);
+                        self.key_held = false;
+                        if r.is_some() {
+                            keys::eat_char(true);
+                            return r;
+                        }
+                    }
+                    let k = match vk {
                         VK_F => 0,
                         VK_E => 1,
                         _ => 2,
