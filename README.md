@@ -16,7 +16,7 @@
 
 </div>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="brand/screenshots/readme/looker-dark.webp"><img src="brand/screenshots/readme/looker-light.webp" alt="Two folders open side by side in Looker: a house project with PDFs, Word documents, 3D models and videos, and a folder of trip photos"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="brand/screenshots/readme/looker-dark.webp"><img src="brand/screenshots/readme/looker-light.webp" alt="Two folders open side by side in Looker: a house project with PDFs, Word documents, 3D models and videos, and a folder of trip photos. The sidebar lists bookmarks, cloud folders, drives and network computers"></picture>
 
 <br>
 
