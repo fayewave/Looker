@@ -837,7 +837,7 @@ impl App {
         }
         let place = self.tab_place(i);
         let inspected = self.inspected(i);
-        self.give_text(inspected.as_ref());
+        self.give_unsaved(inspected.as_ref());
         self.leave_tab(i);
         if inspected.is_some() {
             self.leave_inspector();

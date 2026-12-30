@@ -1952,6 +1952,8 @@ impl App {
         settings::save(&self.settings);
         if close {
             self.enter_browse();
+        } else {
+            self.drop_given_turn();
         }
         self.sync_preview();
         if !close {
@@ -2708,6 +2710,7 @@ impl App {
 
     /// Opens a file from the card: an index jump when it is in the open folder, else a full open.
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        self.drop_given_turn();
         self.reopen_preview();
         let at = self.viewer.listing.as_ref().and_then(|l| l.images.iter().position(|e| explorer::same_path(&e.path, &path)));
         // Back onto the image the placeholder covered: no navigation happens, so announce it again.

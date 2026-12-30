@@ -1171,6 +1171,10 @@ pub struct App {
     drag_ghost: Option<dragghost::DragGhost>,
     /// Clockwise quarter turns of the unsaved rotation preview.
     turns: u8,
+    /// `turns` for the photo still on its way (its tab came from another pane or window).
+    turn_next: u8,
+    /// `turns` went with its tab to another pane or window (`drop_given_turn`).
+    turn_gone: bool,
     /// The file its rotation is being saved into.
     rotating: Option<PathBuf>,
     /// The rotation was saved: keep the preview until the re-decoded file's first frame lands.
@@ -1462,6 +1466,9 @@ impl App {
                 self.turns = 0;
                 self.rotation_saved = false;
             }
+            if self.turn_next != 0 {
+                self.turns = std::mem::take(&mut self.turn_next);
+            }
             self.reset_view(nw, nh);
             self.schedule_upgrade();
         } else if out.sharpen {
@@ -1525,6 +1532,8 @@ impl App {
         self.placeholder = None;
         self.slideshow_navigating();
         self.rotation_saved = false;
+        self.turn_next = 0;
+        self.turn_gone = false;
         if self.turns != 0 {
             self.turns = 0;
             if let Some((nw, nh)) = self.viewer.shown.as_ref().map(|e| (e.native_w, e.native_h)) {
@@ -2630,6 +2639,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             tab_guest: None,
             drag_ghost: None,
             turns: 0,
+            turn_next: 0,
+            turn_gone: false,
             rotating: None,
             rotation_saved: false,
             text_drag: None,

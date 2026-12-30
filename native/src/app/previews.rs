@@ -20,6 +20,8 @@ pub(super) struct Preview {
     edit: Option<edit::Edit>,
     edit_pending: Option<super::edit::EditPending>,
     turns: u8,
+    turn_next: u8,
+    turn_gone: bool,
     rotating: Option<PathBuf>,
     rotation_saved: bool,
     text_drag: Option<usize>,
@@ -87,6 +89,8 @@ impl Preview {
             edit: None,
             edit_pending: None,
             turns: 0,
+            turn_next: 0,
+            turn_gone: false,
             rotating: None,
             rotation_saved: false,
             text_drag: None,
@@ -136,6 +140,8 @@ impl Preview {
         swap(&mut self.edit, &mut app.edit);
         swap(&mut self.edit_pending, &mut app.edit_pending);
         swap(&mut self.turns, &mut app.turns);
+        swap(&mut self.turn_next, &mut app.turn_next);
+        swap(&mut self.turn_gone, &mut app.turn_gone);
         swap(&mut self.rotating, &mut app.rotating);
         swap(&mut self.rotation_saved, &mut app.rotation_saved);
         swap(&mut self.text_drag, &mut app.text_drag);

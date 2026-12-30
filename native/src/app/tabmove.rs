@@ -36,6 +36,8 @@ pub(super) fn guest_splits(yes: bool) {
 pub(super) struct Inspected {
     panels: crate::settings::Panels,
     file: Option<(PathBuf, bool)>,
+    /// The photo's turn, not saved yet.
+    pub(super) turns: u8,
 }
 
 /// The pointer's screen position for client DIPs `(x, y)` (a posted move's own coordinates, not the real cursor's,
@@ -97,13 +99,15 @@ impl App {
             Some(p) => Some((p.path.clone(), true)),
             None => self.current_path().map(|p| (p.to_path_buf(), false)),
         };
-        Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: shown() })
+        Some(Inspected { panels: crate::settings::Panels::of(&self.settings), file: shown(), turns: if self.rotating.is_none() { self.turns } else { 0 } })
     }
 
-    /// The unsaved text its tab's Inspector has goes with it (it opened from the file, without them).
-    pub(super) fn give_text(&mut self, i: Option<&Inspected>) {
+    /// What its tab's Inspector hasn't saved goes with it: a text's changes, a photo's turn (it opened from the file,
+    /// without them).
+    pub(super) fn give_unsaved(&mut self, i: Option<&Inspected>) {
         if let Some((p, false)) = i.and_then(|i| i.file.as_ref()) {
             self.text.give_away(p);
+            self.turn_gone = self.turns != 0 && self.rotating.is_none();
         }
     }
 
@@ -127,7 +131,12 @@ impl App {
         }
         match i.file {
             Some((p, true)) if !shows => self.show_placeholder(p),
-            Some((p, false)) if !shows => self.open_file(p),
+            Some((p, false)) if !shows => {
+                self.open_file(p);
+                if i.turns != 0 {
+                    self.turn_to(i.turns);
+                }
+            }
             _ => {}
         }
         self.explorer.focused = true;
@@ -206,7 +215,7 @@ impl App {
         self.explorer.strip.animate();
         match target {
             Some(h) => {
-                self.give_text(inspected.as_ref());
+                self.give_unsaved(inspected.as_ref());
                 let boxed = Box::into_raw(Box::new(MovedTab { place, inspected, at: p, grab }));
                 unsafe {
                     if PostMessageW(Some(h), WM_TAB_ADOPT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
@@ -227,7 +236,7 @@ impl App {
             }
             // Its own window, unless it's the only tab (then the window stays where it is: drag it by the strip).
             None if !last => {
-                self.give_text(inspected.as_ref());
+                self.give_unsaved(inspected.as_ref());
                 self.leave_tab(idx);
                 if left {
                     self.leave_inspector();

@@ -132,6 +132,7 @@ impl App {
         if !self.can_rotate() {
             return;
         }
+        self.drop_given_turn();
         let Some((nw, nh)) = self.viewer.current_entry().map(|e| (e.native_w, e.native_h)) else { return };
         self.turns = (self.turns + if clockwise { 1 } else { 3 }) & 3;
         self.reset_view(nw, nh);
@@ -139,10 +140,32 @@ impl App {
         self.invalidate();
     }
 
+    /// The turn went with its tab: this preview, turned until it was closed, has the photo as it is in the file.
+    pub(super) fn drop_given_turn(&mut self) {
+        if std::mem::take(&mut self.turn_gone) {
+            self.turn_to(0);
+        }
+    }
+
+    /// The current photo as turned in the preview its tab came from: at once, or with its first frame.
+    pub(super) fn turn_to(&mut self, turns: u8) {
+        self.turn_next = 0;
+        match self.viewer.current_entry().map(|e| (e.native_w, e.native_h)) {
+            Some((nw, nh)) if self.turns != turns => {
+                self.turns = turns;
+                self.reset_view(nw, nh);
+                self.schedule_upgrade();
+                self.invalidate();
+            }
+            Some(_) => {}
+            None => self.turn_next = turns,
+        }
+    }
+
     /// Bakes the preview into the file. The turned preview stays up until the re-decode of the saved file
     /// lands, so nothing flips back in between.
     pub(super) fn save_rotation(&mut self) {
-        if self.turns == 0 || self.rotating.is_some() {
+        if self.turns == 0 || self.turn_gone || self.rotating.is_some() {
             return;
         }
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
@@ -172,7 +195,8 @@ impl App {
         let stamp = self.viewer.listing.as_mut().and_then(|l| l.refresh(&path)).unwrap_or_else(|| crate::engine::stamp(&path));
         self.viewer.forget(&path);
         if self.current_path() == Some(path.as_path()) {
-            self.rotation_saved = mine;
+            // (Another preview of it, turned too, starts from the saved file.)
+            self.rotation_saved = true;
             let out = self.viewer.show(path, stamp, self.gfx.as_ref());
             self.apply(out);
             self.current_changed();

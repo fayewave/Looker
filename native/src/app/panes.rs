@@ -1628,9 +1628,13 @@ impl App {
         if emptied {
             self.picture_pane(live, true);
         }
-        let inspected = self.inspected(from);
+        let mut inspected = self.inspected(from);
+        // (A copy is of the file: the turn stays with the tab that has it.)
+        if let Some(i) = inspected.as_mut().filter(|_| copied) {
+            i.turns = 0;
+        }
         if !copied && !emptied {
-            self.give_text(inspected.as_ref());
+            self.give_unsaved(inspected.as_ref());
         }
         let t = if !lone {
             if from == self.explorer.active_tab {
@@ -1733,7 +1737,7 @@ impl App {
             self.park_tab();
         }
         let inspected = self.inspected(from);
-        self.give_text(inspected.as_ref());
+        self.give_unsaved(inspected.as_ref());
         let t = if alone {
             self.explorer.watcher = None;
             self.explorer.active_tab = 0;
