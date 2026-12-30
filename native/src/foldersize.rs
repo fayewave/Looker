@@ -92,6 +92,8 @@ struct Watch {
     parents: Vec<String>,
     children: HashMap<String, PathBuf>,
     stop: Arc<AtomicBool>,
+    /// It sees changes from now on. (Its folders are walked once it does: a change between a walk and that was missed.)
+    armed: bool,
 }
 
 #[derive(Default)]
@@ -220,7 +222,7 @@ fn set_watch(s: &mut State, owner: Owner, folders: &[PathBuf]) {
             let paths: Vec<PathBuf> = parents.into_iter().map(|p| p.1).collect();
             let st = stop.clone();
             if std::thread::Builder::new().name("folder-size-watch".into()).spawn(move || watch(owner, paths, st)).is_ok() {
-                s.watches.push(Watch { owner, parents: keys, children, stop });
+                s.watches.push(Watch { owner, parents: keys, children, stop, armed: false });
             }
         }
     }
@@ -415,7 +417,8 @@ fn worker() {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let s = g.get_or_insert_with(State::default);
-                if let Some(j) = s.queue.pop_front() {
+                let next = s.queue.iter().position(|j| s.watches.iter().all(|w| w.owner != j.owner || w.armed));
+                if let Some(j) = next.and_then(|i| s.queue.remove(i)) {
                     let stop = Arc::new(AtomicBool::new(false));
                     s.running.push((j.owner, j.key.clone(), stop.clone(), false));
                     break Some((j, stop));
@@ -521,6 +524,13 @@ fn watch(owner: Owner, parents: Vec<PathBuf>, stop: Arc<AtomicBool>) {
         d.read();
         dirs.push(d);
     }
+    with(|s| {
+        if let Some(w) = s.watches.iter_mut().find(|w| Arc::ptr_eq(&w.stop, &stop)) {
+            w.armed = true;
+        }
+        spawn_workers(s);
+    });
+    WAKE.notify_all();
     while !stop.load(Ordering::Relaxed) {
         let live: Vec<usize> = (0..dirs.len()).filter(|&i| dirs[i].reading).collect();
         if live.is_empty() {
