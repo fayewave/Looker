@@ -115,6 +115,15 @@ impl Mesh {
         self.indices.len() / 3
     }
 
+    /// Whether any triangle has an area. An .stl cut off while it was copied can be all zeros: every triangle at one point.
+    fn shows(&self) -> bool {
+        self.indices.chunks_exact(3).enumerate().take_while(|(i, _)| go_on(*i)).any(|(_, t)| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| self.vertices[i as usize].pos.map(|p| p as f64));
+            let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+            u[1] * v[2] != u[2] * v[1] || u[2] * v[0] != u[0] * v[2] || u[0] * v[1] != u[1] * v[0]
+        })
+    }
+
     /// The materials some part is drawn with (a format's fallback may sit unused).
     pub fn used_materials(&self) -> impl Iterator<Item = &Material> {
         let mut used = vec![false; self.materials.len()];
@@ -238,7 +247,7 @@ pub fn load(f: &IWICImagingFactory, path: &Path) -> Result<Arc<Mesh>, String> {
     if STOP.load(Ordering::Relaxed) {
         return Err("no longer wanted".into());
     }
-    if mesh.indices.is_empty() {
+    if !mesh.shows() {
         return Err("the file has no faces".into());
     }
     let mesh = Arc::new(mesh);
@@ -766,6 +775,24 @@ pub(crate) mod tests {
         f 1 5 6 2\nf -5 -1 -2 -6\n\
         usemtl Red\n\
         f 2 6 7 3\nf 1 4 8 5\n";
+
+    #[test]
+    fn a_model_with_nothing_to_see_is_refused() {
+        // Zeros after an .stl's header: triangles, all at one point.
+        let m = stl::parse(&vec![0u8; 84 + 50 * 3]).unwrap();
+        assert_eq!((m.triangles(), m.shows()), (3, false));
+        // Three points in a line have no area either.
+        assert!(!parse_obj("v 0 0 0\nv 1 1 1\nv 2 2 2\nf 1 2 3\n").mesh.shows());
+        // One real triangle is enough, however small.
+        assert!(parse_obj("v 0 0 0\nv 1e-9 0 0\nv 0 1e-9 0\nf 1 1 1\nf 1 2 3\n").mesh.shows());
+        assert!(parse_obj(CUBE).mesh.shows());
+        let f = wic();
+        let path = std::env::temp_dir().join(format!("looker-zeros-{}.stl", std::process::id()));
+        std::fs::write(&path, vec![0u8; 84 + 50 * 3]).unwrap();
+        let r = load(&f, &path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(r.err().as_deref(), Some("the file has no faces"));
+    }
 
     #[test]
     fn quads_fan_into_triangles_grouped_by_material() {

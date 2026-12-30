@@ -1,3 +1,6 @@
+4.0.142.0 2026-12-31
+- Various bug fixes.
+
 4.0.141.0 2026-12-31
 - File type icons have a new design, dark grey with white symbols. PDF, Word, Excel and PowerPoint files each have their own symbol.
 - 3D models look more like they do in the app that made them. Transparency, repeated textures and coloured 3MF files are right, more STL, OBJ and PLY files open, and a character in a glTF file is posed the way it was saved. A model you have open updates when its file is saved again.
