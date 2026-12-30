@@ -1,14 +1,7 @@
-// Looker's file-type icons: one solid blue icon per kind of file, with a tag naming the extension at 48 px and up.
-// Drawn at 256 units; at 32 px and under each kind has a simpler form. The design is
-// brand/mockups/file-icons-kinds.html (picked 2026-11-10). scripts/New-FileIcons.ps1 renders every extension at
-// every target size through render.html and writes the manifest's file type associations.
-
-// Looker's blue, theme::BLUE (2026-11-16, the "vibrant blue & white" logo concept a step lighter: #0006F0
-// was hard to read on dark backgrounds), with white ink. Sky
-// (#A5C3E8, navy ink) for a day before; Looker's red before that (#F52524, #B81716, #8C100F, #FF6B5E).
-const ACCENT = "#2B44FF", DARK = "#1F33C4", DEEP = "#172694", LIGHT = "#7486FF", INK = "#fff", SHINE = "#A9B5FF";
-const FONT = "'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif";
-const MARK = "M7348.97,461.776L7348.97,1039.201C7348.97,1080.513 7315.431,1114.053 7274.119,1114.053L6696.694,1114.053C6655.382,1114.053 6621.842,1080.513 6621.842,1039.201L6621.842,461.776C6621.842,420.464 6655.382,386.925 6696.694,386.925L7274.119,386.925C7315.431,386.925 7348.97,420.464 7348.97,461.776ZM6883.284,877.256C6865.955,842.158 6855.645,798.189 6855.645,750.489C6855.645,702.789 6865.955,658.819 6883.273,623.717C6887.908,614.577 6886.264,603.507 6879.173,596.109C6872.082,588.712 6861.091,586.601 6851.764,590.845C6775.266,625.075 6707.829,683.821 6707.829,750.489C6707.829,817.157 6775.266,875.902 6851.759,910.143C6861.09,914.389 6872.087,912.277 6879.181,904.876C6886.276,897.475 6887.921,886.399 6883.284,877.256ZM7087.529,623.722C7104.857,658.819 7115.168,702.789 7115.168,750.489C7115.168,798.189 7104.857,842.158 7087.539,877.261C7082.904,886.4 7084.549,897.47 7091.64,904.868C7098.731,912.266 7109.722,914.377 7119.049,910.132C7195.547,875.902 7262.983,817.157 7262.983,750.489C7262.983,683.821 7195.547,625.075 7119.054,590.835C7109.722,586.588 7098.726,588.7 7091.631,596.101C7084.537,603.503 7082.892,614.578 7087.529,623.722Z";
+// Looker's file type icons: one charcoal drawing per kind of file, with a tag naming the extension at 48 px and up.
+// 48, 64 and 256 px are drawn at 256 units; 16, 20, 24, 32 and 40 px each have their own drawing on whole pixels.
+// letters.js has the tag's letters. scripts/New-FileIcons.ps1 renders every extension at every target size through
+// render.html and writes the manifest's file type associations.
 
 // Every extension (must equal format::EXTENSIONS; New-FileIcons.ps1 checks), its kind and its Explorer type name.
 const KIND_OF = {
@@ -36,139 +29,227 @@ const TYPE_NAME = {
   audio: e => ({ RA: "RealAudio", THD: "Dolby TrueHD audio", MLP: "MLP audio", DSF: "DSD audio", DFF: "DSD audio", SHN: "Shorten audio", MPC: "Musepack audio", AU: "AU audio", SND: "AU audio", VOC: "Creative Voice audio", MID: "MIDI music", MIDI: "MIDI music", RMI: "MIDI music", KAR: "Karaoke MIDI music", XM: "XM module", IT: "Impulse Tracker module", S3M: "S3M module", MPTM: "OpenMPT module", STM: "STM module", "669": "669 module", MTM: "MTM module", MED: "MED module", OKT: "Oktalyzer module", FAR: "Farandole module", ULT: "UltraTracker module", UMX: "Unreal music", MO3: "MO3 module", DMF: "DMF module", AMF: "AMF module", PSM: "PSM module", J2B: "Jazz2 music", DSM: "DSM module" })[e] || `${e} audio`,
 };
 
-// The real width of `t` at `size` (with the 2 % letter spacing), measured in Segoe UI.
-const measureCtx = document.createElement("canvas").getContext("2d");
-function textWidth(t, size, weight = 800) {
-  measureCtx.font = `${weight} ${size}px ${FONT}`;
-  return measureCtx.measureText(t).width + t.length * size * 0.02;
-}
+// ---- Colours ----
+// Charcoal with a white symbol and tag, and a lighter hairline round every part, so one set shows on dark and light
+// alike (Explorer and the desktop have one picture for both).
+const PAGE = "#2E3038", INK = "#F6F7FA", LINE = "#777B88", FOLD = "#5A5E6A";
+const BACK = "#1B1C21"; // the card behind an animation
+const LAYER = ["#24262C", "#4B4E59", INK]; // bottom to top
+const CUBE = ["#B9BCC6", "#5A5E6A", PAGE]; // top, left, right
+const BALL = `<stop offset="0" stop-color="#FFFFFF"/><stop offset=".38" stop-color="#7C808D"/><stop offset="1" stop-color="#24262C"/>`;
+const TAG = [INK, "#141414", BACK]; // box, letters, edge
 
-function fitText(t, x, y, maxW, size, fill, weight = 800) {
-  const w = textWidth(t, size, weight);
-  const s = w > maxW ? size * maxW / w : size;
-  // Extensions are all capitals: centre the cap height (0.7 em in Segoe UI) on y, not the em box.
-  return `<text x="${x}" y="${(y + s * 0.35).toFixed(2)}" font-family="${FONT}" font-weight="${weight}" font-size="${s.toFixed(2)}" fill="${fill}" text-anchor="middle" letter-spacing="${(s * 0.02).toFixed(2)}">${t}</text>`;
-}
+// ---- Shapes ----
+const rect = (x, y, w, h, fill = INK, r = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}"/>`;
+const circle = (x, y, r, fill = INK) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`;
+const path = (d, fill = INK, w = 0) => `<path d="${d}" fill="${fill}"${w ? ` stroke="${fill}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"` : ""}/>`;
+const stroke = (d, w, color = INK) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
+const twice = body => `<g transform="scale(2)">${body}</g>`;
+// Marks drawn pixel by pixel, where a curve or a slant would only blur.
+const bits = (x, y, rows) => rows.map((r, j) => [...r].map((c, i) => c === "#" ? rect(x + i, y + j, 1, 1) : "").join("")).join("");
+const mirrored = rows => rows.map(r => r + "  " + [...r].reverse().join(""));
+// The value for 16, 20, 24 or 32 px.
+const by = (n, a, b, c, d) => ({ 16: a, 20: b, 24: c, 32: d })[n];
 
-function whiteMark(x, y, s) {
-  const k = s / 727.128;
-  return `<g transform="translate(${x} ${y}) scale(${k}) translate(-6621.842 -386.925)"><path d="${MARK}" fill="${INK}" fill-rule="evenodd"/></g>`;
+// The parts from back to front, each with a hairline just inside its own edge, 1 px wide (`w`, in the drawing's units).
+// `seam` is a line where two parts meet edge to edge; `top` is drawn over it all, without a hairline.
+function outlined(w, parts, seam = "", top = "") {
+  return parts.map((p, i) => `<filter id="e${i}" x="0" y="0" width="100%" height="100%" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feMorphology in="SourceAlpha" operator="erode" radius="${w}" result="inner"/><feFlood flood-color="${LINE}"/><feComposite in2="SourceAlpha" operator="in" result="whole"/><feComposite in="whole" in2="inner" operator="out" result="edge"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="edge"/></feMerge></filter><g filter="url(#e${i})">${p}</g>`).join("")
+    + (seam ? `<path d="${seam}" fill="none" stroke="${LINE}" stroke-width="${w}" stroke-linejoin="round"/>` : "") + top;
 }
+const hair = n => Math.max(4, 256 / n); // the hairline at 48 px and up
 
-function scene(x, y, w, h, small) {
+// A pie with a quarter pulled out by `g`.
+const pie = (x, y, r, g) => path(`M${x} ${y} V${y - r} A${r} ${r} 0 1 0 ${x + r} ${y} Z`) + path(`M${x + g} ${y - g} V${y - g - r + g * .4} A${r - g * .4} ${r - g * .4} 0 0 1 ${x + r - g * .4 + g} ${y - g} Z`);
+
+// ---- 48 px and up: 256 units ----
+const SHEET = path("M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z", PAGE) + path("M166 10 V50 Q166 62 178 62 H218 Z", FOLD);
+const pageL = (n, mark) => outlined(hair(n), [SHEET], "M166 10 V50 Q166 62 178 62 H218", mark);
+// Rectangles whose edges land on whole pixels at 48 and 64.
+function snapped(n) {
+  const u = 256 / n, r = v => Math.round(v / u) * u;
+  return (x, y, w, h, q) => rect(r(x), r(y), r(x + w) - r(x), r(y + h) - r(y), INK, n === 256 ? q : Math.min(q, u));
+}
+function sceneL(x, y, w, h) {
   const X = f => (x + f * w).toFixed(1), Y = f => (y + f * h).toFixed(1);
-  const sun = small ? "" : `<circle cx="${X(0.72)}" cy="${Y(0.28)}" r="${(Math.min(w, h) * 0.11).toFixed(1)}" fill="${INK}"/>`;
-  return sun + `<path d="M${X(0.1)} ${Y(0.86)} L${X(0.4)} ${Y(small ? 0.36 : 0.44)} L${X(0.6)} ${Y(0.68)} L${X(0.72)} ${Y(0.54)} L${X(0.9)} ${Y(0.86)} Z" fill="${INK}" stroke="${INK}" stroke-width="${small ? 10 : 8}" stroke-linejoin="round"/>`;
+  return circle(X(.72), Y(.28), (Math.min(w, h) * .11).toFixed(1)) + path(`M${X(.1)} ${Y(.86)} L${X(.4)} ${Y(.44)} L${X(.6)} ${Y(.68)} L${X(.72)} ${Y(.54)} L${X(.9)} ${Y(.86)} Z`, INK, 8);
 }
-
-const DRAW = {
-  photo: (ext, small) => `<rect x="12" y="32" width="232" height="192" rx="26" fill="${ACCENT}"/>` + scene(12, 32, 232, 192, small),
-  raw: (ext, small) => `<path d="M82 70 L98 40 Q103 30 115 30 H141 Q153 30 158 40 L174 70 Z" fill="${ACCENT}" stroke="${ACCENT}" stroke-width="8" stroke-linejoin="round"/>
-    <rect x="10" y="66" width="236" height="164" rx="30" fill="${ACCENT}"/>
-    <circle cx="128" cy="150" r="${small ? 60 : 58}" fill="${INK}"/><circle cx="128" cy="150" r="${small ? 34 : 38}" fill="${ACCENT}"/>
-    ${small ? "" : `<circle cx="114" cy="136" r="10" fill="${INK}"/><rect x="196" y="88" width="30" height="16" rx="6" fill="${INK}"/>`}`,
-  video: (ext, small) => {
-    const holes = small ? [62, 118, 174] : [58, 96, 134, 172];
-    const hs = small ? 26 : 18;
-    let s = `<rect x="8" y="36" width="240" height="184" rx="26" fill="${ACCENT}"/>`;
-    for (const y of holes) s += `<rect x="${small ? 18 : 22}" y="${y + (small ? 0 : 4)}" width="${hs}" height="${hs}" rx="5" fill="${INK}"/><rect x="${small ? 212 : 216}" y="${y + (small ? 0 : 4)}" width="${hs}" height="${hs}" rx="5" fill="${INK}"/>`;
-    const t = small ? "M95 84 L171 128 L95 172 Z" : "M101 94 L165 128 L101 162 Z";
-    return s + `<path d="${t}" fill="${INK}" stroke="${INK}" stroke-width="14" stroke-linejoin="round"/>`;
+const LARGE = {
+  doc: n => pageL(n, [[82, 108], [116, 108], [150, 72]].map(([y, w]) => rect(80, y, w, 16, INK, 8)).join("")),
+  code: n => pageL(n, stroke("M104 98 L78 128 L104 158 M164 98 L190 128 L164 158", 15) + stroke("M144 88 L124 168", 12)),
+  pdf: n => { const s = snapped(n); return pageL(n, s(80, 82, 48, 48, 7) + s(144, 82, 44, 16, 8) + s(144, 114, 44, 16, 8) + s(80, 146, 108, 16, 8)); },
+  // The W in the middle of the space between the folded corner and the tag, its top and bottom on whole pixels.
+  word: n => {
+    const [d, [x0, y0, x1, y1]] = WORD_W, u = 256 / n, t = Math.round(79 / u) * u, b = Math.round(161 / u) * u, k = (b - t) / (y1 - y0);
+    return pageL(n, `<path fill="${INK}" transform="translate(${134 - (x0 + x1) / 2 * k} ${b + y0 * k}) scale(${k})" d="${d}"/>`);
   },
-  // A waveform: mirrored bars about the middle, as the audio view draws it, symmetric and centred in the square
-  // both ways (it was lopsided and sat high).
-  audio: (ext, small) => {
-    // The same five bars at every size, the large ones a touch slimmer (the large one had
-    // nine, flatter).
-    const hs = [0.4, 0.75, 1, 0.75, 0.4];
-    const bw = small ? 26 : 22, pitch = small ? 38 : 36;
-    const x0 = 128 - ((hs.length - 1) * pitch + bw) / 2, top = 128, amp = small ? 82 : 78;
-    let s = `<rect x="12" y="12" width="232" height="232" rx="30" fill="${ACCENT}"/>`;
-    hs.forEach((h, i) => {
-      const half = Math.max(bw / 2, h * amp);
-      s += `<rect x="${(x0 + i * pitch).toFixed(1)}" y="${(top - half).toFixed(1)}" width="${bw}" height="${(half * 2).toFixed(1)}" rx="${bw / 2}" fill="${INK}"/>`;
-    });
-    return s;
+  sheet: n => { const s = snapped(n); return pageL(n, [82, 114, 146].map(y => [80, 120, 160].map(x => s(x, y, 28, 20, 4)).join("")).join("")); },
+  slides: n => pageL(n, pie(130, 122, 42, 11)),
+  photo: n => outlined(hair(n), [rect(12, 32, 232, 192, PAGE, 26) + sceneL(12, 32, 232, 192)]),
+  anim: n => outlined(hair(n), [rect(52, 16, 192, 160, BACK, 24), rect(32, 36, 192, 160, PAGE, 24), rect(12, 60, 192, 176, PAGE, 24)], "", sceneL(12, 60, 192, 176)),
+  raw: n => outlined(hair(n), [path("M82 70 L98 40 Q103 30 115 30 H141 Q153 30 158 40 L174 70 Z", PAGE, 8) + rect(10, 66, 236, 164, PAGE, 30) + circle(128, 150, 58) + circle(128, 150, 38, PAGE) + circle(114, 136, 10) + rect(196, 88, 30, 16, INK, 6)]),
+  video: n => outlined(hair(n), [rect(8, 36, 240, 184, PAGE, 26) + [62, 100, 138, 176].map(y => rect(22, y, 18, 18, INK, 5) + rect(216, y, 18, 18, INK, 5)).join("") + path("M101 94 L165 128 L101 162 Z", INK, 14)]),
+  audio: n => outlined(hair(n), [rect(12, 12, 232, 232, PAGE, 30) + [.4, .75, 1, .75, .4].map((h, i) => rect(45 + i * 36, (128 - h * 78).toFixed(1), 22, (h * 156).toFixed(1), INK, 11)).join("")]),
+  icon: n => {
+    let s = rect(12, 12, 232, 232, PAGE, 26); const c = 176 / 6;
+    for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if ((x + y) % 2 === 0) s += rect(40 + x * c, 40 + y * c, c, c);
+    return outlined(hair(n), [s]);
   },
-  anim: (ext, small) => `<rect x="${small ? 56 : 52}" y="16" width="${small ? 188 : 192}" height="160" rx="24" fill="${DARK}"/>
-    ${small ? "" : `<rect x="32" y="36" width="192" height="160" rx="24" fill="${ACCENT}" opacity=".75"/>`}
-    <rect x="12" y="${small ? 72 : 60}" width="${small ? 196 : 192}" height="${small ? 172 : 176}" rx="24" fill="${ACCENT}"/>` + scene(12, small ? 72 : 60, small ? 196 : 192, small ? 172 : 176, small),
-  vector: (ext, small) => {
-    let s = `<rect x="14" y="14" width="228" height="228" rx="30" fill="${ACCENT}"/>`;
-    if (!small) s += `<path d="M58 186 L92 84 M198 70 L164 172" stroke="${INK}" stroke-width="6" opacity=".7"/><circle cx="92" cy="84" r="11" fill="${INK}"/><circle cx="164" cy="172" r="11" fill="${INK}"/>`;
-    s += `<path d="M58 186 C92 84 164 172 198 70" fill="none" stroke="${INK}" stroke-width="${small ? 22 : 14}" stroke-linecap="round"/>`;
-    const a = small ? 46 : 32;
-    return s + `<rect x="${58 - a / 2}" y="${186 - a / 2}" width="${a}" height="${a}" rx="5" fill="${INK}"/><rect x="${198 - a / 2}" y="${70 - a / 2}" width="${a}" height="${a}" rx="5" fill="${INK}"/>`;
+  // An S that is the same turned upside down, between two squares; both sit on whole pixels at 48 and 64.
+  vector: n => {
+    const u = 256 / n, mid = v => (Math.floor(v / u) + .5) * u, a = (2 * Math.round((36 / u - 1) / 2) + 1) * u, x0 = mid(62), x1 = mid(196), y0 = mid(180), y1 = mid(68), h = 92;
+    return outlined(hair(n), [rect(14, 14, 228, 228, PAGE, 30)], "", stroke(`M${x0} ${y0} C${x0} ${y0 - h} ${x1} ${y1 + h} ${x1} ${y1}`, 17) + rect(x0 - a / 2, y0 - a / 2, a, a, INK, 5) + rect(x1 - a / 2, y1 - a / 2, a, a, INK, 5));
   },
-  layers: (ext, small) => {
-    const d = y => `M128 ${y - 60} L240 ${y} L128 ${y + 60} L16 ${y} Z`;
-    const gap = small ? 52 : 44;
-    return `<path d="${d(128 + gap)}" fill="${DEEP}" stroke="${DEEP}" stroke-width="10" stroke-linejoin="round"/>
-      <path d="${d(128)}" fill="${DARK}" stroke="${DARK}" stroke-width="10" stroke-linejoin="round"/>
-      <path d="${d(128 - gap)}" fill="${ACCENT}" stroke="${ACCENT}" stroke-width="10" stroke-linejoin="round"/>`;
+  layers: n => outlined(hair(n), [172, 128, 84].map((y, i) => path(`M128 ${y - 60} L240 ${y} L128 ${y + 60} L16 ${y} Z`, LAYER[i], 10))),
+  // A true isometric cube: nine edges of one length, all one line width (`outlined` came out thicker on the slanted ones).
+  model: n => {
+    const L = 114, X = L * Math.sqrt(3) / 2, p = (x, y) => `${(128 + x * X).toFixed(2)} ${(128 + y * L).toFixed(2)}`;
+    const T = p(0, -1), R1 = p(1, -.5), R2 = p(1, .5), B = p(0, 1), L2 = p(-1, .5), L1 = p(-1, -.5), M = p(0, 0);
+    return path(`M${T} L${R1} L${M} L${L1} Z`, CUBE[0]) + path(`M${L1} L${M} L${B} L${L2} Z`, CUBE[1]) + path(`M${R1} L${M} L${B} L${R2} Z`, CUBE[2])
+      + stroke(`M${T} L${R1} L${R2} L${B} L${L2} L${L1} Z M${L1} L${M} L${R1} M${M} L${B}`, Math.max(5, 256 / n), LINE);
   },
-  doc: (ext, small) => {
-    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${ACCENT}"/>
-      <path d="M166 10 V50 Q166 62 178 62 H218 Z" fill="${DARK}"/>`;
-    if (small) return s + `<rect x="80" y="104" width="108" height="20" rx="8" fill="${INK}"/><rect x="80" y="146" width="108" height="20" rx="8" fill="${INK}"/><rect x="80" y="188" width="72" height="20" rx="8" fill="${INK}"/>`;
-    // Lines of text down the page; the extension is the black tag at the bottom right, as on every other kind
-    // (it was the extension in the middle over the Looker mark).
-    // Three even lines, the last shorter, as the small icon has (five uneven ones looked random).
-    const line = (y, w) => `<rect x="80" y="${y}" width="${w}" height="16" rx="8" fill="${INK}"/>`;
-    return s + line(82, 108) + line(116, 108) + line(150, 72);
-  },
-  // The page, as doc's, with </> on it.
-  code: (ext, small) => {
-    const s = `<path d="M50 10 H166 L218 62 V232 Q218 246 204 246 H64 Q50 246 50 232 V24 Q50 10 64 10 Z" fill="${ACCENT}"/>
-      <path d="M166 10 V50 Q166 62 178 62 H218 Z" fill="${DARK}"/>`;
-    const g = (d, w) => `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
-    if (small) return s + g("M106 112 L76 148 L106 184 M162 112 L192 148 L162 184", 22) + g("M144 100 L124 196", 18);
-    return s + g("M104 82 L78 112 L104 142 M164 82 L190 112 L164 142", 15) + g("M144 72 L124 152", 12);
-  },
-  model: () => `<g stroke-linejoin="round" stroke-width="10">
-    <path d="M128 20 L228 74 L128 128 L28 74 Z" fill="${LIGHT}" stroke="${LIGHT}"/>
-    <path d="M28 74 L128 128 L128 238 L28 184 Z" fill="${ACCENT}" stroke="${ACCENT}"/>
-    <path d="M228 74 L128 128 L128 238 L228 184 Z" fill="${DARK}" stroke="${DARK}"/></g>`,
-  material: (ext, small) => `<defs><radialGradient id="sph" cx="38%" cy="32%" r="72%">
-    <stop offset="0" stop-color="${SHINE}"/><stop offset=".35" stop-color="${ACCENT}"/><stop offset="1" stop-color="${DEEP}"/></radialGradient></defs>
-    ${small ? "" : `<ellipse cx="128" cy="230" rx="84" ry="12" fill="${DEEP}" opacity=".35"/>`}
-    <circle cx="128" cy="${small ? 128 : 120}" r="${small ? 116 : 104}" fill="url(#sph)"/>
-    ${small ? "" : `<ellipse cx="92" cy="82" rx="22" ry="14" fill="#fff" opacity=".55" transform="rotate(-30 92 82)"/>`}`,
-  // A box with a zipper down the middle and its pull (archives).
-  archive: (ext, small) => {
-    let s = `<rect x="24" y="12" width="208" height="232" rx="28" fill="${ACCENT}"/>`;
-    const tw = small ? 22 : 18, th = small ? 16 : 12, step = small ? 32 : 24, last = small ? 118 : 130;
-    for (let y = 12, i = 0; y < last; y += step / 2, i++) s += `<rect x="${i % 2 ? 128 : 128 - tw}" y="${y}" width="${tw}" height="${th}" fill="${INK}"/>`;
-    const pw = small ? 52 : 44, ph = small ? 72 : 64, py = last + 4;
-    s += `<rect x="${128 - pw / 2}" y="${py}" width="${pw}" height="${ph}" rx="10" fill="${INK}"/>`;
-    s += `<rect x="${128 - pw / 4}" y="${py + ph * 0.45}" width="${pw / 2}" height="${ph * 0.3}" rx="5" fill="${ACCENT}"/>`;
-    return s;
-  },
-  icon: (ext, small) => {
-    let s = `<rect x="12" y="12" width="232" height="232" rx="26" fill="${ACCENT}"/>`;
-    const n = small ? 4 : 6, c = 176 / n;
-    for (let r = 0; r < n; r++) for (let q = 0; q < n; q++) if ((r + q) % 2 === 0) s += `<rect x="${40 + q * c}" y="${40 + r * c}" width="${c}" height="${c}" fill="${INK}"/>`;
-    return s;
+  material: n => `<ellipse cx="128" cy="230" rx="84" ry="12" fill="#000" opacity=".35"/>` + outlined(hair(n), [`<radialGradient id="ball" cx="38%" cy="32%" r="72%">${BALL}</radialGradient>` + circle(128, 120, 104, "url(#ball)")]),
+  // A box with a zipper down the middle and its pull.
+  archive: n => {
+    let s = rect(24, 12, 208, 232, PAGE, 28);
+    for (let i = 0; i < 10; i++) s += rect(i % 2 ? 128 : 110, 12 + i * 12, 18, 12);
+    return outlined(hair(n), [s + rect(106, 134, 44, 64, INK, 10) + rect(117, 162.8, 22, 19.2, PAGE, 5)]);
   },
 };
 
-// The extension tag, bottom right.
-function tag(ext) {
-  // As wide as the text plus even padding (the text shrinks only if it would pass 242).
-  const w = Math.min(242, textWidth(ext, 50) + 44);
-  return `<rect x="${250 - w}" y="178" width="${w}" height="72" rx="16" fill="#141414" stroke="#ffffff" stroke-width="5"/>` + fitText(ext, 250 - w / 2, 214, w - 44, 50, "#fff");
+// ---- 16, 20, 24 and 32 px: each on its own pixel grid, so edges land on whole pixels ----
+// The page: [left, top, right, bottom, folded corner, corner radius].
+const SHEETS = { 16: [2, 0, 14, 16, 4, 1.5], 20: [3, 0, 17, 20, 5, 2], 24: [3, 1, 21, 23, 6, 2], 32: [4, 1, 28, 31, 8, 3] };
+function sheetS(n) {
+  const [x0, y0, x1, y1, f, r] = SHEETS[n];
+  return path(`M${x0 + r} ${y0} H${x1 - f} L${x1} ${y0 + f} V${y1 - r} Q${x1} ${y1} ${x1 - r} ${y1} H${x0 + r} Q${x0} ${y1} ${x0} ${y1 - r} V${y0 + r} Q${x0} ${y0} ${x0 + r} ${y0} Z`, PAGE)
+    + path(`M${x1 - f} ${y0} V${y0 + f - 1} Q${x1 - f} ${y0 + f} ${x1 - f + 1} ${y0 + f} H${x1} Z`, FOLD);
+}
+function pageS(n, mark) { const [, y0, x1, , f] = SHEETS[n]; return outlined(1, [sheetS(n)], `M${x1 - f + .5} ${y0} V${y0 + f - .5} H${x1}`, mark); }
+const tile = n => by(n, rect(0, 0, 16, 16, PAGE, 2.5), rect(0, 0, 20, 20, PAGE, 3), rect(1, 1, 22, 22, PAGE, 3.5), rect(1, 1, 30, 30, PAGE, 4.5));
+const wide = n => by(n, rect(0, 2, 16, 12, PAGE, 2), rect(0, 2, 20, 16, PAGE, 3), rect(1, 3, 22, 18, PAGE, 3), rect(1, 4, 30, 24, PAGE, 4));
+// A flat diamond of whole pixels, 2 across for 1 down, `h` rows to its middle: its edge, then its inside.
+function diamond(c, y, h, fill) {
+  let s = "";
+  for (let i = 0; i < 2 * h; i++) { const j = i < h ? i : 2 * h - 1 - i, w = 2 * j + 1; s += rect(c - w, y + i, 2 * w, 1, LINE) + (j ? rect(c - w + 2, y + i, 2 * w - 4, 1, fill) : ""); }
+  return s;
+}
+const layersS = (c, y, gap, h) => LAYER.map((f, i) => diamond(c, y + (2 - i) * gap, h, f)).join("");
+// An odd number of pixels across, so the middle edge is one pixel wide like all the others.
+function cubeS(n, h) {
+  const m = 2 * h - 1, d = 2 * h, o = Math.floor((n - (4 * h - 1)) / 2); let s = "";
+  for (let x = -m; x <= m; x++) {
+    const i = Math.floor(Math.abs(x) / 2), hi = o + i, lo = o + 2 * h - 2 - i; // the top face's far and near edge in this column
+    const col = (y, k, f) => k > 0 ? rect(o + m + x, y, 1, k, f) : "", line = x === 0 || Math.abs(x) === m;
+    s += col(hi, 1, LINE) + col(hi + 1, lo - hi - 1, CUBE[0]) + col(lo, 1, LINE) + col(lo + 1, d - 1, line ? LINE : x < 0 ? CUBE[1] : CUBE[2]) + col(lo + d, 1, LINE);
+  }
+  return s;
+}
+// The kinds that are one shape: 40 px uses their 20 px drawing at twice its size.
+const SOLID = {
+  photo: n => wide(n) + path(by(n, "M2 12 L6 6 L9 10 L11 8 L14 12 Z", "M3 15 L8 7 L12 12 L14 10 L17 15 Z", "M4 18 L10 8 L14 14 L16 11 L20 18 Z", "M5 24 L13 11 L18 19 L21 15 L27 24 Z")),
+  raw: n => {
+    const [x, y, w, h, hx, hy, hw, cy, r, i] = by(n, [0, 4, 16, 10, 5, 2, 6, 9, 4, 2], [0, 5, 20, 12, 6, 2, 8, 11, 5, 3], [1, 6, 22, 14, 8, 3, 8, 13, 5, 3], [1, 8, 30, 20, 10, 4, 12, 18, 8, 5]);
+    return path(`M${hx - 1.5} ${y + 1} L${hx + .5} ${hy + .5} H${hx + hw - .5} L${hx + hw + 1.5} ${y + 1} Z`, PAGE, 1) + rect(x, y, w, h, PAGE, n / 8) + circle(n / 2, cy, r) + circle(n / 2, cy, i, PAGE);
+  },
+  video: n => {
+    const [ys, h, x, play] = by(n, [[3, 7, 11], 2, 1, "M6 5 L11 8 L6 11 Z"], [[4, 9, 14], 2, 2, "M8 6 L14 10 L8 14 Z"], [[5, 11, 17], 2, 3, "M9 7 L17 12 L9 17 Z"], [[7, 14, 22], 3, 3, "M12 10 L22 16 L12 22 Z"]);
+    return wide(n) + ys.map(y => rect(x, y, h, h) + rect(n - x - h, y, h, h)).join("") + path(play);
+  },
+  audio: n => {
+    const [x, w, p, hs, mid] = by(n, [1, 2, 3, [2, 4, 6, 4, 2], 8], [3, 2, 3, [2, 5, 7, 5, 2], 10], [3, 2, 4, [3, 6, 8, 6, 3], 12], [4, 3, 5, [4, 8, 11, 8, 4], 15.5]);
+    return (n === 32 ? rect(0, 0, 31, 31, PAGE, 4.5) : tile(n)) + hs.map((h, i) => rect(x + i * p, mid - h, w, h * 2, INK, w / 2.5)).join("");
+  },
+  archive: n => {
+    const [bx, y0, w, h, tw, th, rows, px, pw, ph, hole] = by(n, [2, 0, 12, 16, 2, 2, 3, 6, 4, 7, [7, 10, 2, 2]], [2, 0, 16, 20, 2, 2, 4, 7, 6, 8, [9, 13, 2, 2]], [2, 1, 20, 22, 3, 2, 5, 9, 6, 8, [11, 16, 2, 2]], [3, 1, 26, 30, 4, 3, 5, 12, 8, 10, [14, 22, 4, 3]]);
+    let s = rect(bx, y0, w, h, PAGE, n / 7); for (let i = 0; i < rows; i++) s += rect(i % 2 ? n / 2 : n / 2 - tw, y0 + i * th, tw, th);
+    return s + rect(px, y0 + rows * th + 1, pw, ph, INK, n / 16) + rect(...hole, PAGE);
+  },
+  icon: n => {
+    const c = by(n, 3, 4, 5, 6), o = (n - 4 * c) / 2; let s = rect(0, 0, n, n, PAGE, n / 8);
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) if ((x + y) % 2 === 0) s += rect(o + x * c, o + y * c, c, c);
+    return s;
+  },
+  material: n => `<radialGradient id="ball" cx="36%" cy="32%" r="75%">${BALL}</radialGradient>` + circle(n / 2, n / 2, n / 2 - .5, "url(#ball)"),
+};
+const PIE8 = ["...#.##.", ".###.###", "####.###", "####....", "########", "########", ".######.", "..####.."];
+const PIE9 = ["...##.##.", ".####.###", "#####.###", "#####....", "#########", "#########", ".#######.", "..#####.."];
+const pdfS = n => by(n, rect(4, 6, 4, 4) + rect(9, 6, 3, 1) + rect(9, 9, 3, 1) + rect(4, 12, 8, 1), rect(5, 7, 5, 5) + rect(11, 7, 4, 2) + rect(11, 10, 4, 2) + rect(5, 14, 10, 2),
+  rect(6, 9, 5, 5) + rect(13, 9, 5, 2) + rect(13, 12, 5, 2) + rect(6, 16, 12, 2), rect(8, 12, 7, 7, INK, 1) + rect(17, 12, 7, 3, INK, 1) + rect(17, 16, 7, 3, INK, 1) + rect(8, 22, 16, 3, INK, 1));
+const grid = (xs, ys, w, h, r = 0) => ys.map(y => xs.map(x => rect(x, y, w, h, INK, r)).join("")).join("");
+const SMALL = {
+  doc: n => pageS(n, by(n, rect(4, 6, 8, 1) + rect(4, 9, 8, 1) + rect(4, 12, 5, 1), rect(5, 8, 10, 2) + rect(5, 12, 10, 2) + rect(5, 16, 6, 2), rect(6, 9, 12, 2) + rect(6, 13, 12, 2) + rect(6, 17, 7, 2), rect(8, 12, 16, 3, INK, 1) + rect(8, 18, 16, 3, INK, 1) + rect(8, 24, 10, 3, INK, 1))),
+  code: n => pageS(n, n === 32 ? stroke("M13 11 L9 16 L13 21 M19 11 L23 16 L19 21", 2.8) + stroke("M17.4 10 L14.6 22", 2.4) : bits(...by(n,
+    [3, 6, mirrored(["..##", ".##.", "##..", ".##.", "..##"])],
+    [4, 7, mirrored(["...##", "..##.", ".##..", "##...", ".##..", "..##.", "...##"])],
+    [5, 8, mirrored(["....##", "...##.", "..##..", ".##...", "##....", ".##...", "..##..", "...##.", "....##"])]))),
+  pdf: n => pageS(n, pdfS(n)),
+  word: n => pageS(n, n === 32 ? stroke("M8.5 14 L12.2 25 L16 17.3 L19.8 25 L23.5 14", 3) : bits(...by(n,
+    [3, 7, ["##..##..##", "##..##..##", "##..##..##", "##.####.##", ".###..###.", ".##....##."]],
+    [4, 9, ["##...##...##", "##...##...##", ".##.####.##.", ".##.####.##.", ".####..####.", "..##....##..", "..##....##.."]],
+    [5, 11, ["##....##....##", "##....##....##", ".##..####..##.", ".##..####..##.", ".##.##..##.##.", "..####..####..", "..###....###..", "...##....##..."]]))),
+  sheet: n => pageS(n, by(n, grid([4, 9], [6, 9, 12], 3, 2), grid([5, 11], [8, 12, 16], 4, 2), grid([5, 10, 15], [9, 13, 17], 4, 3), grid([8, 14, 20], [12, 18, 24], 4, 4, .5))),
+  slides: n => pageS(n, by(n, bits(4, 6, PIE8), bits(5, 8, PIE9), pie(11, 16, 5, 1), pie(15, 21, 7, 2))),
+  anim: n => outlined(1, by(n, [rect(4, 1, 12, 10, BACK, 2), rect(0, 4, 13, 11, PAGE, 2)], [rect(5, 1, 15, 13, BACK, 2.5), rect(0, 5, 16, 14, PAGE, 2.5)], [rect(6, 2, 17, 14, BACK, 3), rect(1, 6, 18, 16, PAGE, 3)], [rect(8, 2, 23, 20, BACK, 4), rect(1, 8, 25, 22, PAGE, 4)]), "",
+    path(by(n, "M2 13 L5 8 L7.5 11 L9 9.5 L11 13 Z", "M2 17 L6 10 L9 14.5 L11 12 L14 17 Z", "M4 20 L9 11 L12 16 L14 13.5 L17 20 Z", "M4 27 L11 15 L15.5 22 L18 18.5 L23 27 Z"))),
+  vector: n => {
+    const [a, b, s, w] = by(n, [2, 10, 4, 2], [3, 13, 4, 2], [4, 15, 5, 2.4], [5, 20, 7, 3]), h = s / 2, p = a + h, q = b + h, m = (p + q) / 2;
+    const S = n < 24 ? `M${p} ${q} V${m + 2} Q${p} ${m} ${p + 2} ${m} H${q - 2} Q${q} ${m} ${q} ${m - 2} V${p}` : `M${p} ${q} C${p} ${q - (q - p) * .85} ${q} ${p + (q - p) * .85} ${q} ${p}`;
+    return outlined(1, [tile(n)], "", stroke(S, w) + rect(a, b, s, s, INK, .5) + rect(b, a, s, s, INK, .5));
+  },
+  layers: n => by(n, layersS(8, 0, 4, 4), layersS(10, 0, 5, 5), layersS(12, 1, 5, 6), layersS(16, 1, 7, 8)),
+  model: n => cubeS(n, by(n, 4, 5, 6, 7)),
+};
+for (const [k, d] of Object.entries(SOLID)) SMALL[k] = n => outlined(1, [d(n)]);
+
+// ---- 40 px (250 % scaling): the 20 px drawing doubled where it is only straight edges; slants and curves drawn for 40 ----
+const page40 = mark => outlined(1, [twice(sheetS(20))], "M24.5 0 V9.5 H34", mark);
+const FORTY = {
+  doc: () => page40(rect(10, 16, 20, 3, INK, 1) + rect(10, 23, 20, 3, INK, 1) + rect(10, 30, 12, 3, INK, 1)),
+  code: () => page40(stroke("M15 19 L10 25 L15 31 M25 19 L30 25 L25 31", 2.8) + stroke("M21.8 17.5 L18.2 32.5", 2.4)),
+  pdf: () => page40(twice(pdfS(20))),
+  word: () => page40(stroke("M10.5 17.5 L15.2 31.5 L20 21.5 L24.8 31.5 L29.5 17.5", 3.6)),
+  sheet: () => page40(grid([9, 17, 25], [15, 21, 27], 6, 4, 1)),
+  slides: () => page40(pie(19, 26, 9, 2)),
+  anim: () => outlined(1, [twice(rect(5, 1, 15, 13, BACK, 2.5)), twice(rect(0, 5, 16, 14, PAGE, 2.5))], "", twice(path("M2 17 L6 10 L9 14.5 L11 12 L14 17 Z"))),
+  vector: () => outlined(1, [twice(tile(20))], "", stroke("M10.5 29.5 C10.5 13.5 29.5 26.5 29.5 10.5", 3.6) + rect(6, 25, 9, 9, INK, 1) + rect(25, 6, 9, 9, INK, 1)),
+  layers: () => layersS(20, 1, 9, 10),
+  model: () => cubeS(40, 9),
+};
+for (const [k, d] of Object.entries(SOLID)) FORTY[k] = () => outlined(1, [twice(d(20))]);
+
+// ---- The extension tag, bottom right, at 48 px and up ----
+// The letters side by side, 1000 units to the capital height, and how wide they are.
+function word(t) {
+  let x = 0, s = "";
+  [...t].forEach((c, i) => {
+    if (i) x += (TAG_KERN[t[i - 1] + c] || 0) + TAG_SPACE;
+    s += `<path transform="translate(${x.toFixed(0)} 0)" d="${TAG_GLYPH[c][1]}"/>`; x += TAG_GLYPH[c][0];
+  });
+  return [s, x];
+}
+// The box and the capitals stand on whole pixels at 48 and 64, with the same space above and below. A long name gets
+// lower letters, 2 px at a time so the space stays even, and is squeezed sideways for the rest.
+function tag(ext, n) {
+  const small = n < 256, [v, h, caps, pad, r, sw, out] = n === 48 ? [48, 14, 8, 3.5, 3, 1, 0] : n === 64 ? [64, 18, 10, 5, 4, 1, 1] : [256, 72, 38, 22, 16, 5, 6];
+  const [letters, w] = word(ext), max = v - 2 * pad - (n === 48 ? 1 : n === 64 ? 2 : 14);
+  let ch = caps, sx = 1;
+  if (small) { while (max / (w * ch / 1000) < .76) ch -= 2; sx = Math.min(1, max / (w * ch / 1000)); } else ch = Math.min(caps, max / w * 1000);
+  const tw = w * ch / 1000 * sx, bw = small ? Math.ceil(tw + 2 * pad) : tw + 2 * pad, x = v - out - bw, y = v - out - h, q = small ? sw / 2 : 0;
+  return `<g transform="scale(${256 / v})"><rect x="${x + q}" y="${y + q}" width="${bw - 2 * q}" height="${h - 2 * q}" rx="${r}" fill="${TAG[0]}" stroke="${TAG[2]}" stroke-width="${sw}"/><g fill="${TAG[1]}" transform="translate(${(x + (bw - tw) / 2).toFixed(3)} ${y + (h + ch) / 2}) scale(${(ch * sx / 1000).toFixed(5)} ${ch / 1000})">${letters}</g></g>`;
 }
 
 function kindOf(ext) {
   for (const [k, list] of Object.entries(KIND_OF)) if (list.split(" ").includes(ext)) return k;
   return null;
 }
+// PDF, Word, Excel and PowerPoint have their own symbol on the page; every other document has lines of text.
+const DOC_MARK = { pdf: "pdf", word: "docx docm dotx dotm", slides: "pptx pptm ppsx ppsm potx potm", sheet: "xlsx xlsm xltx xltm csv tsv" };
+const drawingOf = ext => Object.keys(DOC_MARK).find(k => DOC_MARK[k].split(" ").includes(ext)) || kindOf(ext);
 
-// The icon for `ext` (lower case) at `size` px, as an SVG document.
+// The icon for `ext` (lower case) at `size` px (16, 20, 24, 32, 40, 48, 64 or 256), as an SVG document.
 function iconSvg(ext, size) {
-  const kind = kindOf(ext), E = ext.toUpperCase();
-  const small = size <= 32;
-  let body = DRAW[kind](E, small);
-  if (size >= 48) body += tag(E);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 256 256">${body}</svg>`;
+  const k = drawingOf(ext), large = size >= 48, v = large ? 256 : size;
+  const body = large ? LARGE[k](size) + tag(ext.toUpperCase(), size) : size === 40 ? FORTY[k]() : SMALL[k](size);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${v} ${v}">${body}</svg>`;
 }

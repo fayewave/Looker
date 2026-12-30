@@ -1,4 +1,4 @@
-# Renders Looker's file-type icons (scripts/file-icons/icons.js: one red icon per kind of file, tagged with the
+# Renders Looker's file-type icons (scripts/file-icons/icons.js: one drawing per kind of file, tagged with the
 # extension) for every extension at every target size into native/assets/FileIcons, and rewrites the manifest's
 # file type associations between the "file types" markers: one association per extension, named after it, with its
 # own icon and Explorer type name. Run it after changing icons.js or format::EXTENSIONS.
@@ -77,7 +77,7 @@ $i = $manifest.IndexOf($begin); $j = $manifest.IndexOf($end)
 if ($i -lt 0 -or $j -lt $i) { throw "Manifest has no '$begin' ... '$end' markers." }
 $manifest = $manifest.Substring(0, $i + $begin.Length) + "`r`n" + ($sb.ToString() -replace "`r?`n", "`r`n") + '        ' + $manifest.Substring($j)
 Set-Content $manifestPath $manifest -NoNewline
-# A gallery of every icon, self-contained (the PNGs embedded) so it opens anywhere.
+# A gallery of every icon in the temp folder, self-contained (the PNGs embedded) so it opens anywhere.
 $gallerySizes = '16', '24', '32', '48', '64', '256'
 $png = [ordered]@{}
 foreach ($e in $iconExts) {
@@ -87,6 +87,7 @@ foreach ($e in $iconExts) {
 $gallery = (Get-Content (Join-Path $PSScriptRoot 'file-icons\gallery.html') -Raw).
     Replace('/*ICONS_JS*/', (Get-Content (Join-Path $PSScriptRoot 'file-icons\icons.js') -Raw)).
     Replace('/*PNG_DATA*/null', ($png | ConvertTo-Json -Compress -Depth 4))
-Set-Content (Join-Path $root 'brand\mockups\file-icons-all.html') $gallery -NoNewline
+$galleryPath = Join-Path $tmp "file-icons-all.html"
+Set-Content $galleryPath $gallery -NoNewline
 
-Write-Host "$($exts.Count) extensions, $((Get-ChildItem $outDir).Count) icons in $outDir; manifest updated."
+Write-Host "$($exts.Count) extensions, $((Get-ChildItem $outDir).Count) icons in $outDir; manifest updated. Gallery: $galleryPath"

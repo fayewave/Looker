@@ -1,3 +1,6 @@
+4.0.139.0 2026-12-30
+- File type icons have a new design, dark grey with white symbols. PDF, Word, Excel and PowerPoint files each have their own symbol.
+
 4.0.138.0 2026-12-30
 - Videos have new playback controls: a seek bar the full width of the picture, with a slim row of buttons under it. They sit on the picture, so a video fills the window. They fade out while it plays and come back when you move the pointer over it.
 - Loop, playback speed and subtitles have their own buttons beside the video settings. Videos with chapters also have Previous chapter and Next chapter buttons, and show the name of the chapter that's playing.

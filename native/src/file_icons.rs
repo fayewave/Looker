@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use crate::shell_icons::Icon;
 
 /// The sizes `scripts/New-FileIcons.ps1` draws each icon at.
-const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
+const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
 /// Where the icons are: beside the exe in a package, else the source tree (dev runs and tests).
 fn dir() -> &'static Option<PathBuf> {
