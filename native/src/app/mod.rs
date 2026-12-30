@@ -1303,7 +1303,7 @@ pub struct App {
     renderer: crate::pages::Renderer,
     /// The render thread has a wish list (so an empty one is sent once, to cancel it).
     pages_wanted: bool,
-    page_failed: std::collections::HashMap<(Key, usize), u8>,
+    page_failed: document::FailedPages,
     /// Text selected on a document's pages (app/doctext.rs); each preview has its own.
     doc_sel: doctext::DocSel,
     /// The toolbar's page count turned into a box to type a page number in (document.rs).
@@ -1510,7 +1510,7 @@ impl App {
     fn current_changed(&mut self) {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
         // Opened again: its pages that couldn't be drawn are tried again.
-        self.page_failed.retain(|(k, _), _| k.path != path);
+        self.page_failed.forget(&path);
         self.listed_file_info();
         self.file_title(&path);
         // Looker View's home page lists it (browsing counts, not only explicit opens).

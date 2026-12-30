@@ -4,6 +4,7 @@
 //! chrome.rs's (`Tool::Page`).
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::pages::Request;
@@ -13,13 +14,32 @@ use crate::viewer::Entry;
 /// A page not rendered yet: a blank sheet.
 const PAPER: u32 = 0xFFFFFF;
 /// How many times a page that can't be drawn is asked for while the file stays open.
-const PAGE_TRIES: u8 = 2;
+const PAGE_TRIES: u8 = 15;
+/// How long after one try the next comes: another program may hold the file for a while, or its drive be gone.
+const PAGE_WAIT: Duration = Duration::from_secs(2);
+pub(super) const TIMER_PAGES: usize = 64;
 
-/// A page couldn't be drawn. True to ask for it once more: the file may have been held by another program, or its host gone.
-fn page_failed_again(failed: &mut std::collections::HashMap<(Key, usize), u8>, key: Key, page: usize) -> bool {
-    let n = failed.entry((key, page)).or_default();
-    *n += 1;
-    *n < PAGE_TRIES
+/// The pages that couldn't be drawn: how many times each was tried, and when last.
+#[derive(Default)]
+pub(super) struct FailedPages(std::collections::HashMap<(Key, usize), (u8, Instant)>);
+
+impl FailedPages {
+    /// A page couldn't be drawn. True when it's to be asked for again, once `PAGE_WAIT` is over.
+    fn add(&mut self, key: Key, page: usize, now: Instant) -> bool {
+        let f = self.0.entry((key, page)).or_insert((0, now));
+        *f = (f.0 + 1, now);
+        f.0 < PAGE_TRIES
+    }
+
+    /// Whether the page isn't to be asked for, now or ever.
+    fn holds(&self, key: &Key, page: usize, now: Instant) -> bool {
+        self.0.get(&(key.clone(), page)).is_some_and(|&(n, at)| n >= PAGE_TRIES || now.duration_since(at) < PAGE_WAIT)
+    }
+
+    /// The file is being opened: what failed before may not now.
+    pub(super) fn forget(&mut self, path: &std::path::Path) {
+        self.0.retain(|(k, _), _| k.path != path);
+    }
 }
 
 /// The toolbar's page count while a page number is being typed in it.
@@ -92,14 +112,15 @@ impl App {
         }
     }
 
-    /// Whether page `i` of the file is asked for no more.
-    pub(super) fn page_given_up(&self, key: &Key, i: usize) -> bool {
-        self.page_failed.get(&(key.clone(), i)).is_some_and(|&n| n >= PAGE_TRIES)
+    /// Whether page `i` of the file failed, and isn't to be asked for (yet).
+    pub(super) fn page_held(&self, key: &Key, i: usize) -> bool {
+        self.page_failed.holds(key, i, Instant::now())
     }
 
     pub(super) fn on_pages_rendered(&mut self) {
         let Some(g) = self.gfx.as_ref() else { return };
         let mut redraw = false;
+        let mut again = false;
         let mut crashed = None;
         for r in self.renderer.take() {
             // Its decode host crashed or hung on it: the viewer says so, rather than leave blank sheets that look like the
@@ -117,7 +138,7 @@ impl App {
                             redraw = true;
                         }
                     }
-                    Err(_) => redraw |= page_failed_again(&mut self.page_failed, r.key, r.page),
+                    Err(_) => again |= self.page_failed.add(r.key, r.page, Instant::now()),
                 }
                 continue;
             }
@@ -129,9 +150,13 @@ impl App {
                         redraw = true;
                     }
                 }
-                // Not asked for again by every frame; a later visit to the file tries again (`current_changed`).
-                Err(_) => redraw |= page_failed_again(&mut self.page_failed, r.key, r.page),
+                // Not asked for again by every frame; a later visit to the file starts over (`current_changed`).
+                Err(_) => again |= self.page_failed.add(r.key, r.page, Instant::now()),
             }
+        }
+        if again {
+            // (One timer for every pane: each wait is as long, so the last one's end is the end of them all.)
+            unsafe { SetTimer(Some(self.hwnd), TIMER_PAGES, PAGE_WAIT.as_millis() as u32 + 50, None) };
         }
         if let Some((key, why)) = crashed {
             redraw |= self.viewer.set_aside(&key.path, key.stamp, &why);
@@ -169,7 +194,7 @@ impl App {
                         Some(b) => g.draw_photo(&b, r, 1.0, true),
                         None => g.fill(r, g.photo_rgb(PAPER)),
                     }
-                    if !self.page_given_up(&e.key, i) {
+                    if !self.page_held(&e.key, i) {
                         let (w, h) = e.page_pixels(i);
                         wanted.push(Request { key: e.key.clone(), page: i, w, h, thumb: false });
                     }
@@ -296,5 +321,26 @@ impl App {
         }
         self.pages_wanted = !wanted.is_empty();
         self.renderer.want(wanted);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_page_is_tried_again_after_a_wait() {
+        let mut f = FailedPages::default();
+        let key = Key::new(std::path::Path::new(r"C:\a.pdf"), 1, 0);
+        let mut now = Instant::now();
+        assert!(!f.holds(&key, 3, now));
+        for n in 1..=PAGE_TRIES {
+            assert_eq!(f.add(key.clone(), 3, now), n < PAGE_TRIES);
+            assert!(f.holds(&key, 3, now + PAGE_WAIT / 2) && !f.holds(&key, 4, now));
+            now += PAGE_WAIT;
+            assert_eq!(f.holds(&key, 3, now), n == PAGE_TRIES);
+        }
+        f.forget(std::path::Path::new(r"C:\a.pdf"));
+        assert!(!f.holds(&key, 3, now));
     }
 }

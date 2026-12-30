@@ -47,7 +47,7 @@ pub(super) struct Preview {
     pdf_page: usize,
     renderer: crate::pages::Renderer,
     pages_wanted: bool,
-    page_failed: std::collections::HashMap<(Key, usize), u8>,
+    page_failed: document::FailedPages,
     doc_sel: doctext::DocSel,
     page_entry: Option<document::PageEntry>,
     doc_thumb: Option<f32>,

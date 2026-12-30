@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -296,32 +297,70 @@ fn worker(s: &Shared) {
 #[derive(Default)]
 pub struct Cache {
     pages: HashMap<(PathBuf, u64, usize), Option<Arc<PageText>>>,
+    /// The pages that couldn't be read: how many times each was tried, and when last (None: it's asked for again).
+    failed: HashMap<(PathBuf, u64, usize), (u8, Option<Instant>)>,
 }
+
+/// How many times a page's text is asked for, and how long after one failed the next may be: another program may hold the
+/// file for a while, or its drive be gone.
+const TRIES: u8 = 15;
+const WAIT: Duration = Duration::from_secs(2);
 
 impl Cache {
     pub fn get(&self, key: &Key, page: usize) -> Option<&Arc<PageText>> {
         self.pages.get(&(key.path.clone(), key.stamp, page)).and_then(|p| p.as_ref())
     }
-    /// Marks a page asked for; false when it already was (or has come back).
-    pub fn ask(&mut self, key: &Key, page: usize) -> bool {
+    /// Marks a page asked for; false when it already was (or has come back). One that couldn't be read is asked for again.
+    pub fn ask(&mut self, key: &Key, page: usize, now: Instant) -> bool {
         if self.pages.len() > 4000 {
             self.pages.clear();
+            self.failed.clear();
         }
         let k = (key.path.clone(), key.stamp, page);
         if self.pages.contains_key(&k) {
-            return false;
+            let Some(f) = self.failed.get_mut(&k).filter(|f| f.0 < TRIES && f.1.is_some_and(|at| now.duration_since(at) >= WAIT)) else { return false };
+            f.1 = None;
+            return true;
         }
         self.pages.insert(k, None);
         true
     }
-    pub fn put(&mut self, key: &Key, page: usize, text: PageText) {
-        self.pages.insert((key.path.clone(), key.stamp, page), Some(Arc::new(text)));
+    /// What came back of a page: none when it couldn't be read (it counts as empty meanwhile).
+    pub fn put(&mut self, key: &Key, page: usize, text: Option<PageText>, now: Instant) {
+        let k = (key.path.clone(), key.stamp, page);
+        if text.is_some() {
+            self.failed.remove(&k);
+        } else {
+            let tries = self.failed.get(&k).map_or(0, |f| f.0);
+            self.failed.insert(k.clone(), (tries + 1, Some(now)));
+        }
+        self.pages.insert(k, Some(Arc::new(text.unwrap_or_default())));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_that_couldnt_be_read_is_asked_for_again() {
+        let mut c = Cache::default();
+        let key = Key::new(std::path::Path::new(r"C:\a.pdf"), 1, 0);
+        let mut now = Instant::now();
+        assert!(c.ask(&key, 0, now) && !c.ask(&key, 0, now + WAIT));
+        for n in 1..=TRIES {
+            c.put(&key, 0, None, now);
+            assert!(c.get(&key, 0).is_some() && !c.ask(&key, 0, now + WAIT / 2));
+            now += WAIT;
+            // (Once each time.)
+            assert_eq!(c.ask(&key, 0, now), n < TRIES);
+            assert!(!c.ask(&key, 0, now + WAIT));
+        }
+        let mut c = Cache::default();
+        c.put(&key, 0, None, now);
+        c.put(&key, 0, Some(sample()), now);
+        assert!(!c.ask(&key, 0, now + WAIT * 2));
+    }
 
     /// Two lines of fixed-width characters, 10 wide and 20 tall, with a generated line break between them.
     fn sample() -> PageText {

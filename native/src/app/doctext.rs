@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::*;
 use crate::doctext::PageText;
@@ -89,7 +90,7 @@ impl App {
 
     /// Asks for a page's text (once).
     pub(super) fn want_page_text(&mut self, key: &Key, page: usize) {
-        if self.doc_texts.ask(key, page) {
+        if self.doc_texts.ask(key, page, Instant::now()) {
             self.doc_reader.want([(key.clone(), page)]);
         }
     }
@@ -100,7 +101,7 @@ impl App {
             .take()
             .into_iter()
             .map(|(key, page, r)| {
-                self.doc_texts.put(&key, page, r.unwrap_or_default());
+                self.doc_texts.put(&key, page, r.ok(), Instant::now());
                 (key, page)
             })
             .collect();

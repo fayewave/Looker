@@ -2148,6 +2148,10 @@ impl App {
                         TIMER_CARET => self.blink_caret(),
                         TIMER_POLL => self.invalidate(),
                         indexpage::TIMER_INDEX => self.on_index_timer(),
+                        document::TIMER_PAGES => {
+                            let _ = KillTimer(Some(self.hwnd), document::TIMER_PAGES);
+                            self.invalidate();
+                        }
                         TIMER_A11Y => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_A11Y);
                             self.invalidate();
