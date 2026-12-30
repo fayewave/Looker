@@ -62,9 +62,10 @@ pub(super) enum DialogKind {
     EditClose,
     /// The info card's Discard all.
     InfoDiscard,
-    /// A preset page's Rename and Delete, for the preset at this place in the list (`presets.rs`).
-    RenamePreset(super::presets::PresetList, usize),
-    DeletePreset(super::presets::PresetList, usize),
+    /// A preset page's Rename and Delete, for the preset of this name (`presets.rs`; another window can change the list
+    /// meanwhile, and with it every place in it).
+    RenamePreset(super::presets::PresetList, String),
+    DeletePreset(super::presets::PresetList, String),
     /// Unsaved changes to a preset: Save, Discard or Cancel, then what was asked.
     PresetUnsaved(super::presets::PresetList, super::presets::Pending),
 }
@@ -771,19 +772,25 @@ impl App {
             DialogKind::KeyTaken(cmd, keys) => self.keybind_take(cmd, keys),
             DialogKind::KeysReset => self.keys_reset(),
             DialogKind::TypesReset => self.types_reset(),
-            DialogKind::RenamePreset(list, i) => {
-                self.preset_renamed(list, i, &field.unwrap_or_default());
+            DialogKind::RenamePreset(list, was) => {
+                if let Some(i) = self.preset_named(list, &was) {
+                    self.preset_renamed(list, i, &field.unwrap_or_default());
+                }
             }
-            DialogKind::DeletePreset(list, i) => self.preset_deleted(list, i),
+            DialogKind::DeletePreset(list, was) => {
+                if let Some(i) = self.preset_named(list, &was) {
+                    self.preset_deleted(list, i);
+                }
+            }
             DialogKind::DefaultView => self.set_default_view(),
             DialogKind::Rename(path) => {
                 let name = field.unwrap_or_default();
-                if name.trim().is_empty() {
+                if name.trim().is_empty() || name == file_name(&path) {
                     return;
                 }
                 fileops::spawn(self.hwnd, false, move || {
-                    let to = fileops::rename(&path, &name);
-                    Done::Renamed { from: path, to }
+                    let to = fileops::rename_item(&path, &name);
+                    Done::RenamedItem { from: path, to, want: None, origin: fileops::Origin::User }
                 });
             }
             DialogKind::DeleteMany(paths) => self.recycle_many(paths, None),
@@ -815,6 +822,8 @@ impl App {
         let in_field = d.field_focused();
         match vk {
             VK_ESCAPE => self.dialog_choose(Choice::Cancel),
+            // (Still held from what opened it: Enter on a menu's Delete doesn't answer the question too.)
+            VK_RETURN | VK_SPACE if self.key_held && !(in_field && vk == VK_SPACE) => {}
             VK_RETURN => {
                 if let Some(c) = d.enter_action() {
                     self.dialog_choose(c);
@@ -928,14 +937,6 @@ impl App {
                 // folder watcher, places without one (search results, collections, This PC) kept the row.
                 // (Refused too: `release_watchers` ended watches this starts again.)
                 self.explorer_refresh();
-            }
-            Done::Renamed { from, to } => {
-                if let Some(to) = to.as_ref().ok().filter(|to| **to != from) {
-                    self.explorer.tags.moved(&from, to);
-                    self.explorer.history.moved(&from, to);
-                    self.tabs_moved(&from, to);
-                }
-                self.on_renamed(from, to);
             }
             Done::Wallpaper { ok } => self.show_toast(if ok { "Wallpaper set" } else { "Couldn't set the wallpaper" }, false),
             Done::Copied { path, image } => {

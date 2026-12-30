@@ -49,11 +49,27 @@ fn decode(cp: u32, b: &[u8]) -> Option<String> {
     if n > 0 { Some(String::from_utf16_lossy(&w[..n as usize])) } else { None }
 }
 
+/// Whether everything in `s` past ASCII is letters, most of them beside another such letter.
+fn words(s: &str) -> bool {
+    let c: Vec<char> = s.chars().collect();
+    let own = |i: usize| c.get(i).is_some_and(|c| !c.is_ascii());
+    // (Thai's vowels and tones over a letter aren't letters to Unicode.)
+    let letter = |c: char| c.is_alphabetic() || matches!(c, '\u{0E00}'..='\u{0E7F}');
+    let all = (0..c.len()).filter(|&i| own(i)).count();
+    let joined = (0..c.len()).filter(|&i| own(i) && (own(i + 1) || i > 0 && own(i - 1))).count();
+    c.iter().all(|&c| c.is_ascii() || letter(c)) && joined * 2 >= all
+}
+
 /// The code page `names` are in. `oem`: this PC's own, which it is unless they plainly are Chinese or Japanese.
 fn guess(names: &[Vec<u8>], oem: u32) -> u32 {
     let oem = if oem == 65001 { 437 } else { oem };
     // A PC set to Japanese, Chinese or Korean, or one where no name fits that: its own is right.
     if matches!(oem, 932 | 936 | 949 | 950) && names.iter().all(|n| decode(oem, n).is_some()) {
+        return oem;
+    }
+    // A PC whose own letters aren't Latin (Russian, Greek, Hebrew, Arabic, Thai): names that read as words of them are
+    // that, though two bytes at a time they can pass for Chinese.
+    if matches!(oem, 720 | 737 | 855 | 862 | 864 | 866 | 869 | 874 | 1251) && names.iter().all(|n| decode(oem, n).is_some_and(|s| words(&s))) {
         return oem;
     }
     // Two characters in a row, each two bytes from 0xA1 on: GB2312. (Western letters there stand alone.)
@@ -165,6 +181,11 @@ mod tests {
         assert_eq!(g(&[b"\x8E\xCA\x90^.txt"], 932), 932);
         // Chinese: "\u{7167}\u{7247}" (photo) in GB2312.
         assert_eq!(g(&[b"\xD5\xD5\xC6\xAC.txt"], 437), 936);
+        // Russian on a Russian PC (866): "\u{442}\u{435}\u{441}\u{442}" and "\u{444}\u{43E}\u{442}\u{43E}" pass for Chinese by their bytes.
+        assert_eq!(g(&[b"\xE2\xA5\xE1\xE2.txt", b"\xE4\xAE\xE2\xAE"], 866), 866);
+        // Chinese and Japanese there still are.
+        assert_eq!(g(&[b"\xD5\xD5\xC6\xAC.txt"], 866), 936);
+        assert_eq!(g(&[b"\x83\x65\x83\x58\x83\x67"], 866), 932);
         assert_eq!(decode(932, b"\x8E\xCA\x90^").as_deref(), Some("\u{5199}\u{771f}"));
         assert_eq!(decode(936, b"\xD5\xD5\xC6\xAC").as_deref(), Some("\u{7167}\u{7247}"));
     }

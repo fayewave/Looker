@@ -29,12 +29,30 @@ use crate::explorer::Place;
 pub(super) const WM_NEW_WINDOW: u32 = WM_APP + 45;
 /// Posted to the other windows after one saved the settings: take the shared ones.
 pub(super) const WM_SETTINGS_SYNC: u32 = WM_APP + 46;
+/// The settings couldn't be read or written (`settings_trouble`).
+pub(super) const WM_SETTINGS_TROUBLE: u32 = WM_APP + 64;
 
 /// Posted to every window when a file's tags changed in one (tags.rs): lists showing them are drawn again.
 pub(crate) const WM_TAGS_CHANGED: u32 = WM_APP + 60;
 
 /// Sent to the other windows about files this one is changing: `App::on_path_news` has what.
 pub(super) const WM_PATH_NEWS: u32 = WM_APP + 62;
+
+/// What the settings' writer couldn't do (`WM_SETTINGS_TROUBLE`'s wParam): the file couldn't be read as Looker started, or
+/// can't be written.
+pub(crate) const UNREAD: usize = 0;
+pub(crate) const UNSAVED: usize = 1;
+
+/// Says so in a window, once a run.
+pub(crate) fn settings_trouble(what: usize) {
+    static SAID: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+    let Some(h) = WINDOWS.lock().ok().and_then(|w| w.last().copied()) else { return };
+    if !SAID[what].swap(true, std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_SETTINGS_TROUBLE, WPARAM(what), LPARAM(0));
+        }
+    }
+}
 
 /// What `tell_others` says.
 #[derive(Clone)]
@@ -911,7 +929,9 @@ impl App {
     pub(super) fn on_settings_sync(&mut self) {
         let Some(s) = SAVED.lock().unwrap().clone() else { return };
         let old = self.settings.clone();
+        let (style_dirty, rename_dirty) = (self.style_dirty(), self.rename_dirty());
         self.settings.adopt_shared(&s);
+        self.presets_synced(&old, style_dirty, rename_dirty);
         if self.view_only {
             self.settings.viewer_sidebar();
         }

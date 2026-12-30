@@ -34,6 +34,8 @@ const WARM: u8 = 4;
 
 /// What a page printed as a picture is drawn at.
 const PICTURE_DPI: f64 = 300.0;
+/// `DRAWING`, but as a picture of the page.
+const PICTURE: u8 = 5;
 
 const GARBLED: &str = "the decode host's answer was garbled";
 
@@ -116,13 +118,19 @@ impl Document {
         match &mut self.at {
             At::Here(d) => d.draw_page(dc, f, index, base),
             At::Host(s) => {
-                let mut c = wire::W::default();
-                c.u8(DRAWING);
-                c.u32(index as u32);
-                for v in [base.M11, base.M12, base.M21, base.M22, base.M31, base.M32] {
-                    c.f32(v);
-                }
-                drawing::replay(dc, &ask(s, &c.0)?, &mut self.fonts)
+                let mut call = |kind: u8| {
+                    let mut c = wire::W::default();
+                    c.u8(kind);
+                    c.u32(index as u32);
+                    for v in [base.M11, base.M12, base.M21, base.M22, base.M31, base.M32] {
+                        c.f32(v);
+                    }
+                    ask(s, &c.0)
+                };
+                let Err(e) = drawing::replay(dc, &call(DRAWING)?, &mut self.fonts) else { return Ok(()) };
+                // Something on it can't be made again on this device: a picture of the page, over what was drawn of it.
+                crate::trace::mark(format!("page {} goes as a picture after all: {e}", index + 1));
+                drawing::replay(dc, &call(PICTURE)?, &mut self.fonts)
             }
         }
     }
@@ -230,13 +238,14 @@ pub fn serve(r: &mut wire::R, input: &mut impl std::io::Read) {
                 let (Some(i), Some(pw), Some(ph)) = (c.u32(), c.u32(), c.u32()) else { break };
                 doc.render(f, i as usize, pw, ph)
             }
-            Some(DRAWING) => {
+            Some(way @ (DRAWING | PICTURE)) => {
                 let (Some(i), Some(m)) = (c.u32(), (0..6).map(|_| c.f32()).collect::<Option<Vec<f32>>>()) else { break };
                 let base = Matrix3x2 { M11: m[0], M12: m[1], M21: m[2], M22: m[3], M31: m[4], M32: m[5] };
                 if recorder.is_none() {
                     recorder = Recorder::new().map_err(|e| crate::trace::mark(format!("no device to record pages on: {e}"))).ok();
                 }
                 match &recorder {
+                    Some(r) if way == PICTURE => as_picture(r, doc, f, i as usize, &base),
                     Some(r) => r.record(|dc| doc.draw_page(dc, f, i as usize, &base)).or_else(|e| {
                         crate::trace::mark(format!("page {} goes as a picture: {e}", i + 1));
                         as_picture(r, doc, f, i as usize, &base)

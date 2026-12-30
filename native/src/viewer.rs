@@ -534,6 +534,11 @@ impl Viewer {
         self.current.is_some() && self.shown.is_none() && self.error.is_none()
     }
 
+    /// Nothing of the current file is up yet, though the one before may be.
+    pub fn behind(&self) -> bool {
+        self.current.as_ref().is_some_and(|(p, _)| self.shown.as_ref().is_none_or(|e| e.key.path != *p)) && self.error.is_none()
+    }
+
     pub fn close(&mut self) {
         self.listing = None;
         self.index = None;
@@ -623,14 +628,15 @@ impl Viewer {
         self.schedule_preloads();
     }
 
-    /// The theme changed: text files are drawn in its colours (`imaging/text.rs`), so theirs are drawn again.
+    /// The theme changed: text files are drawn in its colours (`imaging/text.rs`), and so is the floor under a 3D model's
+    /// still, so theirs are drawn again.
     pub fn theme_changed(&mut self) {
-        let is_text = |p: &Path| crate::format::of_path(p) == Format::Text;
-        let keys: Vec<Key> = self.cache.keys().filter(|k| is_text(&k.path)).cloned().collect();
+        let themed = |p: &Path| matches!(crate::format::of_path(p), Format::Text | Format::Model);
+        let keys: Vec<Key> = self.cache.keys().filter(|k| themed(&k.path)).cloned().collect();
         for k in keys {
             self.cache.remove(&k);
         }
-        if let Some((p, s)) = self.current.clone().filter(|(p, _)| is_text(p)) {
+        if let Some((p, s)) = self.current.clone().filter(|(p, _)| themed(p)) {
             self.request(Key::new(&p, s, self.sharp), Duration::ZERO);
         }
     }

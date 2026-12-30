@@ -48,11 +48,10 @@ pub enum Done {
     /// `bin`: its file in the Recycle Bin (None when it was deleted for good), for undo.
     Recycled { path: PathBuf, ok: bool, bin: Option<PathBuf> },
     Wallpaper { ok: bool },
-    Renamed { from: PathBuf, to: Result<PathBuf, String> },
     /// The decode for "Copy image" (None when the file couldn't be decoded: the file still goes on the
     /// clipboard, just without a bitmap).
     Copied { path: PathBuf, image: Option<Image> },
-    /// The explorer's rename (inline), so it can be undone.
+    /// A rename (in the list or the Rename dialog), so it can be undone.
     /// `want`: the name an undo or redo was after, so one that failed can be tried again.
     RenamedItem { from: PathBuf, to: Result<PathBuf, String>, want: Option<PathBuf>, origin: Origin },
     /// The explorer's moves and copies (drag and drop, paste), and their undos.

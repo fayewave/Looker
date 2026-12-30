@@ -219,6 +219,10 @@ unsafe fn performed(data: &IDataObject, effect: DROPEFFECT) {
 
 impl App {
     fn drag_in_enter(&mut self, paths: Vec<PathBuf>, keys: u32, allowed: u32, virtual_files: bool, x: f32, y: f32) -> DROPEFFECT {
+        // Nothing under the welcome takes files.
+        if self.welcome_covers() {
+            return DROPEFFECT_NONE;
+        }
         // Looker's own drag out come back: it may move (the drag out offers other apps copy and link only).
         let mine = crate::clipboard::DRAGGING_OUT.load(Ordering::Relaxed);
         let allowed = if mine { allowed | DROPEFFECT_MOVE.0 } else { allowed };

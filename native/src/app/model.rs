@@ -18,6 +18,12 @@ pub(super) const WM_MODEL_LOADED: u32 = WM_APP + 13;
 
 pub(super) struct ModelView {
     pub path: PathBuf,
+    /// Which version of the file it's for, as the viewer has it.
+    stamp: u64,
+    /// The load it waits for, by number; let go, the loader sees that nobody wants it any more.
+    load: Option<Arc<u64>>,
+    /// The mesh couldn't be read, and neither could the still: tried again once that can.
+    unread: bool,
     mesh: Option<Arc<Mesh>>,
     camera: Camera,
     /// On the current device; dropped when it changes.
@@ -76,6 +82,69 @@ fn in_quad(q: &[(f32, f32); 4], x: f32, y: f32) -> bool {
 }
 
 impl ModelView {
+    fn new(path: PathBuf, stamp: u64) -> ModelView {
+        ModelView {
+            path,
+            stamp,
+            load: None,
+            unread: false,
+            mesh: None,
+            camera: Camera::default(),
+            gpu: None,
+            target: None,
+            bitmap: None,
+            drawn: None,
+            panning: false,
+            pan_released: None,
+            pan_pressed: None,
+            snap: None,
+        }
+    }
+
+    /// Whether the mesh has to be read again: the file was rewritten, or it couldn't be read before and now the still
+    /// was (`still`), so it had only been half copied.
+    fn outdated(&self, stamp: u64, still: bool) -> bool {
+        self.stamp != stamp || (self.unread && still)
+    }
+
+    /// Starts waiting for a new load, and no longer for the last one: its number, held for as long as it's wanted.
+    fn begin(&mut self, stamp: u64) -> std::sync::Weak<u64> {
+        static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        (self.stamp, self.unread) = (stamp, false);
+        let load = Arc::new(LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let held = Arc::downgrade(&load);
+        self.load = Some(load);
+        held
+    }
+
+    /// Whether load `id` is its own, and the newest.
+    pub(super) fn waits_for(&self, id: u64) -> bool {
+        self.load.as_deref() == Some(&id)
+    }
+
+    /// The load it waited for is in: its mesh takes the last one's place, seen from where that was.
+    fn loaded(&mut self, mesh: Result<Arc<Mesh>, String>, still: bool) {
+        self.load = None;
+        (self.gpu, self.drawn) = (None, None);
+        self.mesh = match mesh {
+            Ok(mesh) => Some(mesh),
+            // The still (or the decode's error) shows.
+            Err(e) => {
+                crate::trace::mark(format!("model view: {e}"));
+                self.unread = !still;
+                None
+            }
+        };
+    }
+
+    /// Back to how it was first seen, whatever was moving it.
+    fn reset(&mut self) {
+        self.camera = Camera::default();
+        self.snap = None;
+        self.panning = false;
+        (self.pan_released, self.pan_pressed) = (None, None);
+    }
+
     /// Bitmaps die with their device (WARP to hardware): so does everything of the model's on it.
     pub(super) fn device_lost(&mut self) {
         self.gpu = None;
@@ -98,20 +167,27 @@ pub(super) fn thousands(v: usize) -> String {
     out
 }
 
+/// Which of the mesh's sides are the file's own X, Y and Z: in one that's Z-up, the height is its last.
+fn file_axes(path: &Path) -> [usize; 3] {
+    if crate::model::is_z_up(path) { [0, 2, 1] } else { [0, 1, 2] }
+}
+
 pub(super) struct Loaded {
-    pub(super) path: PathBuf,
+    pub(super) id: u64,
     mesh: Result<Arc<Mesh>, String>,
 }
 
 impl App {
-    /// After every navigation: a model on screen starts loading its mesh; anything else drops the last one.
+    /// After every navigation, and when a decode lands: a model on screen starts loading its mesh, again if the file has
+    /// changed (the last one stays up meanwhile); anything else drops the last one.
     pub(super) fn sync_model(&mut self) {
-        let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| format::of_path(p) == format::Format::Model).map(Path::to_path_buf);
-        let Some(path) = want else {
+        let want = self.viewer.current.clone().filter(|_| !self.viewer.held()).filter(|(p, _)| format::of_path(p) == format::Format::Model);
+        let Some((path, stamp)) = want else {
             self.model = None;
             return;
         };
-        if self.model.as_ref().is_some_and(|m| m.path == path) {
+        let still = self.viewer.current_entry().is_some();
+        if self.model.as_ref().is_some_and(|m| m.path == path && !m.outdated(stamp, still)) {
             return;
         }
         // The mesh loads in a decode host (in Looker only when there are none); a file that crashed one stays aside.
@@ -119,24 +195,15 @@ impl App {
             self.model = None;
             return;
         }
-        self.model = Some(ModelView {
-            path: path.clone(),
-            mesh: None,
-            camera: Camera::default(),
-            gpu: None,
-            target: None,
-            bitmap: None,
-            drawn: None,
-            panning: false,
-            pan_released: None,
-            pan_pressed: None,
-            snap: None,
-        });
+        if self.model.as_ref().is_none_or(|m| m.path != path) {
+            self.model = Some(ModelView::new(path.clone(), stamp));
+        }
+        let Some(held) = self.model.as_mut().map(|m| m.begin(stamp)) else { return };
         let hwnd = self.hwnd.0 as isize;
         std::thread::Builder::new()
             .name("model".into())
             .spawn(move || {
-                let mesh = crate::decodehost::load_mesh(&path).unwrap_or_else(|| {
+                let mesh = crate::decodehost::load_mesh(&path, &|| held.strong_count() > 0).unwrap_or_else(|| {
                     unsafe {
                         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                         CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER)
@@ -144,7 +211,8 @@ impl App {
                     .map_err(|e| e.message().to_string())
                     .and_then(|f| crate::model::load(&f, &path))
                 });
-                let ptr = Box::into_raw(Box::new(Loaded { path, mesh }));
+                let Some(id) = held.upgrade().map(|id| *id) else { return };
+                let ptr = Box::into_raw(Box::new(Loaded { id, mesh }));
                 unsafe {
                     if PostMessageW(Some(HWND(hwnd as _)), WM_MODEL_LOADED, WPARAM(0), LPARAM(ptr as isize)).is_err() {
                         drop(Box::from_raw(ptr));
@@ -155,13 +223,19 @@ impl App {
     }
 
     pub(super) fn on_model_loaded(&mut self, l: Loaded) {
-        let Some(m) = self.model.as_mut().filter(|m| m.path == l.path) else { return };
-        match l.mesh {
-            Ok(mesh) => m.mesh = Some(mesh),
-            // The still (or the decode's error) stays on screen.
-            Err(e) => crate::trace::mark(format!("model view: {e}")),
+        let still = self.viewer.current_entry().is_some();
+        if let Some(m) = self.model.as_mut().filter(|m| m.waits_for(l.id)) {
+            m.loaded(l.mesh, still);
+            self.invalidate();
         }
-        self.invalidate();
+    }
+
+    /// The file on screen was written again: its mesh too is read again, even when its time says nothing changed.
+    pub(super) fn model_rewritten(&mut self) {
+        if let Some(m) = self.model.as_mut() {
+            m.stamp = !m.stamp;
+        }
+        self.sync_model();
     }
 
     /// The model is on screen to orbit: its mesh is in and no other file covers it.
@@ -286,7 +360,8 @@ impl App {
 
     /// The pivot cross is fading, or the view cube is turning the model: draw again next vsync.
     pub(super) fn model_animating(&self) -> bool {
-        self.model.as_ref().is_some_and(|m| m.pan_released.is_some() || m.snap.is_some())
+        // (Only while it's drawn, which is what ends them: under another file it kept the window drawing for ever.)
+        self.model_active() && self.model.as_ref().is_some_and(|m| m.pan_released.is_some() || m.snap.is_some())
     }
 
     fn cube_rect(&self) -> D2D_RECT_F {
@@ -374,15 +449,15 @@ impl App {
 
     pub(super) fn model_reset(&mut self) {
         if let Some(m) = self.model.as_mut() {
-            m.camera = Camera::default();
+            m.reset();
             self.invalidate();
         }
     }
 
     /// The info card's rows about the model, once it has loaded.
     pub(super) fn model_facts(&self) -> Vec<(&'static str, String)> {
-        let Some(mesh) = self.model.as_ref().and_then(|m| m.mesh.as_ref()) else { return Vec::new() };
-        let size: Vec<String> = (0..3).map(|i| format!("{}", ((mesh.max[i] - mesh.min[i]) * 1000.0).round() / 1000.0)).collect();
+        let Some((path, mesh)) = self.model.as_ref().and_then(|m| Some((&m.path, m.mesh.as_ref()?))) else { return Vec::new() };
+        let size = file_axes(path).map(|i| format!("{}", ((mesh.max[i] - mesh.min[i]) * 1000.0).round() / 1000.0));
         let textured = mesh.used_materials().filter(|m| m.map_kd.is_some()).count();
         let materials = mesh.used_materials().count();
         vec![
@@ -406,5 +481,56 @@ impl App {
             n(mats),
             if mats == 1 { "material" } else { "materials" }
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewritten_model_loads_again_and_an_old_load_is_not_taken() {
+        let mesh = || Ok(Arc::new(Mesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::new(), materials: Vec::new(), uv_ke: Vec::new(), min: [0.0; 3], max: [1.0; 3] }));
+        let mut m = ModelView::new("a.obj".into(), 1);
+        let first = m.begin(1);
+        let first_id = *first.upgrade().unwrap();
+        assert!(m.waits_for(first_id) && !m.outdated(1, true));
+        m.loaded(mesh(), true);
+        m.camera.zoom = 3.0;
+        assert!(m.outdated(2, false), "written again");
+        // The last mesh stays until the new one is in, seen from the same place.
+        let second = m.begin(2);
+        let third = m.begin(3);
+        assert!(m.mesh.is_some() && second.upgrade().is_none() && first.upgrade().is_none());
+        let id = *third.upgrade().unwrap();
+        assert!(m.waits_for(id) && !m.waits_for(first_id));
+        m.loaded(mesh(), true);
+        assert!(m.camera.zoom == 3.0 && !m.waits_for(id));
+        // Another view of the same file waits for its own load.
+        let mut other = ModelView::new("a.obj".into(), 3);
+        let theirs = other.begin(3);
+        assert!(!m.waits_for(*theirs.upgrade().unwrap()));
+        // One half copied: once more when its still could be read, and only once.
+        other.loaded(Err("half".into()), false);
+        assert!(!other.outdated(3, false) && other.outdated(3, true));
+        other.begin(3);
+        other.loaded(Err("odd".into()), true);
+        assert!(!other.outdated(3, true));
+    }
+
+    #[test]
+    fn reset_ends_a_turn_and_a_pan() {
+        let mut m = ModelView::new("a.stl".into(), 1);
+        m.camera.zoom = 2.0;
+        m.snap = Some((m.camera, (0.0, 0.0), Instant::now()));
+        (m.panning, m.pan_pressed, m.pan_released) = (true, Some(Instant::now()), Some(Instant::now()));
+        m.reset();
+        assert!(m.camera == Camera::default() && m.snap.is_none() && !m.panning && m.pan_pressed.is_none() && m.pan_released.is_none());
+    }
+
+    #[test]
+    fn sizes_are_in_the_files_own_order() {
+        assert_eq!(file_axes(Path::new("a.STL")), [0, 2, 1]);
+        assert_eq!(file_axes(Path::new("a.glb")), [0, 1, 2]);
     }
 }

@@ -24,7 +24,9 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_A
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Registry::{HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
+    SHCNE_ASSOCCHANGED, SHCNE_UPDATEIMAGE, SHCNRF_ShellLevel, SHChangeNotifyDeregister, SHChangeNotifyEntry, SHChangeNotifyRegister,
     FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_FLAGS, SHGFI_PIDL, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
     SHGetImageList, SHGetKnownFolderIDList, SHParseDisplayName, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SHQUERYRBINFO, SHQueryRecycleBinW,
     Shell_GetCachedImageIndexW,
@@ -34,6 +36,8 @@ use windows::core::{HSTRING, PCWSTR};
 
 /// Posted to the window when icons arrive: draw again.
 pub const WM_SHELL_ICONS: u32 = WM_APP + 24;
+/// From Windows: a type's default app or an icon changed (`changed`).
+pub const WM_SHELL_CHANGED: u32 = WM_APP + 65;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -96,18 +100,24 @@ struct State {
     /// Ready, but changed since (the Recycle Bin filled or emptied): fetched again when next asked for, the old one
     /// drawn until it arrives.
     stale: HashSet<Key>,
+    /// Those Windows had nothing for, or whose computer didn't answer: when, and how many times in a row. Asked again
+    /// after a while.
+    failed: HashMap<Key, (Instant, u32)>,
     started: bool,
 }
 
 /// Icon pixels kept for drawing (each window's GPU copy has its own budget, `gfx::ICONS_KEPT`).
 const DONE_KEPT: usize = 96 << 20;
 const QUEUE_STALE: Duration = Duration::from_secs(2);
+/// One that failed is asked for again after this, twice as long each time (a handler that crashes would crash again).
+const FAILED_WAIT: Duration = Duration::from_secs(30);
 
 struct Shared {
     state: Mutex<State>,
     cv: Condvar,
-    /// Every Looker window (app/multi.rs): any of them may be drawing the icon.
-    hwnds: Mutex<Vec<isize>>,
+    /// Every Looker window (app/multi.rs): any of them may be drawing the icon. With its registration for the shell's
+    /// changes (`WM_SHELL_CHANGED`).
+    hwnds: Mutex<Vec<(isize, u32)>>,
 }
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -129,13 +139,53 @@ pub fn give(icon: Icon) -> Kind {
 /// A window to wake when icons arrive (each Looker window, as it opens).
 pub fn init(hwnd: HWND) {
     let sh = SHARED.get_or_init(|| Shared { state: Mutex::new(State::default()), cv: Condvar::new(), hwnds: Mutex::new(Vec::new()) });
-    sh.hwnds.lock().unwrap().push(hwnd.0 as isize);
+    let desktop = ITEMIDLIST::default();
+    let all = SHChangeNotifyEntry { pidl: &desktop as *const _ as *mut _, fRecursive: true.into() };
+    let id = unsafe { SHChangeNotifyRegister(hwnd, SHCNRF_ShellLevel, (SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0) as i32, WM_SHELL_CHANGED, 1, &all) };
+    sh.hwnds.lock().unwrap().push((hwnd.0 as isize, id));
+}
+
+/// Icons may have changed (an app became a type's default, a folder was given an icon, or the list was refreshed): each is
+/// fetched again when next drawn, the old one showing until then.
+pub fn changed() {
+    let Some(sh) = SHARED.get() else { return };
+    crate::decodehost::icons_changed();
+    {
+        let mut st = sh.state.lock().unwrap();
+        let mut keys: Vec<Key> = st.done.keys().cloned().collect();
+        keys.extend(st.fetching.clone());
+        st.stale.extend(keys);
+        st.failed.clear();
+    }
+    wake(sh);
+}
+
+/// Windows says so, often several times over (each file recycled is one): looked into once, a moment later.
+pub fn changed_soon() {
+    static COMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if COMING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let look = || {
+        std::thread::sleep(Duration::from_secs(1));
+        COMING.store(false, Ordering::Relaxed);
+        changed();
+    };
+    if std::thread::Builder::new().name("icons-changed".into()).spawn(look).is_err() {
+        COMING.store(false, Ordering::Relaxed);
+    }
 }
 
 /// A window closed: not woken any more.
 pub fn forget(hwnd: HWND) {
     if let Some(sh) = SHARED.get() {
-        sh.hwnds.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
+        sh.hwnds.lock().unwrap().retain(|&(h, id)| {
+            let gone = h == hwnd.0 as isize;
+            if gone && id != 0 {
+                let _ = unsafe { SHChangeNotifyDeregister(id) };
+            }
+            !gone
+        });
     }
 }
 
@@ -167,8 +217,9 @@ pub fn get(kind: &Kind, px: u32) -> Lookup {
             Some(i) => Lookup::Ready(i.clone()),
             None => Lookup::Missing,
         };
+        let again = st.failed.get(&key).is_some_and(|(at, n)| at.elapsed() > FAILED_WAIT * (1 << (*n).min(5)));
         // (One being fetched already may have been read before the change: again once it's in.)
-        if st.stale.contains(&key) && st.fetching.as_ref() != Some(&key) {
+        if (again || st.stale.contains(&key)) && st.fetching.as_ref() != Some(&key) {
             st.stale.remove(&key);
             st.enqueue(sh, key);
         }
@@ -197,7 +248,7 @@ impl State {
 
 /// Every window draws again: icons arrived, or are to be asked for again.
 fn wake(sh: &Shared) {
-    for h in sh.hwnds.lock().unwrap().clone() {
+    for (h, _) in sh.hwnds.lock().unwrap().clone() {
         unsafe {
             let _ = PostMessageW(Some(HWND(h as _)), WM_SHELL_ICONS, WPARAM(0), LPARAM(0));
         }
@@ -313,7 +364,19 @@ pub fn fading() -> bool {
 struct Lists(Vec<(IImageList, u32)>);
 
 impl Lists {
+    /// (Windows says there are none while another thread is making them, and an empty answer would be kept for good.)
     fn open() -> Lists {
+        for _ in 0..20 {
+            let l = Lists::ask();
+            if !l.0.is_empty() {
+                return l;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Lists::ask()
+    }
+
+    fn ask() -> Lists {
         let mut out = Vec::new();
         // Jumbo (256) too, for the explorer's large icon views.
         for id in [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO] {
@@ -361,7 +424,8 @@ fn worker() {
                 st = sh.cv.wait(st).unwrap();
             }
         };
-        let icon = fetch(&key.0, key.1).map(|i| {
+        let (icon, silent) = fetch_near(&key.0, key.1);
+        let icon = icon.map(|i| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (i.w, i.h, &i.bgra).hash(&mut h);
@@ -379,6 +443,12 @@ fn worker() {
         {
             let mut st = sh.state.lock().unwrap();
             st.fetching = None;
+            if icon.is_none() || silent {
+                let n = st.failed.get(&key).map_or(0, |f| f.1 + 1);
+                st.failed.insert(key.clone(), (Instant::now(), n));
+            } else {
+                st.failed.remove(&key);
+            }
             st.tick += 1;
             let tick = st.tick;
             st.done_bytes += icon.as_ref().map_or(0, |i| i.bgra.len());
@@ -403,6 +473,24 @@ fn worker() {
         wake(sh);
     }
 }
+
+/// `fetch`, but for a folder on a computer that doesn't answer: Windows waits up to 20 seconds for each, and every other
+/// icon waited behind it. It gets the ordinary icon, and true.
+fn fetch_near(kind: &Kind, px: u32) -> (Option<Icon>, bool) {
+    let Kind::Path(p) = kind else { return (fetch(kind, px), false) };
+    // (Windows itself says at once that a computer is out of reach for a while after finding out, and the icon would still
+    // take its 20 seconds.)
+    let gone = |e: std::io::Error| matches!(e.raw_os_error(), Some(51 | 53 | 54 | 59 | 64 | 67 | 121 | 1203 | 1222 | 1231 | 1232));
+    if crate::reach::ask(p, move |p| !std::fs::symlink_metadata(p).is_err_and(gone)) == Some(true) {
+        return (fetch(kind, px), false);
+    }
+    let drive = p.parent().is_none() && !p.to_string_lossy().starts_with('\\');
+    let stand_in = if drive { Kind::Location(format!(r"{}\System32\shell32.dll", std::env::var("SystemRoot").unwrap_or_default()), GONE_DRIVE) } else { Kind::Folder };
+    (fetch(&stand_in, px), true)
+}
+
+/// Windows' network drive with a red cross, in shell32.dll.
+const GONE_DRIVE: i32 = 10;
 
 /// The worker's lookup: in the icon host (other apps' icon handlers load there: decodehost.rs), here when there's none.
 fn fetch(kind: &Kind, px: u32) -> Option<Icon> {
@@ -636,6 +724,7 @@ mod tests {
 
     #[test]
     fn the_bin_has_a_drawing_for_empty_and_full() {
+        let _turn = super::change_tests::turn();
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
@@ -654,6 +743,7 @@ mod tests {
 
     #[test]
     fn folder_drive_and_computer_icons_come_back() {
+        let _turn = super::change_tests::turn();
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
@@ -677,6 +767,7 @@ mod tests {
 
     #[test]
     fn picks_the_drawing_for_the_size() {
+        let _turn = super::change_tests::turn();
         let dir = std::env::temp_dir().join(format!("looker-drawn-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for s in [16, 32, 256] {
@@ -693,11 +784,38 @@ mod tests {
 
     #[test]
     fn mask_alpha_and_premultiplying() {
+        let _turn = super::change_tests::turn();
         let mut px = vec![200, 100, 50, 128, 10, 20, 30, 0];
         premultiply(&mut px, None);
         assert_eq!(px, [100, 50, 25, 128, 0, 0, 0, 0]);
         let mut px = vec![200, 100, 50, 0, 10, 20, 30, 0];
         premultiply(&mut px, Some(&[0, 0, 0, 0, 255, 255, 255, 0]));
         assert_eq!(px, [200, 100, 50, 255, 0, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    /// One test at a time asks Windows for icons: as its lists are first made, another thread is told there's nothing.
+    pub(super) fn turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A folder on a computer that isn't there: an ordinary icon, and soon.
+    #[test]
+    fn a_silent_computer_holds_nothing_up() {
+        let _turn = turn();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let t = Instant::now();
+        for n in ["a", "b", "c"] {
+            let (icon, silent) = fetch_near(&Kind::Path(format!(r"\\192.0.2.1\{n}\d").into()), 32);
+            assert!(icon.is_some() && silent, "{n}");
+        }
+        assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
     }
 }

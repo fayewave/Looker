@@ -1,14 +1,19 @@
 //! The folder verbs' command while "Open folders in Looker" is on (`folderhandler.rs`): `looker-folder.exe
 //! "<Looker's alias>" --folder "<path>"` (or `--explorer`, Win+E). It lives outside the package
 //! (`%LOCALAPPDATA%\Programs\Looker`), so it outlives an uninstall: Looker still there, it hands over at once; Looker
-//! gone, it switches the setting off (File Explorer is the folder handler again, for good) and opens the folder in
-//! Explorer, so folders never stop opening. No window of its own.
+//! uninstalled, it switches the setting off (File Explorer is the folder handler again, for good) and opens the folder in
+//! File Explorer, so folders never stop opening. While Looker is only being updated, the setting stays. No window of its
+//! own.
 
 #![windows_subsystem = "windows"]
 
 #[allow(dead_code)]
 #[path = "../folderhandler.rs"]
 mod folderhandler;
+
+#[path = "../explorerwin.rs"]
+#[allow(dead_code)]
+mod explorerwin;
 
 /// What `folderhandler` asks of the app (only `enable` uses it, which this never calls).
 #[allow(dead_code)]
@@ -21,8 +26,11 @@ mod store {
     }
 }
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
+
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
 
 fn main() {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -30,207 +38,129 @@ fn main() {
         return;
     }
     let looker = PathBuf::from(args.remove(0));
-    // From inside File Explorer (a folder double-clicked in one of its windows, which then has the foreground), File
-    // Explorer keeps it: that window's tab goes there, as if Looker weren't the handler ("if I'm in
-    // Explorer, I want to be"). The desktop, other apps and Win+E still open Looker.
-    if args.first().is_some_and(|a| a == "--folder") {
-        if let Some(p) = args.get(1) {
-            if explorer::navigate_foreground(std::path::Path::new(p)) {
-                return;
-            }
+    let folder = args.first().is_some_and(|a| a == "--folder").then(|| args.get(1)).flatten().map(|a| folderhandler::folder_arg(a));
+    if let Some(p) = &folder {
+        args[1] = p.clone().into_os_string();
+        // From inside File Explorer (a folder double-clicked in one of its windows, which then has the foreground), File
+        // Explorer keeps it: that window's tab goes there, as if Looker weren't the handler ("if I'm in
+        // Explorer, I want to be"). The desktop, other apps and Win+E still open Looker.
+        if stay_in_explorer(p) {
+            return;
         }
     }
-    // An app alias is a reparse point that can't be followed as a file: ask about the link itself. An update can
-    // take it away for a moment: look again before deciding Looker is gone.
-    let present = || std::fs::symlink_metadata(&looker).is_ok();
-    let here = present() || {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        present()
-    };
-    if here && Command::new(&looker).args(&args).spawn().is_ok() {
-        return;
+    if hand_over(&looker, &args) == Handed::Uninstalled {
+        let _ = folderhandler::set(false);
     }
-    let _ = folderhandler::set(false);
-    let explorer = std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from).join("explorer.exe");
-    let mut c = Command::new(explorer);
-    if args.first().is_some_and(|a| a == "--folder") {
-        if let Some(p) = args.get(1) {
-            c.arg(p);
-        }
-    }
-    let _ = c.spawn();
+    // (`explore` is File Explorer's whoever the handler is.)
 }
 
-mod explorer {
-    use std::path::Path;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IServiceProvider};
-    use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::Shell::{IShellBrowser, IShellWindows, IWebBrowser2, SID_STopLevelBrowser, ShellWindows};
-    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOT, IsWindowVisible};
-    use windows::core::{BSTR, Interface};
+#[derive(PartialEq, Debug)]
+enum Handed {
+    Looker,
+    /// File Explorer has it instead: Looker isn't starting (an update that takes long).
+    Explorer,
+    Uninstalled,
+}
 
-    /// Whether the window in front is a File Explorer window ("CabinetWClass").
-    fn foreground_explorer() -> Option<HWND> {
-        unsafe {
-            let w = GetAncestor(GetForegroundWindow(), GA_ROOT);
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(w, &mut name) as usize;
-            (String::from_utf16_lossy(&name[..n]) == "CabinetWClass").then_some(w)
+/// Starts Looker, tried for some seconds: an update takes its alias away, or starts of it fail, for a moment. It's only
+/// uninstalled when Windows has no such package either, twice.
+fn hand_over(looker: &Path, args: &[std::ffi::OsString]) -> Handed {
+    let since = Instant::now();
+    let mut gone = 0;
+    let mut out = Handed::Explorer;
+    while since.elapsed() < Duration::from_secs(8) {
+        // An app alias is a reparse point that can't be followed as a file: ask about the link itself.
+        let there = std::fs::symlink_metadata(looker).is_ok();
+        if there && Command::new(looker).args(args).spawn().is_ok() {
+            return Handed::Looker;
         }
-    }
-
-    /// The File Explorer window in front shows `path` in its tab in front. False when the foreground isn't File
-    /// Explorer or the shell wouldn't (the caller then opens Looker as before).
-    pub fn navigate_foreground(path: &Path) -> bool {
-        let front = foreground_class();
-        let done = foreground_explorer().map(|top| navigate(top, path));
-        // One line a time it runs, to see why a folder went where it did: `%TEMP%\looker-folder.log` (kept short).
-        log(&format!("{} in front ({front}): {}", path.display(), match &done {
-            None => "Looker".to_string(),
-            Some(Ok(())) => "File Explorer".to_string(),
-            Some(Err(e)) => format!("Looker (File Explorer refused: {e})"),
-        }));
-        matches!(done, Some(Ok(())))
-    }
-
-    fn foreground_class() -> String {
-        unsafe {
-            let w = GetAncestor(GetForegroundWindow(), GA_ROOT);
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(w, &mut name) as usize;
-            String::from_utf16_lossy(&name[..n])
+        gone = if !there && !installed(looker) { gone + 1 } else { 0 };
+        if gone > 3 {
+            out = Handed::Uninstalled;
+            break;
         }
+        std::thread::sleep(Duration::from_millis(500));
     }
+    explorerwin::open(args.first().filter(|a| *a == "--folder").and(args.get(1)).map(Path::new));
+    out
+}
 
-    fn log(line: &str) {
-        let Some(path) = std::env::var_os("TEMP").map(|t| std::path::PathBuf::from(t).join("looker-folder.log")) else { return };
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let keep: Vec<&str> = old.lines().rev().take(49).collect();
-        let mut text: String = keep.into_iter().rev().map(|l| format!("{l}
-")).collect();
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        text.push_str(&format!("{secs} {line}
-"));
-        let _ = std::fs::write(&path, text);
+/// Whether Windows still has the package an alias (`...\WindowsApps\<family>\Looker.exe`) belongs to.
+fn installed(alias: &Path) -> bool {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    let Some(family) = alias.parent().and_then(Path::file_name).filter(|f| f.to_string_lossy().contains('_')) else { return false };
+    let (mut n, mut len) = (0, 0);
+    let r = unsafe { windows::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily(&windows::core::HSTRING::from(family), &mut n, None, &mut len, None) };
+    r == ERROR_INSUFFICIENT_BUFFER || n > 0
+}
+
+/// The File Explorer window in front shows `path` in its tab in front. False when the foreground isn't File Explorer or it
+/// wouldn't (Looker then has it). The second of several folders opened together has a window of its own, as they do
+/// without Looker: all in the one tab, only the last was left.
+fn stay_in_explorer(path: &Path) -> bool {
+    let top = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+    if !explorerwin::is_explorer(top) {
+        log(&format!("{}: Looker", path.display()));
+        return false;
     }
+    let done = if first_of_several() { explorerwin::navigate(top, path).map_err(|e| e.to_string()) } else { explorerwin::open(Some(path)).then_some(()).ok_or("no new window".to_string()) };
+    // One line a time it runs, to see why a folder went where it did: `%TEMP%\looker-folder.log` (kept short).
+    log(&format!("{} from File Explorer: {}", path.display(), match &done {
+        Ok(()) => "File Explorer".to_string(),
+        Err(e) => format!("Looker (File Explorer refused: {e})"),
+    }));
+    done.is_ok()
+}
 
-    /// Window `top`'s tab in front goes to `path`. (Explorer wants every optional argument there, empty: null ones
-    /// are refused.)
-    pub fn navigate(top: HWND, path: &Path) -> windows::core::Result<()> {
-        let b = front_tab(top).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-        let url = VARIANT::from(BSTR::from(path.to_string_lossy().as_ref()));
-        let none = VARIANT::default();
-        unsafe { b.Navigate2(&url, Some(&none), Some(&none), Some(&none), Some(&none)) }
-    }
-
-    /// Window `top`'s tab in front: each tab is its own browser in the shell's list, all with the window's handle;
-    /// the one in front is the one whose tab window is visible (else the first).
-    pub fn front_tab(top: HWND) -> Option<IWebBrowser2> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
-            let mut first = None;
-            for i in 0..windows.Count().ok()? {
-                let Ok(d) = windows.Item(&VARIANT::from(i)) else { continue };
-                let Ok(b) = d.cast::<IWebBrowser2>() else { continue };
-                if b.HWND().map(|h| h.0 as isize) != Ok(top.0 as isize) {
-                    continue;
-                }
-                let tab = d.cast::<IServiceProvider>().and_then(|sp| sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)).and_then(|sb| sb.GetWindow());
-                if tab.is_ok_and(|t| IsWindowVisible(t).as_bool()) {
-                    return Some(b);
-                }
-                first = first.or(Some(b));
-            }
-            first
+/// Whether no other folder was sent to File Explorer in the last moment (each folder is a process of its own).
+fn first_of_several() -> bool {
+    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+    let Some(note) = std::env::var_os("TEMP").map(|t| PathBuf::from(t).join("looker-folder.last")) else { return true };
+    unsafe {
+        let turn = CreateMutexW(None, false, windows::core::w!("Local\\Looker.Folder.Turn"));
+        if let Ok(m) = &turn {
+            WaitForSingleObject(*m, 1000);
         }
+        let last = std::fs::metadata(&note).and_then(|m| m.modified()).ok();
+        let _ = std::fs::write(&note, "x");
+        if let Ok(m) = &turn {
+            let _ = ReleaseMutex(*m);
+        }
+        last.and_then(|t| t.elapsed().ok()).is_none_or(|e| e > Duration::from_millis(700))
     }
+}
+
+fn log(line: &str) {
+    let Some(path) = std::env::var_os("TEMP").map(|t| PathBuf::from(t).join("looker-folder.log")) else { return };
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let keep: Vec<&str> = old.lines().rev().take(49).collect();
+    let mut text: String = keep.into_iter().rev().map(|l| format!("{l}\n")).collect();
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    text.push_str(&format!("{secs} {line}\n"));
+    let _ = std::fs::write(&path, text);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// An alias whose package Windows doesn't have is an uninstall; any other missing one isn't.
+    #[test]
+    fn knows_an_uninstall() {
+        assert!(!installed(Path::new(r"C:\x\WindowsApps\Looker.Nothing_abcdefghjkmnp\Looker.exe")));
+        assert!(!installed(Path::new(r"C:\x\WindowsApps\Looker.exe")));
+        // (A package every Windows has.)
+        assert!(installed(Path::new(r"C:\x\WindowsApps\Microsoft.WindowsStore_8wekyb3d8bbwe\Looker.exe")));
+    }
+
     /// The installed Looker's alias (a reparse point that can't be opened as a file) counts as there. Needs Looker
-    /// installed: `cargo test --release --bin looker-folder -- --ignored`.
-    /// Read only: each open File Explorer window's tab in front and where it is (nothing navigates). `cargo test
-    /// --profile fast --bin looker-folder -- --ignored --nocapture finds_front_tabs`.
-    #[test]
-    #[ignore]
-    fn finds_front_tabs() {
-        use windows::Win32::Foundation::{HWND, LPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW};
-        unsafe extern "system" fn each(w: HWND, l: LPARAM) -> windows::core::BOOL {
-            let mut name = [0u16; 64];
-            let n = unsafe { GetClassNameW(w, &mut name) } as usize;
-            if String::from_utf16_lossy(&name[..n]) == "CabinetWClass" {
-                unsafe { (*(l.0 as *mut Vec<HWND>)).push(w) };
-            }
-            true.into()
-        }
-        let mut found: Vec<HWND> = Vec::new();
-        unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize)).unwrap() };
-        println!("{} File Explorer windows", found.len());
-        for w in found {
-            let tab = super::explorer::front_tab(w);
-            let at = tab.as_ref().and_then(|b| unsafe { b.LocationName() }.ok()).map(|u| u.to_string());
-            let shown = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(w) }.as_bool();
-            println!("{:?} (visible {shown}): front tab {}", w.0, at.as_deref().unwrap_or("(none)"));
-            // Windows keeps a hidden File Explorer window of its own (not in the shell's list): only shown ones count.
-            assert!(!shown || tab.is_some());
-        }
-    }
-
-    /// A File Explorer window of its own (opened minimized, not activated, closed after) goes from one scratch folder
-    /// to another. `LOOKER_SCRATCH=<folder with subfolders a and b> cargo test --profile fast --bin looker-folder --
-    /// --ignored --nocapture navigates_a_window`.
-    #[test]
-    #[ignore]
-    fn navigates_a_window() {
-        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, PostMessageW, WM_CLOSE};
-        unsafe extern "system" fn each(w: HWND, l: LPARAM) -> windows::core::BOOL {
-            let mut name = [0u16; 64];
-            let n = unsafe { GetClassNameW(w, &mut name) } as usize;
-            if String::from_utf16_lossy(&name[..n]) == "CabinetWClass" {
-                unsafe { (*(l.0 as *mut Vec<isize>)).push(w.0 as isize) };
-            }
-            true.into()
-        }
-        let list = || {
-            let mut v: Vec<isize> = Vec::new();
-            unsafe { EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)).unwrap() };
-            v
-        };
-        let root = std::path::PathBuf::from(std::env::var_os("LOOKER_SCRATCH").expect("LOOKER_SCRATCH"));
-        let (a, b) = (root.join("a"), root.join("b"));
-        let before = list();
-        // `start /min`: shown minimized and not activated.
-        std::process::Command::new("cmd").args(["/c", "start", "", "/min", "explorer.exe"]).arg(&a).status().unwrap();
-        let mut mine = None;
-        for _ in 0..50 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            if let Some(w) = list().into_iter().find(|w| !before.contains(w)) {
-                mine = Some(HWND(w as _));
-                break;
-            }
-        }
-        let w = mine.expect("no new File Explorer window");
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let r = super::explorer::navigate(w, &b);
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let at = super::explorer::front_tab(w).and_then(|t| unsafe { t.LocationURL() }.ok()).map(|u| u.to_string());
-        unsafe { PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
-        println!("navigate: {r:?}, now at {at:?}");
-        r.unwrap();
-        assert!(at.unwrap_or_default().to_lowercase().ends_with("/b"));
-    }
-
+    /// installed: `cargo test --profile fast --bin looker-folder -- --ignored`.
     #[test]
     #[ignore]
     fn sees_the_installed_alias() {
-        let apps = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Microsoft\WindowsApps");
+        let apps = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Microsoft\WindowsApps");
         let alias = apps.join("fayewave.Looker-PhotoViewer_tp8spdf6gttjc").join("Looker.exe");
-        assert!(std::fs::symlink_metadata(&alias).is_ok(), "{}", alias.display());
+        assert!(std::fs::symlink_metadata(&alias).is_ok() && installed(&alias), "{}", alias.display());
         assert!(std::fs::symlink_metadata(apps.join("no-such-app.exe")).is_err());
     }
 }

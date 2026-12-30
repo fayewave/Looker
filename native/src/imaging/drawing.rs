@@ -13,6 +13,7 @@
 //! The bytes: how long the first part is (u64), then what the calls need (fonts, brushes, images...), then the calls.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HMODULE};
@@ -214,15 +215,15 @@ struct Out {
     /// The calls (of the list being read).
     w: W,
     fonts: Vec<(IDWriteFontFace, Option<u32>)>,
-    sent_fonts: Vec<Vec<u8>>,
-    brushes: Vec<Vec<u8>>,
+    sent_fonts: HashMap<Vec<u8>, u32>,
+    brushes: HashMap<Vec<u8>, u32>,
     /// How many images there are: bitmaps, lists and effects.
     images: u32,
     /// Where each one's bytes are, and its number.
     bitmaps: Vec<(std::ops::Range<usize>, u32)>,
     /// (Closed ones never change, and are kept.)
     lists: Vec<(ID2D1CommandList, u32)>,
-    styles: Vec<Vec<u8>>,
+    styles: HashMap<Vec<u8>, u32>,
     outlines: bool,
     depth: u32,
 }
@@ -235,12 +236,12 @@ impl Out {
             res: W::default(),
             w: W::default(),
             fonts: Vec::new(),
-            sent_fonts: Vec::new(),
-            brushes: Vec::new(),
+            sent_fonts: HashMap::new(),
+            brushes: HashMap::new(),
             images: 0,
             bitmaps: Vec::new(),
             lists: Vec::new(),
-            styles: Vec::new(),
+            styles: HashMap::new(),
             outlines: false,
             depth: 0,
         }
@@ -530,13 +531,14 @@ impl Out {
 }
 
 /// Entry `w`'s number among `sent`, sending it the first time.
-fn once(sent: &mut Vec<Vec<u8>>, out: &mut W, w: W) -> u32 {
-    if let Some(i) = sent.iter().position(|s| *s == w.0) {
-        return i as u32;
+fn once(sent: &mut HashMap<Vec<u8>, u32>, out: &mut W, w: W) -> u32 {
+    if let Some(&i) = sent.get(&w.0) {
+        return i;
     }
     out.0.extend_from_slice(&w.0);
-    sent.push(w.0);
-    sent.len() as u32 - 1
+    let i = sent.len() as u32;
+    sent.insert(w.0, i);
+    i
 }
 
 enum FontFile {

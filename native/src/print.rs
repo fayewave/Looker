@@ -65,8 +65,12 @@ fn is_document(f: Format) -> bool {
     matches!(f, Format::Pdf | Format::Docx | Format::Slides)
 }
 
-/// What's being printed now: set before the dialog opens, read when it asks for a task (`PrintTaskRequested`).
-static JOB: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// To the window that printed: what wasn't printed (a boxed `String`).
+pub const WM_PRINT_TROUBLE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 66;
+
+/// What's being printed now, and the window that asked: set before the dialog opens, read when it asks for a task
+/// (`PrintTaskRequested`).
+static JOB: Mutex<(Vec<PathBuf>, isize)> = Mutex::new((Vec::new(), 0));
 /// The windows whose `PrintTaskRequested` is hooked (once per window: several windows, app/multi.rs).
 static HOOKED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
@@ -75,7 +79,7 @@ pub fn print(hwnd: HWND, paths: Vec<PathBuf>) -> std::result::Result<(), String>
     if paths.is_empty() {
         return Ok(());
     }
-    *JOB.lock().unwrap() = paths;
+    *JOB.lock().unwrap() = (paths, hwnd.0 as isize);
     let err = |e: windows::core::Error| format!("Couldn't open Print: {}", e.message());
     let interop = windows::core::factory::<PrintManager, IPrintManagerInterop>().map_err(err)?;
     let mut hooked = HOOKED.lock().unwrap();
@@ -112,14 +116,14 @@ impl<T> Sendable<T> {
 
 /// The dialog asked for a task: the document source, the options it shows, and Looker's Scale option.
 fn task_requested(args: &PrintTaskRequestedEventArgs) -> Result<()> {
-    let paths = JOB.lock().unwrap().clone();
+    let (paths, hwnd) = JOB.lock().unwrap().clone();
     let pdfs = paths.iter().filter(|p| is_document(format::of_path(p))).count();
     let photos = paths.len() - pdfs;
     let title = match paths.as_slice() {
         [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         many => format!("{} files", many.len()),
     };
-    let state = Arc::new(State { inner: Mutex::new(Inner::new(paths)), preview: Mutex::new(None) });
+    let state = Arc::new(State { inner: Mutex::new(Inner { hwnd, ..Inner::new(paths) }), preview: Mutex::new(None) });
     let source: IPrintDocumentSource = Source { state: state.clone() }.into();
     let source = Sendable(source);
     let request = args.Request()?;
@@ -211,6 +215,8 @@ struct State {
 
 struct Inner {
     paths: Vec<PathBuf>,
+    /// The window told what couldn't be printed.
+    hwnd: isize,
     gpu: Option<Gpu>,
     /// Every page, once counted (documents opened).
     pages: Option<Vec<Page>>,
@@ -241,7 +247,7 @@ struct Gpu {
 impl Inner {
     fn new(paths: Vec<PathBuf>) -> Inner {
         let n = paths.len();
-        Inner { paths, gpu: None, pages: None, docs: vec![None; n], open: None, failed: false, photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
+        Inner { paths, hwnd: 0, gpu: None, pages: None, docs: vec![None; n], open: None, failed: false, photos: Vec::new(), desc: PrintPageDescription::default(), scale: Scale::Fit }
     }
 
     fn gpu(&mut self) -> Result<&Gpu> {
@@ -263,7 +269,11 @@ impl Inner {
                             self.docs[i] = Some(doc.page_sizes().to_vec());
                             self.open = Some((i, doc));
                         }
-                        Err(e) => crate::trace::mark(format!("print: document failed: {e}")),
+                        // (A page that says so stands for it.)
+                        Err(e) => {
+                            crate::trace::mark(format!("print: document failed: {e}"));
+                            pages.push((i, 0));
+                        }
                     }
                 } else {
                     pages.push((i, 0));
@@ -311,6 +321,50 @@ impl Inner {
         Some((bmp, size))
     }
 
+    /// Whether file `i` can be drawn: a document that opened, a photo that decodes.
+    fn readable(&mut self, i: usize) -> bool {
+        if Document::is(&self.paths[i]) { self.docs[i].is_some() } else { self.photo(i).is_some() }
+    }
+
+    fn name(&self, i: usize) -> String {
+        self.paths[i].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Says in the window that `files` weren't printed.
+    fn tell(&self, files: &[usize]) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        let text = match files {
+            [] => return,
+            [one] => format!("Couldn't print {}", self.name(*one)),
+            many => format!("Couldn't print {} of the files", many.len()),
+        };
+        crate::trace::mark(format!("print: {text}"));
+        if self.hwnd != 0 {
+            let text = Box::into_raw(Box::new(text));
+            unsafe {
+                if windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(self.hwnd as _)), WM_PRINT_TROUBLE, WPARAM(0), LPARAM(text as isize)).is_err() {
+                    drop(Box::from_raw(text));
+                }
+            }
+        }
+    }
+
+    /// In the preview, in place of a file that can't be read.
+    fn note(&self, dc: &ID2D1DeviceContext, text: &str, area: (f32, f32, f32, f32)) -> Result<()> {
+        use windows::Win32::Graphics::DirectWrite::*;
+        unsafe {
+            let f: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let format = f.CreateTextFormat(windows::core::w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20.0, windows::core::w!(""))?;
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let ink = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.35, g: 0.35, b: 0.35, a: 1.0 }, None)?;
+            let (x, y, w, h) = area;
+            let r = D2D_RECT_F { left: x + w * 0.1, top: y, right: x + w * 0.9, bottom: y + h };
+            dc.DrawText(&text.encode_utf16().collect::<Vec<_>>(), &format, &r, &ink, windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        Ok(())
+    }
+
     /// Draws page `n` (0-based) in page coordinates (DIPs from the paper's top left) under `base`.
     fn draw(&mut self, n: usize, base: Matrix3x2) {
         let Some(&(file, page)) = self.pages().get(n) else { return };
@@ -321,6 +375,12 @@ impl Inner {
         enum Content {
             Photo(ID2D1Bitmap1),
             Page(usize),
+        }
+        if !self.readable(file) {
+            unsafe { dc.SetTransform(&base) };
+            let _ = self.note(&dc, &format!("Looker can't read {}, so it won't be printed.", self.name(file)), area);
+            unsafe { dc.SetTransform(&Matrix3x2::identity()) };
+            return;
         }
         let size = self.docs.get(file).and_then(|d| d.as_ref()).and_then(|sizes| sizes.get(page as usize).copied());
         let (content, (cw, ch)) = match size {
@@ -455,7 +515,16 @@ impl Inner {
         let control = unsafe { d2d.CreatePrintControl(&wic, target, Some(&props)) }?;
         let page_size = D2D_SIZE_F { width: self.desc.PageSize.Width, height: self.desc.PageSize.Height };
         self.failed = false; // (a preview's doesn't count)
+        let mut unread: Vec<usize> = Vec::new();
+        let mut printed = false;
         for &p in picked {
+            let Some(&(file, _)) = self.pages().get(p as usize - 1) else { continue };
+            if !self.readable(file) {
+                if !unread.contains(&file) {
+                    unread.push(file);
+                }
+                continue;
+            }
             unsafe {
                 let list = dc.CreateCommandList()?;
                 dc.SetTarget(&list);
@@ -464,14 +533,20 @@ impl Inner {
                 dc.EndDraw(None, None)?;
                 if self.failed {
                     dc.SetTarget(None);
+                    self.tell(&[file]);
                     return Err(E_FAIL.into());
                 }
                 list.Close()?;
                 control.AddPage(&list, page_size, None, None, None)?;
             }
+            printed = true;
         }
+        self.tell(&unread);
         unsafe {
             dc.SetTarget(None);
+            if !printed {
+                return Err(E_FAIL.into());
+            }
             control.Close()
         }
     }
@@ -545,6 +620,23 @@ impl IPrintPreviewPageCollection_Impl for Source_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document that won't open and a photo that won't decode each have a page (it says so), and neither is printed.
+    #[test]
+    fn unreadable_files_are_known() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let dir = std::env::temp_dir().join(format!("looker-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = ["bad.pdf", "bad.jpg"].iter().map(|n| dir.join(n)).collect();
+        for f in &files {
+            std::fs::write(f, "nothing of the kind").unwrap();
+        }
+        let mut inner = Inner::new(files);
+        assert_eq!(inner.pages(), [(0, 0), (1, 0)]);
+        assert!(!inner.readable(0) && !inner.readable(1));
+    }
 
     /// The print job itself, written to a stream instead of a printer (no dialog, nothing printed):
     /// `LOOKER_DECODE=x.pdf cargo test --release -- --ignored --nocapture writes_a_print_job` saves `x.job.xps`.

@@ -205,6 +205,9 @@ pub(super) struct Welcome {
     art: HashMap<String, Option<ID2D1Bitmap1>>,
     art_dpi: f32,
     ticking: bool,
+    /// How wide the photos are decoded, and the room a page has between the top row and the bar.
+    box_w: u32,
+    room: f32,
 }
 
 impl Welcome {
@@ -232,6 +235,8 @@ impl Welcome {
             art: HashMap::new(),
             art_dpi: 0.0,
             ticking: false,
+            box_w,
+            room: 1000.0,
         }
     }
 
@@ -239,6 +244,15 @@ impl Welcome {
     pub(super) fn device_lost(&mut self) {
         self.art.clear();
         self.photos = vec![None, None, None];
+        // (Their pixels were let go once they were up.)
+        if !self.photos_coming() {
+            self.decoded = decode_photos(self.box_w);
+        }
+    }
+
+    /// Photos on their way: still being decoded (that thread has `decoded` too), or not up yet.
+    fn photos_coming(&self) -> bool {
+        Arc::strong_count(&self.decoded) > 1 || self.decoded.lock().is_ok_and(|d| d.iter().zip(&self.photos).any(|(d, p)| d.is_some() && p.is_none()))
     }
 
     fn page(&self) -> Page {
@@ -298,12 +312,15 @@ impl Welcome {
     /// Something is moving that wants every frame (a page coming or going, the switch, page 2's windows, the closing
     /// fade), not just the slow 60 a second.
     fn fast(&self) -> bool {
+        // (Also with nothing else moving: a photo that's late still comes on.)
+        if self.photos_coming() {
+            return true;
+        }
         motion::enabled()
             && (secs(self.since) < PAGE_MOTION_SECS - 0.3
                 || secs(self.folders_since) < 1.4
                 || secs(self.pick.2) < PICK_FADE
                 || self.closing.is_some()
-                || self.photos.iter().any(Option::is_none)
                 || (self.page() == Page::Opens && self.demo_secs().is_some_and(mock::demo_moving)))
     }
 
@@ -720,9 +737,11 @@ impl App {
     /// The folder handler's answer while the welcome shows: its own line says so (no toast); a refusal puts the
     /// switch back. True when the welcome took it.
     pub(super) fn welcome_folders_set(&mut self, ok: bool) -> bool {
+        // (As Windows has it: it may have refused to turn it off.)
+        let now = self.open_folders_on();
         let Some(wl) = &mut self.welcome else { return false };
-        if !ok {
-            wl.folders_on = false;
+        if !ok && wl.folders_on != now {
+            wl.folders_on = now;
             wl.folders_since = Instant::now();
         }
         self.invalidate();
@@ -976,7 +995,13 @@ impl App {
         };
         let widths: Vec<f32> = (0..n).map(|i| 8.0 + 20.0 * on_of(i)).collect();
         let total = widths.iter().sum::<f32>() + 8.0 * (n - 1) as f32;
-        let mut x = (w - total) / 2.0;
+        // The page's button and Back, measured first: in a narrow window the dots stay clear of them.
+        let bf = font(g, 500, 14.0, 0.0);
+        let label = wl.next_label();
+        let nw = width(g, label, &bf) + 32.0;
+        let bw = width(g, "Back", &bf) + 32.0;
+        let buttons = w - 28.0 - nw - 10.0 - bw;
+        let mut x = ((w - total) / 2.0).min(buttons - 8.0 - total);
         let cy = top + 46.0;
         for (i, dw) in widths.iter().enumerate() {
             let r = rect(x, cy - 4.0, *dw, 8.0);
@@ -989,9 +1014,6 @@ impl App {
             x += dw + 8.0;
         }
         // The page's button, Back before it.
-        let bf = font(g, 500, 14.0, 0.0);
-        let label = wl.next_label();
-        let nw = width(g, label, &bf) + 32.0;
         let nr = rect(g.snap(w - 28.0 - nw), g.snap(cy - 18.0), nw, 36.0);
         let id = Hit::Welcome(code::NEXT);
         if live {
@@ -1008,7 +1030,6 @@ impl App {
         let fg = if asking { TEXT } else { 0xFFFFFF };
         text(g, label, &bf, nr, fg, 1.0, Align::Center);
         if wl.at > 0 {
-            let bw = width(g, "Back", &bf) + 32.0;
             let br = rect(g.snap(nr.left - 10.0 - bw), nr.top, bw, 36.0);
             let id = Hit::Welcome(code::BACK);
             if live {
@@ -1036,8 +1057,9 @@ impl App {
             Page::Folders => 780.0,
             Page::Ready => 720.0,
         });
-        let natural = self.welcome_layout(g, wl, page, cw, w, 0.0, None, false, None);
         let room = (h - SAFE_TOP - SAFE_BOTTOM).max(100.0);
+        wl.room = room;
+        let natural = self.welcome_layout(g, wl, page, cw, w, 0.0, None, false, None);
         let k = (room / natural).min(1.0).max(0.55);
         let y0 = SAFE_TOP + (room - natural * k).max(0.0) / 2.0;
         // Laid out from y0 at full size, then scaled by k about (w/2, y0) so its top stays at y0.
@@ -1145,8 +1167,8 @@ impl App {
             (pw, pw)
         };
         let x0 = (x0 + (cw - if two { lw + gap + pw } else { pw }) / 2.0).round();
-        let em = clampf(13.0, w * 0.016 * SMALLER, 20.0 * SMALLER);
-        let ph = (mock::PICTURE_H * em).round();
+        let mut em = clampf(13.0, w * 0.016 * SMALLER, 20.0 * SMALLER);
+        let mut ph = (mock::PICTURE_H * em).round();
         let name_f = font(g, 600, clampf(17.0, w * 0.0185, 22.0), 1.25);
         let what_f = font(g, 400, 15.0, 1.45);
         const PAD: f32 = 13.0;
@@ -1156,6 +1178,20 @@ impl App {
         // Room for the longest description, so the list stays put whichever is chosen.
         let whats: Vec<f32> = FEATURES.iter().map(|(_, d)| height(g, d, &what_f, tw) + 5.0).collect();
         let list_h = names.iter().sum::<f32>() + 2.0 * PAD * names.len() as f32 + whats.iter().copied().fold(0.0, f32::max);
+        // Under the names the picture gets what a short window leaves, smaller or, with too little, not at all (it lay
+        // under the buttons).
+        let list_w = lw;
+        let (mut gap, mut pw) = (gap, pw);
+        if !two {
+            let fit = ((wl.room / 0.75 - list_h - gap) / ph).min(1.0);
+            if fit < 0.45 {
+                (ph, gap) = (0.0, 0.0);
+            } else {
+                em *= fit;
+                ph = (ph * fit).round();
+                pw = (pw * fit).round();
+            }
+        }
         let total = if two { ph.max(list_h) } else { list_h + gap + ph };
         if !draw {
             return total;
@@ -1196,8 +1232,11 @@ impl App {
             y += h;
         }
         pop_el(g, prev);
+        if ph <= 0.0 {
+            return total;
+        }
         // It ends as far from the window's right edge as the list starts from its left.
-        let left = if two { x0 + lw + gap } else { x0 };
+        let left = if two { x0 + lw + gap } else { (x0 + (list_w - pw) / 2.0).round() };
         let r = rect(left, if two { y0 + (total - ph) / 2.0 } else { y0 + list_h + gap }, pw, ph);
         let (ra, rdy) = rise(since, 0.28);
         let prev = push_el(g, ra, rdy);

@@ -1458,7 +1458,7 @@ impl App {
             link::UPDATE_NOW => {
                 if crate::store::appinstaller_uri().is_some() {
                     self.update = UpdateStatus::Installing;
-                    crate::store::install_update(self.hwnd, self.current_path());
+                    crate::store::install_update(self.hwnd, self.restart_args());
                     self.invalidate();
                 } else {
                     shell_open(crate::store::STORE_UPDATES);
@@ -1518,7 +1518,7 @@ impl App {
 
     /// Reset Looker: every setting back to its default, the caches emptied, the saved window forgotten.
     fn confirm_reset(&mut self) {
-        let body = "Every setting goes back to its default. Your bookmarks, saved views, keybinds, subtitle styles and the folders you added to the sidebar are removed, and so are the recent list and the decode cache. The saved window size and position are forgotten.";
+        let body = "Every setting goes back to its default. Your bookmarks, saved views, keybinds, subtitle styles, rename presets and the folders you added to the sidebar are removed, and so are the recent list and the decode cache. The saved window size and position are forgotten.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::Reset, ui::Dialog::new("Reset Looker?".into(), body.into(), buttons, 1, false));
     }
@@ -1528,8 +1528,7 @@ impl App {
         self.settings.welcome_seen = welcome::AGAIN;
         // An explorer window is its explorer (a new Looker shows it from the first run on).
         self.settings.explorer_visible = !self.view_only;
-        settings::save(&self.settings);
-        self.skip_placement_save = true;
+        settings::reset(&self.settings);
         if let Some(dir) = settings::data_dir() {
             let _ = std::fs::remove_file(dir.join("wallpaper.png"));
         }
@@ -1598,7 +1597,7 @@ impl App {
         // The Subtitle styles share the card (a floating panel again, as before 3.1.76.0's
         // full-window page), its styles down the left.
         if self.styles_shown() {
-            self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
+            moving |= self.draw_preset_sidebar(g, super::presets::PresetList::SubStyles, side, open);
             moving |= self.draw_styles_content(g, pane, open);
         } else {
             moving |= self.draw_page_sidebar(g, side, open);

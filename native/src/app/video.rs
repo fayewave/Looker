@@ -300,6 +300,11 @@ impl VideoView {
         }
     }
 
+    /// A video, not sound alone, is playing.
+    pub(super) fn film_playing(&self) -> bool {
+        !self.failed && self.player.as_ref().is_some_and(|p| p.animating() && !p.is_audio() && !p.at_end())
+    }
+
     /// Another colour space: a paused video's picture is converted for it (a playing one's next is anyway).
     pub(super) fn colour_changed(&mut self) {
         if let Some(Engine::Video(p)) = &mut self.player {

@@ -33,6 +33,8 @@ pub(super) mod act {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Pending {
     Close,
+    /// The window's own close.
+    CloseWindow,
     Pick(usize),
     New,
     Duplicate,
@@ -65,6 +67,24 @@ impl PresetDrag {
         let step = crate::gfx::row(34.0);
         ((self.from as f32 + (self.y - self.y0) / step).round().max(0.0) as usize).min(n.saturating_sub(1))
     }
+}
+
+/// The sidebar's list of presets when there are more than fit.
+#[derive(Default)]
+pub(super) struct PresetScroll {
+    pos: f32,
+    glide: Option<crate::motion::Glide>,
+    max: f32,
+    /// Where the rows are, as last drawn.
+    view: D2D_RECT_F,
+    /// The preset last brought into view, and how many there were.
+    shown: Option<(PresetList, usize, usize)>,
+}
+
+/// What's left of a row at `r` inside `view`, if anything.
+fn seen(r: D2D_RECT_F, view: D2D_RECT_F) -> Option<D2D_RECT_F> {
+    let r = D2D_RECT_F { top: r.top.max(view.top), bottom: r.bottom.min(view.bottom), ..r };
+    (r.bottom - r.top > 1.0).then_some(r)
 }
 
 /// Where item `k` ends up when the one at `from` moves to `to`.
@@ -106,6 +126,11 @@ impl App {
             PresetList::SubStyles => self.settings.subtitle_styles.get(i).map(|s| s.name.clone()),
             PresetList::Rename => self.settings.rename_presets.get(i).map(|p| p.name.clone()),
         }
+    }
+
+    /// Where the preset of this name is now.
+    pub(super) fn preset_named(&self, list: PresetList, name: &str) -> Option<usize> {
+        self.preset_names(list).iter().position(|n| n == name)
     }
 
     fn preset_len(&self, list: PresetList) -> usize {
@@ -272,9 +297,60 @@ impl App {
         }
         match then {
             Pending::Close => self.preset_close_now(list),
+            Pending::CloseWindow => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
             Pending::Pick(i) => self.preset_row(list, i),
             Pending::New => self.preset_act(list, act::NEW),
             Pending::Duplicate => self.preset_act(list, act::DUPLICATE),
+        }
+    }
+
+    /// The window is closing (`close`), or another file or folder opening, with a subtitle style changed and not saved:
+    /// asked about first, as the card's own close does. True while that waits on the answer.
+    pub(super) fn ask_style_close(&mut self, close: bool) -> bool {
+        if !self.page.as_ref().is_some_and(|p| p.open) || !self.style_dirty() {
+            return false;
+        }
+        self.dialog.is_some() || !self.preset_leave(PresetList::SubStyles, if close { Pending::CloseWindow } else { Pending::Close })
+    }
+
+    /// Another window saved the settings, with `old` names and picks before them: this window keeps its picks, and a
+    /// preset deleted there while it's being changed here comes back, so Save doesn't write over the one that took its
+    /// place.
+    pub(super) fn presets_synced(&mut self, old: &Settings, style_dirty: bool, rename_dirty: bool) {
+        let names = |s: &Settings| (s.subtitle_styles.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), s.rename_presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        let ((was_s, was_r), (now_s, now_r)) = (names(old), names(&self.settings));
+        let mut back = false;
+        if style_dirty && Settings::pick_after(&was_s, old.subtitle_style, &now_s).is_none() {
+            let at = old.subtitle_style.min(now_s.len());
+            let s = &mut self.settings;
+            s.subtitle_styles.insert(at, old.subtitle_styles[old.subtitle_style].clone());
+            s.subtitle_style = at;
+            s.subtitle_style_default += (s.subtitle_style_default >= at) as usize;
+            back = true;
+        }
+        if self.batch.is_some() {
+            match Settings::pick_after(&was_r, old.rename_preset, &now_r) {
+                Some(i) => self.settings.rename_preset = i,
+                None if rename_dirty => {
+                    let at = old.rename_preset.min(now_r.len());
+                    self.settings.rename_presets.insert(at, old.rename_presets[old.rename_preset].clone());
+                    self.settings.rename_preset = at;
+                    back = true;
+                }
+                None => {
+                    self.settings.rename_preset = old.rename_preset.min(now_r.len() - 1);
+                    self.rename_load_preset();
+                }
+            }
+            // Its boxes held the preset as it was saved, and that changed.
+            if !rename_dirty {
+                self.discard_rename_draft();
+            }
+        }
+        if back {
+            self.presets_changed();
         }
     }
 
@@ -422,11 +498,11 @@ impl App {
         }
         let buttons = vec![ui::DialogButton::serious("Delete", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         let body = match list {
-            PresetList::SubStyles if i == self.settings.subtitle_style_default => "It's the default style: the style above it in the list becomes the default.".to_string(),
+            PresetList::SubStyles if i == self.settings.subtitle_style_default => format!("It's the default style: the style {} it in the list becomes the default.", if i == 0 { "below" } else { "above" }),
             PresetList::SubStyles => "Videos that use it go back to the default style.".to_string(),
             PresetList::Rename => String::new(),
         };
-        self.open_dialog_ui(actions::DialogKind::DeletePreset(list, i), ui::Dialog::new(format!("Delete \u{201C}{}\u{201D}?", names[i]), body, buttons, 1, false));
+        self.open_dialog_ui(actions::DialogKind::DeletePreset(list, names[i].clone()), ui::Dialog::new(format!("Delete \u{201C}{}\u{201D}?", names[i]), body, buttons, 1, false));
     }
 
     /// A button on the page (`act`), for the picked preset.
@@ -475,7 +551,7 @@ impl App {
         let buttons = vec![ui::DialogButton::new("Rename", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         let title = format!("Rename {}", Self::preset_noun(list));
         let d = ui::Dialog::new(title, String::new(), buttons, 0, true).with_field(ui::TextField::new(edit));
-        self.open_dialog_ui(actions::DialogKind::RenamePreset(list, i), d);
+        self.open_dialog_ui(actions::DialogKind::RenamePreset(list, name), d);
     }
 
     /// The rename dialog's name, for preset `i`.
@@ -520,7 +596,8 @@ impl App {
             *k = if *k > i { *k - 1 } else if *k == i { i.saturating_sub(1) } else { *k }.min(last);
         }
         if picked {
-            let now = self.preset_current(list);
+            // (A video in a style that's gone goes to the default one, as the question said.)
+            let now = if list == PresetList::SubStyles { self.settings.subtitle_style_default } else { self.preset_current(list) };
             self.preset_discard_draft(list);
             self.preset_pick_now(list, now);
         } else {
@@ -590,7 +667,52 @@ impl App {
         self.draw_captions(g, t.text, t.placeholder, t.ink);
     }
 
-    pub(super) fn draw_preset_sidebar(&mut self, g: &Gfx, list: PresetList, side: D2D_RECT_F, open: bool) {
+    /// The wheel over the sidebar's presets scrolls them. False when it isn't over them or they all fit.
+    pub(super) fn preset_wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        let up = self.batch.is_some() || (self.styles_shown() && self.page_open());
+        let s = &mut self.preset_scroll;
+        if !up || s.max <= 0.0 || !ui::contains(&s.view, x, y) {
+            return false;
+        }
+        crate::motion::glide_by(&mut s.glide, &mut s.pos, notches * crate::gfx::row(34.0) * explorer::WHEEL_ITEMS, s.max);
+        self.hide_tooltip();
+        self.invalidate();
+        true
+    }
+
+    /// The presets' scroll this frame, `n` of them and New in `view`. The one picked comes into view when another is or
+    /// the list changes, and a row held near an edge scrolls the rest under it. True while it moves.
+    fn step_preset_scroll(&mut self, list: PresetList, n: usize, view: D2D_RECT_F) -> bool {
+        let (item_h, view_h) = (crate::gfx::row(34.0), view.bottom - view.top);
+        let current = self.preset_current(list);
+        let s = &mut self.preset_scroll;
+        s.view = view;
+        s.max = ((n + 1) as f32 * item_h - view_h).max(0.0);
+        let before = s.pos;
+        let mut moving = crate::motion::glide_step(&mut s.glide, &mut s.pos);
+        if s.shown != Some((list, current, n)) {
+            s.shown = Some((list, current, n));
+            s.glide = None;
+            let row = current as f32 * item_h;
+            // (The last one with New under it.)
+            let below = if current + 1 == n { 2.0 } else { 1.0 };
+            s.pos = s.pos.max(row + below * item_h - view_h).min(row);
+        }
+        let drag = self.preset_drag.as_mut().filter(|d| d.list == list && d.active);
+        if let Some(d) = &drag {
+            let by = if d.y > view.bottom - 12.0 { 5.0 } else if d.y < view.top + 12.0 { -5.0 } else { 0.0 };
+            s.pos += by;
+            moving |= by != 0.0 && s.pos > 0.0 && s.pos < s.max;
+        }
+        s.pos = s.pos.clamp(0.0, s.max);
+        if let Some(d) = drag {
+            d.y0 -= s.pos - before; // (the row stays under the pointer)
+        }
+        moving
+    }
+
+    /// The presets down the left. True while they scroll.
+    pub(super) fn draw_preset_sidebar(&mut self, g: &Gfx, list: PresetList, side: D2D_RECT_F, open: bool) -> bool {
         let t = theme::raised();
         // (On Settings' card the sidebar has a shade of its own instead.)
         if list != PresetList::SubStyles {
@@ -604,6 +726,9 @@ impl App {
         let n = self.preset_len(list);
         let max = Self::preset_max(list);
         let dirty = self.preset_dirty(list);
+        let view = rect(side.left, top, SIDEBAR_W, (side.bottom - top - 8.0).max(0.0));
+        let moving = self.step_preset_scroll(list, n, view);
+        let (pos, max_pos) = (self.preset_scroll.pos, self.preset_scroll.max);
         // A row dragged: the others close up and open a place where it would land; it follows the pointer, raised.
         let drag = self.preset_drag.filter(|d| d.list == list && d.active && d.from < n);
         let order: Vec<usize> = match drag {
@@ -614,9 +739,10 @@ impl App {
             }
             None => (0..n).collect(),
         };
-        g.push_clip(rect(side.left, top, SIDEBAR_W, side.bottom - top - 8.0));
+        g.push_clip(view);
         for slot in 0..=n {
-            let r = rect(side.left + 12.0, top + slot as f32 * item_h, SIDEBAR_W - 24.0, item_h);
+            let r = rect(side.left + 12.0, top + slot as f32 * item_h - pos, SIDEBAR_W - 24.0, item_h);
+            let Some(in_view) = seen(r, view) else { continue };
             let i = order.get(slot).copied();
             if drag.is_some_and(|d| Some(d.from) == i) {
                 continue;
@@ -627,7 +753,7 @@ impl App {
             };
             let enabled = open && (i.is_some() || n < max);
             if enabled {
-                self.hits.add(id, r);
+                self.hits.add(id, in_view);
             }
             if let Some(i) = i {
                 self.a11y_mark(id, super::a11y::Mark::Selected(i == current));
@@ -637,8 +763,14 @@ impl App {
             self.draw_preset_row(g, list, r, i, on, hov, dirty);
         }
         g.pop_clip();
-        if let Some(d) = drag {
-            let y = (top + d.from as f32 * item_h + d.y - d.y0).clamp(top - item_h / 2.0, top + (n as f32 - 0.5) * item_h);
+        if max_pos > 0.0 {
+            let view_h = view.bottom - view.top;
+            let th = (view_h * view_h / (view_h + max_pos)).max(24.0);
+            ui::scroll_thumb(g, rect(side.right - 3.0 - ui::SCROLL_W, top + pos / max_pos * (view_h - th), ui::SCROLL_W, th), 0.0);
+        }
+        if let Some(d) = self.preset_drag.filter(|_| drag.is_some()) {
+            let last = (top + (n as f32 - 0.5) * item_h - pos).min(view.bottom - item_h / 2.0).max(top);
+            let y = (top + d.from as f32 * item_h - pos + d.y - d.y0).clamp(top - item_h / 2.0, last);
             let r = rect(side.left + 12.0, y, SIDEBAR_W - 24.0, item_h);
             ui::shadow(g, r, ui::CONTROL_R);
             g.fill_round(r, ui::CONTROL_R, rgb(t.popup));
@@ -646,6 +778,7 @@ impl App {
             let on = if d.from == current { 1.0 } else { 0.0 };
             self.draw_preset_row(g, list, r, Some(d.from), on, 1.0, dirty);
         }
+        moving
     }
 
     /// One row of the sidebar at `r`: preset `i` (its mark and name; None: New), lit `on` and hovered `hov`.
@@ -752,7 +885,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{moved_index, unique_name};
+    use super::{moved_index, rect, seen, unique_name};
 
     /// Every index lands where `Vec::remove` + `insert` puts its item.
     #[test]
@@ -769,6 +902,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A row half out of view takes clicks where it shows, one out of view none.
+    #[test]
+    fn rows_out_of_view_take_no_clicks() {
+        let view = rect(0.0, 100.0, 200.0, 100.0);
+        assert!(seen(rect(12.0, 210.0, 180.0, 34.0), view).is_none() && seen(rect(12.0, 60.0, 180.0, 34.0), view).is_none());
+        let r = seen(rect(12.0, 180.0, 180.0, 34.0), view).unwrap();
+        assert_eq!((r.top, r.bottom), (180.0, 200.0));
     }
 
     #[test]

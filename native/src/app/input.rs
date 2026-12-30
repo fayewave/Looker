@@ -454,6 +454,13 @@ impl App {
         unsafe {
             if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 keys::eat_char(false);
+                keys::set_altgr(false);
+                let vk = VIRTUAL_KEY(wp.0 as u16);
+                let k = Chord::now(vk);
+                keys::set_altgr(k.ctrl && k.alt && types_char(self.hwnd));
+                if msg == WM_SYSKEYDOWN && keys::alt_code(k, vk, lp.0 & (1 << 24) != 0, self.typing()) {
+                    return None;
+                }
             }
             // A zip or unzip's window (jobwindow.rs).
             if self.job.is_some() {
@@ -1878,6 +1885,10 @@ impl App {
                     }
                     // What scrolls goes by `roll`; zooming, volume and steps by `delta`.
                     let roll = self.roll(((wp.0 >> 16) & 0xFFFF) as i16 as f32);
+                    let (px, py) = self.screen_to_dip(lp);
+                    if self.menu.is_none() && self.preset_wheel(px, py, -roll / 120.0) {
+                        return Some(LRESULT(0));
+                    }
                     if self.batch.is_some() {
                         self.batch_wheel(-roll / 120.0);
                         return Some(LRESULT(0));
@@ -2165,6 +2176,7 @@ impl App {
                         }
                         super::explorer::TIMER_SPRING => self.spring_tick(),
                         slideshow::TIMER_SLIDESHOW => self.on_slideshow_timer(),
+                        super::awake::TIMER_AWAKE => self.sync_awake(),
                         TIMER_UPDATES => {
                             let _ = KillTimer(Some(self.hwnd), TIMER_UPDATES);
                             self.check_updates();
@@ -2442,6 +2454,7 @@ impl App {
                 }
                 crate::store::WM_UPDATE_STATUS => {
                     self.update = crate::store::UpdateStatus::from_u8(wp.0 as u8);
+                    self.update_restart();
                     self.invalidate();
                     Some(LRESULT(0))
                 }
@@ -2504,13 +2517,13 @@ impl App {
                 }
                 model::WM_MODEL_LOADED => {
                     let l = Box::from_raw(lp.0 as *mut model::Loaded);
+                    // By its load, not its path: two panes can show the same model. (None waits for one that's been replaced.)
+                    let id = l.id;
                     let mut l = Some(*l);
-                    if !self.model.as_ref().is_some_and(|m| l.as_ref().is_some_and(|l| m.path == l.path)) {
-                        let path = l.as_ref().map(|l| l.path.clone()).unwrap_or_default();
-                        self.find_band(|a| a.model.as_ref().is_some_and(|m| m.path == path).then(|| a.on_model_loaded(l.take().unwrap())));
-                    }
-                    if let Some(l) = l {
-                        self.on_model_loaded(l);
+                    if self.model.as_ref().is_some_and(|m| m.waits_for(id)) {
+                        self.on_model_loaded(l.take().unwrap());
+                    } else {
+                        self.find_band(|a| a.model.as_ref().is_some_and(|m| m.waits_for(id)).then(|| a.on_model_loaded(l.take().unwrap())));
                     }
                     Some(LRESULT(0))
                 }
@@ -2524,6 +2537,10 @@ impl App {
                 }
                 crate::media::WM_MEDIA_BUTTON => {
                     self.media_button(wp.0);
+                    Some(LRESULT(0))
+                }
+                crate::shell_icons::WM_SHELL_CHANGED => {
+                    crate::shell_icons::changed_soon();
                     Some(LRESULT(0))
                 }
                 crate::shell_icons::WM_SHELL_ICONS => {
@@ -2680,6 +2697,22 @@ impl App {
                     self.on_path_news();
                     Some(LRESULT(0))
                 }
+                crate::print::WM_PRINT_TROUBLE => {
+                    let text = Box::from_raw(lp.0 as *mut String);
+                    self.show_toast(text.as_str(), false);
+                    Some(LRESULT(0))
+                }
+                multi::WM_SETTINGS_TROUBLE => {
+                    let text = if wp.0 == multi::UNREAD {
+                        "Looker couldn't read its settings file and is using the defaults for now. Your settings are still there: close Looker and open it again."
+                    } else {
+                        "Looker couldn't save its settings. Check that the drive Windows is on isn't full."
+                    };
+                    self.show_toast(text, false);
+                    // (Long enough to read.)
+                    self.toast.as_mut().unwrap().hold_ms = 6000.0;
+                    Some(LRESULT(0))
+                }
                 multi::WM_SETTINGS_SYNC => {
                     self.on_settings_sync();
                     Some(LRESULT(0))
@@ -2769,7 +2802,7 @@ impl App {
                 // Closed already, and hidden until the file work is done.
                 WM_CLOSE if self.leaving => multi::work_left().then_some(LRESULT(0)),
                 WM_CLOSE => {
-                    if self.ask_edit_close() || self.ask_info_close() {
+                    if self.ask_edit_close() || self.ask_info_close() || self.ask_style_close(true) {
                         // (Minimized, the question would wait unseen.)
                         if IsIconic(self.hwnd).as_bool() {
                             let _ = ShowWindowAsync(self.hwnd, if multi::test_run() { SW_SHOWNOACTIVATE } else { SW_RESTORE });
@@ -2788,8 +2821,8 @@ impl App {
                 // Windows is shutting down or signing out: the process may end without another message, so what a close
                 // keeps is written now.
                 WM_ASK_UNSAVED => {
-                    if self.edit.as_ref().is_none_or(|e| !e.saving) && !self.ask_edit_close() {
-                        self.ask_info_close();
+                    if self.edit.as_ref().is_none_or(|e| !e.saving) && !self.ask_edit_close() && !self.ask_info_close() {
+                        self.ask_style_close(true);
                     }
                     Some(LRESULT(0))
                 }
@@ -2813,6 +2846,7 @@ impl App {
                     self.keep_places();
                     self.close_video(); // stops the sound now, and traces its counts
                     crate::shell_icons::forget(self.hwnd);
+                    super::awake::forget(self.hwnd);
                     crate::foldersize::forget_window(self.hwnd.0 as isize);
                     let _ = windows::Win32::System::Ole::RevokeDragDrop(self.hwnd);
                     // The last window ends the process; another's App is dropped in WM_NCDESTROY (multi.rs).
@@ -2835,6 +2869,8 @@ impl App {
             w!("A photo edit isn't saved yet.")
         } else if self.info_unsaved_files() > 0 {
             w!("The photo details you changed aren't saved yet.")
+        } else if self.page.as_ref().is_some_and(|p| p.open) && self.style_dirty() {
+            w!("The subtitle style you changed isn't saved yet.")
         } else if multi::work_left() {
             w!("Looker is still working on your files.")
         } else {
@@ -2852,6 +2888,12 @@ impl App {
 pub(super) fn char_waiting(hwnd: HWND) -> bool {
     let mut m = MSG::default();
     unsafe { PeekMessageW(&mut m, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE).as_bool() }
+}
+
+/// The character this key press makes is one to type (or an accent for the next one), not a control code.
+fn types_char(hwnd: HWND) -> bool {
+    let mut m = MSG::default();
+    unsafe { PeekMessageW(&mut m, Some(hwnd), WM_CHAR, WM_DEADCHAR, PM_NOREMOVE).as_bool() && m.wParam.0 >= 0x20 }
 }
 
 /// "class (pid n)" of a window, for the launch log (which window took or gave the focus).

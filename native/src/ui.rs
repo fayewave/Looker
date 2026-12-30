@@ -1529,7 +1529,7 @@ pub struct Toast {
     from_w: Option<f32>,
     /// Its width as last drawn.
     drawn_w: std::cell::Cell<f32>,
-    hold_ms: f32,
+    pub(crate) hold_ms: f32,
     /// A player's readout (volume, speed, loop...): over the seek bar, not at the top of the window.
     pub seek: bool,
     /// About the Inspector: at its top middle, not the window's.
@@ -2443,14 +2443,20 @@ impl<A: Copy> Menu<A> {
 
     /// Its top as drawn: gliding from its top edge, its bottom stays put.
     fn top(&self) -> f32 {
+        self.top_at(self.height())
+    }
+
+    fn top_at(&self, height: f32) -> f32 {
         match self.settle {
-            Some((true, _)) => self.y + self.full_height() - self.height(),
+            Some((true, _)) => self.y + self.full_height() - height,
             _ => self.y,
         }
     }
 
     pub fn bounds(&self) -> D2D_RECT_F {
-        rect(self.x, self.top(), self.width, self.height())
+        // (Read once: a moment later it's another height while it glides, and the edge that stays put moved.)
+        let h = self.height();
+        rect(self.x, self.top_at(h), self.width, h)
     }
 
     /// Everything of it that's drawn: the menu (with the room it's being resized in), its open submenu and those still

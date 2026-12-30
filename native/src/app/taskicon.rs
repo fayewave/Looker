@@ -7,11 +7,13 @@
 use super::*;
 use crate::explorer::Place;
 use crate::shell_icons::{self, Kind, Lookup};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Whether the taskbar is light now, and whether the window class got the black icons.
 static LIGHT: AtomicBool = AtomicBool::new(false);
 static CLASS_BLACK: AtomicBool = AtomicBool::new(false);
+/// The scale (DPI) the class's icons were made for.
+static CLASS_DPI: AtomicU32 = AtomicU32::new(0);
 
 /// Looker's own icon at `px`, black or white.
 fn own_icon(px: i32, black: bool) -> Option<HICON> {
@@ -25,6 +27,7 @@ pub(super) fn class_icons(dpi: u32, setting: settings::TaskbarIcon) -> (HICON, H
     let black = setting.black(light);
     LIGHT.store(light, Ordering::Relaxed);
     CLASS_BLACK.store(black, Ordering::Relaxed);
+    CLASS_DPI.store(dpi, Ordering::Relaxed);
     let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, dpi) }, black).unwrap_or_default();
     (at(SM_CXICON), at(SM_CXSMICON))
 }
@@ -37,13 +40,16 @@ pub(super) struct TaskIcon {
     shown: Option<Kind>,
     big: Option<HICON>,
     small: Option<HICON>,
-    /// The Recycle Bin's pixels it was made from: they change as the bin fills and empties.
-    bin: Option<[std::sync::Arc<shell_icons::Icon>; 2]>,
+    /// The scale (DPI) they were made for.
+    dpi: u32,
+    /// The pixels the place's was made from: they change as the bin fills and empties, a folder is given another icon, or
+    /// the window goes to a screen with another scale.
+    from: Option<[std::sync::Arc<shell_icons::Icon>; 2]>,
 }
 
 impl Default for TaskIcon {
     fn default() -> Self {
-        TaskIcon { black: CLASS_BLACK.load(Ordering::Relaxed), shown: None, big: None, small: None, bin: None }
+        TaskIcon { black: CLASS_BLACK.load(Ordering::Relaxed), shown: None, big: None, small: None, dpi: CLASS_DPI.load(Ordering::Relaxed), from: None }
     }
 }
 
@@ -84,7 +90,8 @@ impl App {
     /// Called as the title is: the window's icon to the place's, once its pixels are in (each arrival redraws).
     pub(super) fn sync_task_icon(&mut self) {
         let want = if self.view_only || !self.settings.taskbar_folder_icon { None } else { kind_of(self.explorer.place.as_ref()) };
-        if want == self.task_icon.shown && self.task_icon.black == self.icon_black() && (want != Some(shell_icons::bin_kind()) || self.bin_icon_kept()) {
+        let own = self.task_icon.from.is_none();
+        if want == self.task_icon.shown && self.task_icon.black == self.icon_black() && !(own && self.task_icon.dpi != self.dpi) && self.place_icon_kept() {
             return;
         }
         let Some(kind) = want else {
@@ -96,9 +103,8 @@ impl App {
         match (big, small) {
             (Lookup::Ready(b), Lookup::Ready(s)) => {
                 let (hb, hs) = unsafe { (hicon(&b), hicon(&s)) };
-                let bin = (kind == shell_icons::bin_kind()).then_some([b, s]);
                 self.set_task_icons(Some(kind), hb, hs);
-                self.task_icon.bin = bin;
+                self.task_icon.from = Some([b, s]);
             }
             // Windows has none: Looker's own.
             (Lookup::Missing, _) | (_, Lookup::Missing) => self.set_own_icons(Some(kind)),
@@ -107,20 +113,23 @@ impl App {
         }
     }
 
-    /// Whether the window's Recycle Bin icon is still the one Windows has for it.
-    fn bin_icon_kept(&self) -> bool {
-        let Some(was) = &self.task_icon.bin else { return true };
+    /// Whether the window's icon is still the one Windows has for the place, at this scale.
+    fn place_icon_kept(&self) -> bool {
+        let Some(kind) = &self.task_icon.shown else { return true };
         let px = unsafe { [GetSystemMetricsForDpi(SM_CXICON, self.dpi) as u32, GetSystemMetricsForDpi(SM_CXSMICON, self.dpi) as u32] };
-        was.iter().zip(px).all(|(was, px)| match shell_icons::get(&shell_icons::bin_kind(), px) {
-            Lookup::Ready(now) => std::sync::Arc::ptr_eq(&now, was),
-            _ => true,
-        })
+        let now = px.map(|px| match shell_icons::get(kind, px) {
+            Lookup::Ready(i) => Some(i),
+            _ => None,
+        });
+        // (Changed once both sizes are in.)
+        let [Some(big), Some(small)] = now else { return true };
+        self.task_icon.from.as_ref().is_some_and(|[b, s]| std::sync::Arc::ptr_eq(&big, b) && std::sync::Arc::ptr_eq(&small, s))
     }
 
     /// Looker's own icon: the class's, or one made here when its colour has changed since Looker started.
     fn set_own_icons(&mut self, kind: Option<Kind>) {
         let black = self.icon_black();
-        if black == CLASS_BLACK.load(Ordering::Relaxed) {
+        if black == CLASS_BLACK.load(Ordering::Relaxed) && self.dpi == CLASS_DPI.load(Ordering::Relaxed) {
             return self.set_task_icons(kind, None, None);
         }
         let at = |m| own_icon(unsafe { GetSystemMetricsForDpi(m, self.dpi) }, black);
@@ -137,7 +146,7 @@ impl App {
         }
         // The old ones go once the window has the new.
         let black = self.icon_black();
-        let old = std::mem::replace(&mut self.task_icon, TaskIcon { black, shown: kind, big, small, bin: None });
+        let old = std::mem::replace(&mut self.task_icon, TaskIcon { black, shown: kind, big, small, dpi: self.dpi, from: None });
         drop(old);
     }
 }

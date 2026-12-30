@@ -92,14 +92,17 @@ fn tokens(text: &str) -> Vec<Token> {
     out
 }
 
+/// How many blocks deep one is still read: maps go about six.
+const DEEPEST: usize = 64;
+
 /// The whole text as one top-level block. Forgiving: a missing `}` closes at the end, a stray one is skipped,
-/// a key with nothing after it is dropped.
+/// a key with nothing after it is dropped, and so is what's in a block past `DEEPEST`.
 pub fn parse(text: &str) -> Vec<(String, Value)> {
     let toks = tokens(text.trim_start_matches('\u{FEFF}'));
     let mut i = 0;
     let mut top = Vec::new();
     while i < toks.len() {
-        top.extend(block(&toks, &mut i));
+        top.extend(block(&toks, &mut i, 0));
         if i < toks.len() && toks[i] == Token::Close {
             i += 1;
         }
@@ -107,15 +110,29 @@ pub fn parse(text: &str) -> Vec<(String, Value)> {
     top
 }
 
-fn block(toks: &[Token], i: &mut usize) -> Vec<(String, Value)> {
+fn block(toks: &[Token], i: &mut usize, depth: usize) -> Vec<(String, Value)> {
     let mut out = Vec::new();
+    if depth > DEEPEST {
+        // Read past without going any deeper: a file of nothing but `{` overflowed the stack.
+        let mut open = 0usize;
+        while let Some(t) = toks.get(*i) {
+            match t {
+                Token::Close if open == 0 => break,
+                Token::Close => open -= 1,
+                Token::Open => open += 1,
+                Token::Word(_) => {}
+            }
+            *i += 1;
+        }
+        return out;
+    }
     while *i < toks.len() {
         match &toks[*i] {
             Token::Close => return out,
             Token::Open => {
                 // A block without a key: keep its contents under an empty one.
                 *i += 1;
-                let b = block(toks, i);
+                let b = block(toks, i, depth + 1);
                 *i += 1;
                 out.push((String::new(), Value::Block(b)));
             }
@@ -128,7 +145,7 @@ fn block(toks: &[Token], i: &mut usize) -> Vec<(String, Value)> {
                     }
                     Some(Token::Open) => {
                         *i += 1;
-                        let b = block(toks, i);
+                        let b = block(toks, i, depth + 1);
                         *i += 1;
                         out.push((k.clone(), Value::Block(b)));
                     }
@@ -161,6 +178,14 @@ mod tests {
         let w = kv[0].1.block();
         let ids: Vec<_> = blocks(w, "solid").map(|s| get(s, "id").unwrap()).collect();
         assert_eq!(ids, ["1", "2"]);
+    }
+
+    #[test]
+    fn blocks_without_end_dont_overflow_the_stack() {
+        assert_eq!(parse(&"{".repeat(2_000_000)).len(), 1);
+        // What comes after a block that's too deep is still read.
+        let kv = parse(&format!("a {} {} b 1", "{ x ".repeat(500), "}".repeat(500)));
+        assert_eq!((kv.len(), get(&kv, "b")), (2, Some("1")));
     }
 
     #[test]

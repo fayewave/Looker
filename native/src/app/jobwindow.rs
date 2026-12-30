@@ -450,6 +450,11 @@ impl App {
     pub(super) fn job_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         self.job.as_ref()?;
         match msg {
+            // Back from the taskbar: what it says may have changed there (the zip failed), and the size with it.
+            WM_SIZE if wp.0 as u32 != SIZE_MINIMIZED => {
+                self.fit_job_window();
+                None
+            }
             fileops::WM_FILE_OP => {
                 let done = unsafe { Box::from_raw(lp.0 as *mut Done) };
                 self.on_job_done(*done);

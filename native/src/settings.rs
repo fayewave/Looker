@@ -510,7 +510,13 @@ impl Settings {
         ((px / step).round() * step).clamp(lo, hi)
     }
 
-    /// The subtitle style in use.
+    /// Where the preset picked in a list is after another window changed the list: found by its name, or in the same place
+    /// if it was only renamed. None: it was deleted there.
+    pub fn pick_after(was: &[String], picked: usize, now: &[String]) -> Option<usize> {
+        let name = was.get(picked)?;
+        now.iter().position(|n| n == name).or((now.len() >= was.len()).then_some(picked))
+    }
+
     /// Another window's settings, keeping this window's own: its placement, its tabs, which panels show and their
     /// sizes, browse mode (app/multi.rs).
     pub fn adopt_shared(&mut self, from: &Settings) {
@@ -952,8 +958,18 @@ impl Settings {
                 changed = true;
             }
         }
+        if let Some(n) = self.start_folder.as_deref().and_then(|p| crate::explorer::rebase(p, from, to)) {
+            self.start_folder = Some(n);
+            changed = true;
+        }
+        for p in &mut self.recents {
+            if let Some(n) = crate::explorer::rebase(p, from, to) {
+                *p = n;
+                changed = true;
+            }
+        }
         // `places:F:\Work`: the path after the section's name; its section's order has it too.
-        for a in &mut self.sidebar_added {
+        for a in self.sidebar_added.iter_mut().chain(&mut self.sidebar_hidden) {
             if let Some((sec, path)) = a.split_once(':') {
                 if let Some(n) = crate::explorer::rebase(std::path::Path::new(path), from, to) {
                     *a = format!("{sec}:{}", n.display());
@@ -991,6 +1007,11 @@ fn file() -> Option<PathBuf> {
     Some(data_dir()?.join("settings.txt"))
 }
 
+/// A number of the file's. NaN and infinity aren't (they pass every `clamp` and would be saved back).
+fn num(v: &str) -> Result<f32, ()> {
+    v.trim_ascii().parse::<f32>().ok().filter(|x| x.is_finite()).ok_or(())
+}
+
 pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     s.welcome_seen = crate::app::SEEN_VIEWER;
@@ -1016,7 +1037,8 @@ pub fn parse(text: &str) -> Settings {
     let mut status_col_auto = false;
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
-        let v = v.trim();
+        // (A folder's name can end in a no-break or a wide space, which `trim` takes too.)
+        let v = v.trim_ascii();
         match k.trim() {
             "window" => {
                 let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
@@ -1027,14 +1049,14 @@ pub fn parse(text: &str) -> Settings {
             "remember_window" => s.remember_window = v != "0" && !v.eq_ignore_ascii_case("false"),
             "sort" => s.sort = Sort::parse(v).unwrap_or(Settings::default().sort),
             "info_visible" => s.info_visible = v == "1",
-            "info_width" => s.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "info_width" => s.info_width = num(v).map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "explorer_visible" => s.explorer_visible = v == "1",
-            "explorer_width" => s.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 || w == EXPLORER_WIDTH { 0.0 } else { w.clamp(EXPLORER_MIN, INFO_MAX) }),
+            "explorer_width" => s.explorer_width = num(v).map_or(0.0, |w| if w <= 0.0 || w == EXPLORER_WIDTH { 0.0 } else { w.clamp(EXPLORER_MIN, INFO_MAX) }),
             "wheel" => s.wheel_navigates = v == "navigate",
             "zoom_anchor" => s.zoom_center = v == "center",
             "double_click_photo" => s.dblclick_photo_fullscreen = v == "fullscreen",
             "double_click_video" => s.dblclick_video_zoom = v == "zoom",
-            "video_volume" => s.video_volume = v.parse::<f32>().map_or(0.8, |x| x.clamp(0.0, 1.0)),
+            "video_volume" => s.video_volume = num(v).map_or(0.8, |x| x.clamp(0.0, 1.0)),
             "video_muted" => s.video_muted = v == "1",
             "audio_graph" => s.audio_graph = v == "1",
             "audio_spectrum" => s.audio_spectrum = v == "1",
@@ -1042,7 +1064,7 @@ pub fn parse(text: &str) -> Settings {
             "text_font" if !v.trim().is_empty() => s.text_font = v.trim().to_string(),
             "text_font_weight" => s.text_font_weight = v.parse::<i32>().map_or(400, |w| w.clamp(100, 900)),
             "text_font_italic" => s.text_font_italic = v == "1",
-            "text_font_pt" => s.text_font_pt = v.parse::<f32>().map_or(10.5, |p| p.clamp(6.0, 96.0)),
+            "text_font_pt" => s.text_font_pt = num(v).map_or(10.5, |p| p.clamp(6.0, 96.0)),
             "text_status" => s.text_status = v != "0",
             "text_numbers" => s.text_numbers = v != "0",
             "text_spell" => s.text_spell = v != "0",
@@ -1066,7 +1088,7 @@ pub fn parse(text: &str) -> Settings {
             "scroll_speed_mouse" => s.scroll_mouse = scroll_speed(v),
             "scroll_speed_touchpad" => s.scroll_touchpad = scroll_speed(v),
             "wheel_volume" => s.wheel_volume = v.parse::<u32>().map_or(WHEEL_VOLUME, |n| n.clamp(1, WHEEL_VOLUME_MAX)),
-            "subtitle_size" => legacy_size = v.parse::<f32>().ok(),
+            "subtitle_size" => legacy_size = num(v).ok(),
             "subtitle_style" => {
                 if !styles_read {
                     s.subtitle_styles.clear();
@@ -1113,11 +1135,11 @@ pub fn parse(text: &str) -> Settings {
                     s.keybinds.push(b);
                 }
             }
-            "ui_scale" => s.ui_scale = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(UI_SCALES.0, UI_SCALES.1)),
-            "spacing" => s.spacing = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(1.0, |x| x.clamp(SPACINGS.0, SPACINGS.1)),
-            "text_size" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(TEXT_SIZE, Settings::text_size_near),
+            "ui_scale" => s.ui_scale = num(v).ok().map_or(1.0, |x| x.clamp(UI_SCALES.0, UI_SCALES.1)),
+            "spacing" => s.spacing = num(v).ok().map_or(1.0, |x| x.clamp(SPACINGS.0, SPACINGS.1)),
+            "text_size" => s.text_size = num(v).ok().map_or(TEXT_SIZE, Settings::text_size_near),
             // Before 4.0.2.0: a scale of 12 px. Left at 100 %, it takes the new default.
-            "text_scale" => s.text_size = v.parse::<f32>().ok().filter(|x| x.is_finite() && (x - 1.0).abs() > 0.001).map_or(TEXT_SIZE, |x| Settings::text_size_near(x * TEXT_BASE)),
+            "text_scale" => s.text_size = num(v).ok().filter(|x| x.is_finite() && (x - 1.0).abs() > 0.001).map_or(TEXT_SIZE, |x| Settings::text_size_near(x * TEXT_BASE)),
             "theme" => s.theme = crate::theme::ThemeId::parse(v).unwrap_or(crate::theme::ThemeId::Black),
             "theme_follow" => s.theme_follow = v != "0",
             "theme_dark" => s.theme_dark = crate::theme::ThemeId::parse(v).filter(|t| t.theme().dark).unwrap_or(crate::theme::ThemeId::Black),
@@ -1142,7 +1164,7 @@ pub fn parse(text: &str) -> Settings {
             "recents_enabled" => s.recents_enabled = v != "0",
             "recent" if !v.is_empty() && s.recents.len() < RECENT_CAPACITY => s.recents.push(PathBuf::from(v)),
             "strip_visible" => s.strip_visible = v == "1",
-            "strip_height" => s.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "strip_height" => s.strip_height = num(v).map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
             "strip_fill" => s.strip_fill = v == "1",
             "page_map" => s.page_map = v == "1",
             // Both always on: the explorer's since 2026-11-10, the strip's since 2026-12-15 (the filter narrows
@@ -1154,24 +1176,24 @@ pub fn parse(text: &str) -> Settings {
             "visited" if !v.is_empty() && s.visited.len() < HISTORY_MAX => s.visited.push(PathBuf::from(v)),
             "history_length" => s.history_len = v.parse::<usize>().map_or(HISTORY_LEN, |n| n.clamp(HISTORY_MIN, HISTORY_MAX)),
             "explorer_group" => s.explorer_group = crate::explorer::Group::parse(v).unwrap_or_default(),
-            "sidebar_width" => s.sidebar_width = v.parse::<f32>().map_or(SIDEBAR_WIDTH, |w| w.clamp(150.0, 420.0)),
+            "sidebar_width" => s.sidebar_width = num(v).map_or(SIDEBAR_WIDTH, |w| w.clamp(150.0, 420.0)),
             "sidebar_rail" => s.sidebar_rail = v == "1",
-            "sidebar_fly_width" => s.fly_width = v.parse::<f32>().map_or(FLY_WIDTH, |w| w.clamp(200.0, 640.0)),
+            "sidebar_fly_width" => s.fly_width = num(v).map_or(FLY_WIDTH, |w| w.clamp(200.0, 640.0)),
             "preview_closed" => s.preview_closed = v == "1",
             "preview_closed2" => s.preview_closed2 = v == "1",
-            "preview_h" => s.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9)),
-            "preview_w" => s.preview_w = v.parse::<f32>().map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
+            "preview_h" => s.preview_h = num(v).map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9)),
+            "preview_w" => s.preview_w = num(v).map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
             "inspector_side" => s.inspector_side = InspectorSide::parse(v),
-            "preview_w2" => s.panels2.preview_w = v.parse::<f32>().map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
+            "preview_w2" => s.panels2.preview_w = num(v).map_or(PREVIEW_W, |f| f.clamp(0.1, 0.9)),
             "inspector_side2" => s.panels2.side = InspectorSide::parse(v),
             "preview_h2" => {
-                s.panels2.preview_h = v.parse::<f32>().map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9));
+                s.panels2.preview_h = num(v).map_or(PREVIEW_H, |f| f.clamp(0.1, 0.9));
                 panels2_read = true;
             }
             "info_visible2" => s.panels2.info_visible = v == "1",
-            "info_width2" => s.panels2.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "info_width2" => s.panels2.info_width = num(v).map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "strip_visible2" => s.panels2.strip_visible = v == "1",
-            "strip_height2" => s.panels2.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "strip_height2" => s.panels2.strip_height = num(v).map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
             "viewer_window" => {
                 let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                 if n.len() == 5 && n[2] > n[0] && n[3] > n[1] {
@@ -1179,13 +1201,13 @@ pub fn parse(text: &str) -> Settings {
                 }
             }
             "viewer_info_visible" => s.viewer.info_visible = v == "1",
-            "viewer_info_width" => s.viewer.info_width = v.parse::<f32>().map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
+            "viewer_info_width" => s.viewer.info_width = num(v).map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "viewer_explorer_visible" => s.viewer.explorer_visible = v == "1",
-            "viewer_explorer_width" => s.viewer.explorer_width = v.parse::<f32>().map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, 8000.0) }),
+            "viewer_explorer_width" => s.viewer.explorer_width = num(v).map_or(0.0, |w| if w <= 0.0 { 0.0 } else { w.clamp(EXPLORER_MIN, 8000.0) }),
             "viewer_strip_visible" => s.viewer.strip_visible = v == "1",
-            "viewer_strip_height" => s.viewer.strip_height = v.parse::<f32>().map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
+            "viewer_strip_height" => s.viewer.strip_height = num(v).map_or(STRIP_HEIGHT, |h| h.clamp(STRIP_MIN, STRIP_MAX)),
             "viewer_sidebar_width" => {
-                s.viewer.sidebar_width = v.parse::<f32>().unwrap_or(SIDEBAR_WIDTH);
+                s.viewer.sidebar_width = num(v).unwrap_or(SIDEBAR_WIDTH);
                 viewer_sidebar_read = true;
             }
             "viewer_sidebar_rail" => s.viewer.sidebar_rail = v == "1",
@@ -1203,10 +1225,10 @@ pub fn parse(text: &str) -> Settings {
             "sidebar_drive_space" => s.sidebar_drive_space = v != "0",
             "histogram_folded" => s.histogram_folded = v != "0",
             "status_open" => s.status_open = v == "1",
-            "palette_height" => s.palette_height = v.parse::<f32>().ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
-            "popup_height" => s.popup_height = v.parse::<f32>().ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
-            "menu_height" => s.menu_height = v.parse::<f32>().ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
-            "palette_width" => s.palette_width = v.parse::<f32>().ok().filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0),
+            "palette_height" => s.palette_height = num(v).ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
+            "popup_height" => s.popup_height = num(v).ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
+            "menu_height" => s.menu_height = num(v).ok().filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.0),
+            "palette_width" => s.palette_width = num(v).ok().filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0),
             "taskbar_folder_icon" => s.taskbar_folder_icon = v != "0",
             "taskbar_icon" => s.taskbar_icon = TaskbarIcon::parse(v),
             "explorer_shell_items" => s.shell_menu_items = v != "0",
@@ -1257,16 +1279,16 @@ pub fn parse(text: &str) -> Settings {
             "tab_active2" => s.tab_active2 = v.parse().unwrap_or(0),
             "tab_layouts2" => s.tab_layouts2 = v.split(',').filter(|k| !k.is_empty()).take(MAX_TABS).map(|k| crate::explorer::Layout::parse(k).0).collect(),
             "split" => s.split = v.parse::<u8>().unwrap_or(0).min(2),
-            "split_share" => s.split_share = v.parse::<f32>().map_or(0.5, |f| f.clamp(0.1, 0.9)),
+            "split_share" => s.split_share = num(v).map_or(0.5, |f| f.clamp(0.1, 0.9)),
             "pane_focus" => s.pane_focus = v.parse::<u8>().unwrap_or(0).min(11),
             "pane_tree" => s.pane_tree = v.chars().filter(|c| matches!(c, '*' | 'H' | 'V' | '(' | ')' | ',' | '.' | '0'..='9')).take(200).collect(),
             "pane_preview" => {
                 let f: Vec<&str> = v.split(' ').collect();
                 // (The last two since 4.0.25.0.)
                 if let [i, closed, h, iv, iw, sv, sh, ref more @ ..] = f[..] {
-                    if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), h.parse::<f32>(), iw.parse::<f32>(), sh.parse::<f32>()) {
+                    if let (Ok(i), Ok(h), Ok(iw), Ok(sh)) = (i.parse::<u8>(), num(h), num(iw), num(sh)) {
                         if s.pane_previews.len() < 12 {
-                            let p = Panels { side: more.first().map_or_else(Default::default, |k| InspectorSide::parse(k)), preview_h: h.clamp(0.1, 0.9), preview_w: more.get(1).and_then(|w| w.parse::<f32>().ok()).map_or(PREVIEW_W, |w| w.clamp(0.1, 0.9)), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
+                            let p = Panels { side: more.first().map_or_else(Default::default, |k| InspectorSide::parse(k)), preview_h: h.clamp(0.1, 0.9), preview_w: more.get(1).and_then(|w| num(w).ok()).map_or(PREVIEW_W, |w| w.clamp(0.1, 0.9)), info_visible: iv == "1", info_width: iw.clamp(INFO_MIN, INFO_MAX), strip_visible: sv == "1", strip_height: sh.clamp(STRIP_MIN, STRIP_MAX) };
                             s.pane_previews.push((i, closed == "1", p));
                         }
                     }
@@ -1294,7 +1316,7 @@ pub fn parse(text: &str) -> Settings {
                 s.date_align = !v.contains('n');
                 s.date_24h = v.contains('h');
             }
-            "browse_share" => s.browse_share = v.parse::<f32>().map_or(0.0, |f| if (0.2..=0.95).contains(&f) { f } else { 0.0 }),
+            "browse_share" => s.browse_share = num(v).map_or(0.0, |f| if (0.2..=0.95).contains(&f) { f } else { 0.0 }),
             _ => {
                 // `favourites_order=`, `colours_order=`.
                 if let Some(i) = k.strip_suffix("_order").and_then(crate::explorer::SideSection::from_key).and_then(|x| x.tag_index()) {
@@ -1632,6 +1654,23 @@ pub fn last_saved() -> Option<Settings> {
     LAST.lock().ok().and_then(|l| l.clone())
 }
 
+static RESETS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many times Looker has been reset since it started.
+pub fn resets() -> u32 {
+    RESETS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Reset Looker: saves `s` with nothing kept from before (`save` keeps what other kinds of windows have saved, so the
+/// viewer windows' settings and the rename presets outlived it).
+pub fn reset(s: &Settings) {
+    RESETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut l) = LAST.lock() {
+        *l = Some(Settings { welcome_seen: s.welcome_seen, explorer_visible: s.explorer_visible, ..Settings::default() });
+    }
+    save(s);
+}
+
 pub fn load() -> Settings {
     let s = load_file();
     crate::keys::set(&s.keybinds);
@@ -1643,9 +1682,26 @@ pub fn load() -> Settings {
     s
 }
 
+/// The settings file is there but couldn't be read: nothing is written over it until Looker starts again.
+static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The file as text, tried for up to `tries` times 25 ms: a backup, sync or virus scan has it for a moment. Bytes that
+/// aren't text cost only their own line (they lost the whole file, found 2026-12-30).
+fn read_file(f: &std::path::Path, tries: u32) -> std::io::Result<String> {
+    let mut n = 1;
+    loop {
+        match std::fs::read(f) {
+            Ok(b) => return Ok(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || n >= tries => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+        n += 1;
+    }
+}
+
 fn load_file() -> Settings {
     let Some(f) = file() else { return Settings::default() };
-    match std::fs::read_to_string(&f) {
+    match read_file(&f, 40) {
         Ok(t) => parse(&t),
         // First launch: carry the C# app's preferences over when running as its package (same identity).
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy_store() {
@@ -1658,7 +1714,11 @@ fn load_file() -> Settings {
             }
             None => Settings::default(),
         },
-        Err(_) => Settings::default(),
+        Err(e) => {
+            crate::trace::mark(format!("settings can't be read, nothing is saved over them: {e}"));
+            UNREAD.store(true, std::sync::atomic::Ordering::Relaxed);
+            Settings::default()
+        }
     }
 }
 
@@ -1847,19 +1907,42 @@ pub fn flush() {
 }
 
 fn write_file(f: &std::path::Path, s: &Settings) {
+    if UNREAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::app::multi::settings_trouble(crate::app::multi::UNREAD);
+    }
+    // (Tried again for a moment: something else can have the old file open.)
+    let mut r = write_once(f, s);
+    for _ in 0..5 {
+        if r.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        r = write_once(f, s);
+    }
+    if let Err(e) = r {
+        crate::trace::mark(format!("settings not saved: {e}"));
+        crate::app::multi::settings_trouble(crate::app::multi::UNSAVED);
+    }
+}
+
+/// Write-then-rename so a crash mid-write never leaves a half file, on disk before it takes the old one's place so a
+/// power cut doesn't leave an empty one.
+fn write_once(f: &std::path::Path, s: &Settings) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(dir) = f.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    // Write-then-rename so a crash mid-write never leaves a half file.
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, format(s)).is_ok() {
-        let _ = std::fs::rename(&tmp, f);
-    }
+    let mut t = std::fs::File::create(&tmp)?;
+    t.write_all(format(s).as_bytes())?;
+    t.sync_all()?;
+    drop(t);
+    std::fs::rename(&tmp, f)
 }
 
 /// A row order line (`cloud_order=` and the like): place keys separated by `|` (no path has one).
 fn order_list(v: &str) -> Vec<String> {
-    v.split('|').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect()
+    v.split('|').map(str::trim_ascii).filter(|k| !k.is_empty()).map(String::from).collect()
 }
 
 #[cfg(test)]
@@ -1880,6 +1963,53 @@ mod tests {
         assert!(s.folder_moved(std::path::Path::new(r"F:\Work"), std::path::Path::new(r"F:\Projects")));
         assert_eq!(s.sidebar_added, [r"places:F:\Projects", r"cloud:F:\Other"]);
         assert_eq!(s.places_order, [r"C:\Users\me\Desktop", r"F:\Projects"]);
+    }
+
+    /// The start folder, the recent files and a hidden row in the sidebar follow a renamed folder too.
+    #[test]
+    fn everything_follows_a_renamed_folder() {
+        let mut s = Settings { start_folder: Some(r"F:\Work\Now".into()), recents: vec![r"F:\Work\a.jpg".into(), r"F:\Workshop\b.jpg".into()], sidebar_hidden: vec![r"cloud:F:\Work".into(), "places:::pc".into()], ..Settings::default() };
+        assert!(s.folder_moved(std::path::Path::new(r"F:\Work"), std::path::Path::new(r"F:\Projects")));
+        assert_eq!(s.start_folder, Some(r"F:\Projects\Now".into()));
+        assert_eq!(s.recents, [PathBuf::from(r"F:\Projects\a.jpg"), PathBuf::from(r"F:\Workshop\b.jpg")]);
+        assert_eq!(s.sidebar_hidden, [r"cloud:F:\Projects", "places:::pc"]);
+    }
+
+    /// One byte that isn't text costs its line, not the file; a file something else has open is an error, not defaults.
+    #[test]
+    fn a_damaged_or_locked_file_is_not_an_empty_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::env::temp_dir().join(format!("looker-settings-{}.txt", std::process::id()));
+        std::fs::write(&f, b"bookmark=F:\\Work\ntab=F:\\\xFFx\nbookmark=F:\\Other\n").unwrap();
+        assert_eq!(parse(&read_file(&f, 1).unwrap()).bookmarks, [PathBuf::from(r"F:\Work"), PathBuf::from(r"F:\Other")]);
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert!(read_file(&f, 2).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound));
+        let from = f.clone();
+        let later = std::thread::spawn(move || read_file(&from, 40));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+        assert!(later.join().unwrap().is_ok());
+        let s = Settings { bookmarks: vec![r"F:\New".into()], ..Settings::default() };
+        write_once(&f, &s).unwrap();
+        assert_eq!(parse(&read_file(&f, 1).unwrap()).bookmarks, s.bookmarks);
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn odd_numbers_and_spaces() {
+        let s = parse("info_width=NaN\npreview_h=inf\nui_scale=nan\ntab=F:\\Wide\u{3000}\nbookmark=F:\\No-break\u{A0}\r\n");
+        assert_eq!((s.info_width, s.preview_h, s.ui_scale), (INFO_WIDTH, PREVIEW_H, 1.0));
+        assert_eq!(s.tabs, ["F:\\Wide\u{3000}"]);
+        assert_eq!(s.bookmarks, [PathBuf::from("F:\\No-break\u{A0}")]);
+    }
+
+    #[test]
+    fn a_pick_follows_its_preset() {
+        let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(Settings::pick_after(&v("a b c"), 1, &v("c b a")), Some(1));
+        assert_eq!(Settings::pick_after(&v("a b c"), 2, &v("b c")), Some(1));
+        assert_eq!(Settings::pick_after(&v("a b c"), 1, &v("a x c")), Some(1), "renamed there");
+        assert_eq!(Settings::pick_after(&v("a b c"), 1, &v("a c")), None, "deleted there");
     }
 
     /// Quick access's pins go in after the bookmarks already there, in their order, once each, without the Places.

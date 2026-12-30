@@ -140,15 +140,24 @@ fn appinstaller_version(xml: &str) -> Option<[u16; 4]> {
     Some(v)
 }
 
+/// The arguments last registered for a restart after a crash (`App::update_restart`), None when there's none.
+pub static RESTART: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// An update is being installed: the restart registration is its own.
+static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn installing() -> bool {
+    INSTALLING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Installs the update from the `.appinstaller` now, on a worker thread. Windows closes Looker to do it and
-/// starts it again (on `reopen`, the photo that was up) through the restart registration; a failure is posted
+/// starts it again (with `args`: on what was up) through the restart registration; a failure is posted
 /// as [`UpdateStatus::Failed`].
-pub fn install_update(hwnd: HWND, reopen: Option<&std::path::Path>) {
+pub fn install_update(hwnd: HWND, args: String) {
     use windows::Management::Deployment::{AddPackageByAppInstallerOptions, PackageManager, PackageVolume};
     use windows::Win32::System::Recovery::{RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart, UnregisterApplicationRestart};
     let Some(uri) = appinstaller_uri() else { return };
-    let args = reopen.map(|p| format!("\"{}\"", p.display())).unwrap_or_default();
     let h = hwnd.0 as isize;
+    INSTALLING.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = std::thread::Builder::new().name("appinstaller".into()).spawn(move || {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -166,6 +175,11 @@ pub fn install_update(hwnd: HWND, reopen: Option<&std::path::Path>) {
         crate::trace::mark(format!("appinstaller update: {done:?}"));
         unsafe {
             let _ = UnregisterApplicationRestart();
+            // (The one for a crash is registered again.)
+            if let Ok(mut last) = RESTART.lock() {
+                *last = None;
+            }
+            INSTALLING.store(false, std::sync::atomic::Ordering::Relaxed);
             let _ = PostMessageW(Some(HWND(h as _)), WM_UPDATE_STATUS, WPARAM(UpdateStatus::Failed as usize), LPARAM(0));
         }
     });

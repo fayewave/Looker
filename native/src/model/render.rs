@@ -1,12 +1,14 @@
 //! Drawing a [`Mesh`] with Direct3D 11: one vertex/pixel shader pair (compiled once per process by the inbox
 //! `d3dcompiler_47.dll`), Blinn-Phong lighting from a key and a fill light that follow the camera, two-sided
-//! (OBJ windings are unreliable), 4x MSAA, opaque parts first and transparent ones blended after them.
+//! (OBJ windings are unreliable) unless the material says otherwise, 4x MSAA, opaque parts first and transparent ones
+//! blended after them.
 //!
 //! The same renderer serves the window's live view (on its device, into a texture Direct2D then draws: sRGB
 //! for an SDR swap chain, scRGB values at SDR white's level for an FP16 one) and the decode pool's stills (on a
 //! WARP device of the worker thread, read back into pixels).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -34,20 +36,27 @@ cbuffer Material : register(b1) {
     float4 ks_ns;
     float4 ke;
     float4 flags; // x: diffuse map, y: emission map, z: cut out below this alpha, w: blended
+    float4 kd_u; // the maps' own coordinates (x, y, 1) are dotted with these
+    float4 kd_v;
+    float4 ke_u;
+    float4 ke_v;
 };
 Texture2D kd_map : register(t0);
 Texture2D ke_map : register(t1);
 SamplerState samp : register(s0);
 
-struct VSIn { float3 pos : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD; float3 col : COLOR; };
-struct PSIn { float4 pos : SV_Position; float3 world : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD; float3 col : COLOR; };
+struct VSIn { float3 pos : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR; float2 uv_ke : TEXCOORD1; };
+struct PSIn { float4 pos : SV_Position; float3 world : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD0; float4 col : COLOR; float2 uv_ke : TEXCOORD1; };
 
 PSIn vs(VSIn i) {
     PSIn o;
     o.pos = mul(float4(i.pos, 1), view_proj);
     o.world = i.pos;
     o.n = i.n;
-    o.uv = float2(i.uv.x, 1 - i.uv.y);
+    float3 kd = float3(i.uv.x, 1 - i.uv.y, 1);
+    float3 glow = float3(i.uv_ke.x, 1 - i.uv_ke.y, 1);
+    o.uv = float2(dot(kd, kd_u.xyz), dot(kd, kd_v.xyz));
+    o.uv_ke = float2(dot(glow, ke_u.xyz), dot(glow, ke_v.xyz));
     o.col = i.col;
     return o;
 }
@@ -63,17 +72,23 @@ float4 ps(PSIn i) : SV_Target {
     float3 v = normalize(eye.xyz - i.world);
     float3 n = normalize(i.n);
     if (dot(n, v) < 0) n = -n;
-    float3 base = kd_d.rgb * i.col;
+    float3 base = kd_d.rgb * i.col.rgb;
     float alpha = kd_d.a;
+    // The map's and the corners' alpha count only where the material says so (an opaque glTF ignores them).
+    bool through = flags.z > 0 || flags.w > 0;
+    float seen = through ? 1 - i.col.a : 1;
     if (flags.x > 0) {
         float4 t = kd_map.Sample(samp, i.uv);
-        base *= t.rgb / max(t.a, 1e-4);
-        // The map's alpha counts only where the material says so (an opaque glTF ignores it).
-        if (flags.z > 0 || flags.w > 0) alpha *= t.a;
+        // (Such a map comes multiplied by its alpha, so that clear texels don't bleed: `Image::multiplied`.)
+        base *= through ? t.rgb / max(t.a, 1e-4) : t.rgb;
+        if (through) seen *= t.a;
     }
     if (flags.z > 0) {
-        if (alpha < flags.z) discard;
-        alpha = kd_d.a;
+        if (seen < flags.z) discard;
+    } else {
+        alpha *= seen;
+        // Nothing to see, so nothing to hide what's behind it either (this runs for the depth alone too).
+        if (alpha < 0.002) discard;
     }
     float hemi = lerp(0.05, 0.16, dot(n, up_out.xyz) * 0.5 + 0.5);
     float lit = saturate(dot(n, key.xyz));
@@ -81,7 +96,7 @@ float4 ps(PSIn i) : SV_Target {
     float3 h = normalize(key.xyz + v);
     float3 spec = ks_ns.rgb * pow(saturate(dot(n, h)), ks_ns.w) * (lit > 0 ? 1 : 0);
     float3 glow = ke.rgb;
-    if (flags.y > 0) glow = (any(ke.rgb > 0) ? ke.rgb : float3(1, 1, 1)) * ke_map.Sample(samp, i.uv).rgb;
+    if (flags.y > 0) glow *= ke_map.Sample(samp, i.uv_ke).rgb;
     float3 c = base * diffuse + spec + glow;
     c = up_out.w > 0 ? c * up_out.w : encode(c);
     return float4(c * alpha, alpha);
@@ -239,9 +254,11 @@ impl Camera {
         let (back, right, up) = self.axes();
         let dist = self.distance(mesh, aspect);
         let eye = std::array::from_fn(|i| target[i] + back[i] * dist);
-        // Deep enough for the floor's far corners (it reaches about 2.8 radii out).
-        let near = (dist - r * 3.5).max(r * 0.01);
-        let far = dist + r * 3.5;
+        // Deep enough for the floor's far corners (it reaches about 2.8 radii out) around the model, which a sideways
+        // pan and a turn put nearer or farther than the orbit centre; and for the centre's cross.
+        let model = dist + dot(self.pan, back);
+        let near = (model - r * 3.5).min(dist * 0.95).max(r * 0.01);
+        let far = (model + r * 3.5).max(dist * 1.05);
         let f = 1.0 / (Self::fovy(aspect) / 2.0).tan();
         let a = far / (near - far);
         let b = near * far / (near - far);
@@ -316,6 +333,8 @@ pub struct Renderer {
     material_cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
+    /// Leaves out what faces away.
+    one_sided: ID3D11RasterizerState,
     opaque: ID3D11BlendState,
     blend: ID3D11BlendState,
     /// Depth only (no colour): the pre-pass that keeps only the nearest transparent surface.
@@ -335,15 +354,18 @@ pub struct Pivot {
 }
 
 struct GpuMaterial {
-    consts: [f32; 16],
+    consts: [f32; 32],
     kd: Option<ID3D11ShaderResourceView>,
     ke: Option<ID3D11ShaderResourceView>,
     transparent: bool,
+    one_sided: bool,
 }
 
 /// A mesh's buffers and textures on one device.
 pub struct GpuMesh {
     vb: ID3D11Buffer,
+    /// The emission maps' coordinates, when they aren't the vertices' own.
+    uv_ke: Option<ID3D11Buffer>,
     ib: ID3D11Buffer,
     parts: Vec<super::Part>,
     materials: Vec<GpuMaterial>,
@@ -361,7 +383,8 @@ pub struct Target {
 }
 
 fn buffer(device: &ID3D11Device, bind: D3D11_BIND_FLAG, bytes: &[u8]) -> Result<ID3D11Buffer, String> {
-    let desc = D3D11_BUFFER_DESC { ByteWidth: bytes.len() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: bind.0 as u32, ..Default::default() };
+    let size = u32::try_from(bytes.len()).map_err(|_| "the model is too big")?;
+    let desc = D3D11_BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: bind.0 as u32, ..Default::default() };
     let data = D3D11_SUBRESOURCE_DATA { pSysMem: bytes.as_ptr() as _, ..Default::default() };
     let mut b = None;
     unsafe { device.CreateBuffer(&desc, Some(&data), Some(&mut b)) }.map_err(err)?;
@@ -381,25 +404,27 @@ impl Renderer {
             device.CreateVertexShader(vs_code, None, Some(&mut vs)).map_err(err)?;
             let mut ps = None;
             device.CreatePixelShader(ps_code, None, Some(&mut ps)).map_err(err)?;
-            let element = |name: PCSTR, format: DXGI_FORMAT, offset: u32| D3D11_INPUT_ELEMENT_DESC {
+            // (`slot` 1 has the emission maps' coordinates alone.)
+            let element = |name: PCSTR, slot: u32, format: DXGI_FORMAT, offset: u32| D3D11_INPUT_ELEMENT_DESC {
                 SemanticName: name,
-                SemanticIndex: 0,
+                SemanticIndex: slot,
                 Format: format,
-                InputSlot: 0,
+                InputSlot: slot,
                 AlignedByteOffset: offset,
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             };
             let elements = [
-                element(s!("POSITION"), DXGI_FORMAT_R32G32B32_FLOAT, 0),
-                element(s!("NORMAL"), DXGI_FORMAT_R32G32B32_FLOAT, 12),
-                element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 24),
-                element(s!("COLOR"), DXGI_FORMAT_R32G32B32_FLOAT, 32),
+                element(s!("POSITION"), 0, DXGI_FORMAT_R32G32B32_FLOAT, 0),
+                element(s!("NORMAL"), 0, DXGI_FORMAT_R32G32B32_FLOAT, 12),
+                element(s!("TEXCOORD"), 0, DXGI_FORMAT_R32G32_FLOAT, UV_AT),
+                element(s!("COLOR"), 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 32),
+                element(s!("TEXCOORD"), 1, DXGI_FORMAT_R32G32_FLOAT, 0),
             ];
             let mut layout = None;
             device.CreateInputLayout(&elements, vs_code, Some(&mut layout)).map_err(err)?;
             let frame_cb = buffer(device, D3D11_BIND_CONSTANT_BUFFER, &[0u8; 128])?;
-            let material_cb = buffer(device, D3D11_BIND_CONSTANT_BUFFER, &[0u8; 64])?;
+            let material_cb = buffer(device, D3D11_BIND_CONSTANT_BUFFER, &[0u8; 128])?;
             let sd = D3D11_SAMPLER_DESC {
                 Filter: D3D11_FILTER_ANISOTROPIC,
                 AddressU: D3D11_TEXTURE_ADDRESS_WRAP,
@@ -421,6 +446,9 @@ impl Renderer {
             };
             let mut raster = None;
             device.CreateRasterizerState(&rd, Some(&mut raster)).map_err(err)?;
+            let rd = D3D11_RASTERIZER_DESC { CullMode: D3D11_CULL_BACK, FrontCounterClockwise: true.into(), ..rd };
+            let mut one_sided = None;
+            device.CreateRasterizerState(&rd, Some(&mut one_sided)).map_err(err)?;
             let blend_state = |on: bool, mask: u8| -> Result<ID3D11BlendState, String> {
                 let mut d = D3D11_BLEND_DESC::default();
                 d.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
@@ -459,6 +487,7 @@ impl Renderer {
                 material_cb,
                 sampler: sampler.unwrap(),
                 raster: raster.unwrap(),
+                one_sided: one_sided.unwrap(),
                 opaque: blend_state(false, D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8)?,
                 blend: blend_state(true, D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8)?,
                 no_colour: blend_state(false, 0)?,
@@ -469,7 +498,8 @@ impl Renderer {
         }
     }
 
-    fn texture(&self, img: &Image) -> Result<ID3D11ShaderResourceView, String> {
+    /// `pixels`: the image's, or those multiplied by its alpha.
+    fn texture(&self, img: &Image, pixels: &[u8]) -> Result<ID3D11ShaderResourceView, String> {
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC {
                 Width: img.width,
@@ -486,7 +516,7 @@ impl Renderer {
             let mut tex = None;
             if self.device.CreateTexture2D(&desc, None, Some(&mut tex)).is_ok() {
                 let tex = tex.unwrap();
-                self.ctx.UpdateSubresource(&tex, 0, None, img.pixels.as_ptr() as _, img.width * 4, 0);
+                self.ctx.UpdateSubresource(&tex, 0, None, pixels.as_ptr() as _, img.width * 4, 0);
                 let mut srv = None;
                 self.device.CreateShaderResourceView(&tex, None, Some(&mut srv)).map_err(err)?;
                 let srv = srv.unwrap();
@@ -497,7 +527,7 @@ impl Renderer {
             desc.MipLevels = 1;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
             desc.MiscFlags = 0;
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: img.pixels.as_ptr() as _, SysMemPitch: img.width * 4, SysMemSlicePitch: 0 };
+            let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr() as _, SysMemPitch: img.width * 4, SysMemSlicePitch: 0 };
             let mut tex = None;
             self.device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)).map_err(err)?;
             let mut srv = None;
@@ -509,32 +539,40 @@ impl Renderer {
     pub fn upload(&self, mesh: &Mesh) -> Result<GpuMesh, String> {
         let vb = buffer(&self.device, D3D11_BIND_VERTEX_BUFFER, as_bytes(&mesh.vertices))?;
         let ib = buffer(&self.device, D3D11_BIND_INDEX_BUFFER, as_bytes(&mesh.indices))?;
-        let mut cache: Vec<(*const Image, ID3D11ShaderResourceView)> = Vec::new();
-        let mut srv = |img: &Option<Arc<Image>>| -> Option<ID3D11ShaderResourceView> {
+        let uv_ke = if mesh.uv_ke.is_empty() { None } else { Some(buffer(&self.device, D3D11_BIND_VERTEX_BUFFER, as_bytes(&mesh.uv_ke))?) };
+        let mut cache: HashMap<(*const Image, bool), ID3D11ShaderResourceView> = HashMap::new();
+        // `through`: for a material whose alpha counts. (One image may be used both ways.)
+        let mut srv = |img: &Option<Arc<Image>>, through: bool| -> Option<ID3D11ShaderResourceView> {
             let img = img.as_ref()?;
-            let key = Arc::as_ptr(img);
-            if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
+            let through = through && img.clear();
+            let key = (Arc::as_ptr(img), through);
+            if let Some(v) = cache.get(&key) {
                 return Some(v.clone());
             }
-            let v = self.texture(img).map_err(|e| crate::trace::mark(format!("model: texture upload failed: {e}"))).ok()?;
-            cache.push((key, v.clone()));
+            let v = if through { self.texture(img, &img.multiplied()) } else { self.texture(img, &img.pixels) };
+            let v = v.map_err(|e| crate::trace::mark(format!("model: texture upload failed: {e}"))).ok()?;
+            cache.insert(key, v.clone());
             Some(v)
         };
         let materials = mesh
             .materials
             .iter()
             .map(|m| {
-                let kd = srv(&m.map_kd);
-                let ke = srv(&m.map_ke);
+                let kd = srv(&m.map_kd, m.cutout || m.blend);
+                let ke = srv(&m.map_ke, false);
                 let flag = |b: bool| if b { 1.0 } else { 0.0 };
-                let consts = [
+                let mut consts = [0.0; 32];
+                consts[..16].copy_from_slice(&[
                     m.kd[0], m.kd[1], m.kd[2], m.d, m.ks[0], m.ks[1], m.ks[2], m.ns, m.ke[0], m.ke[1], m.ke[2], 0.0,
-                    flag(kd.is_some()), flag(ke.is_some()), if m.cutout && kd.is_some() { m.cutoff.max(1e-3) } else { 0.0 }, flag(m.blend),
-                ];
-                GpuMaterial { consts, kd, ke, transparent: m.transparent() }
+                    flag(kd.is_some()), flag(ke.is_some()), if m.cutout { m.cutoff.max(1e-3) } else { 0.0 }, flag(m.blend),
+                ]);
+                for (row, k) in [&m.place_kd[..3], &m.place_kd[3..], &m.place_ke[..3], &m.place_ke[3..]].iter().zip(4..) {
+                    consts[k * 4..k * 4 + 3].copy_from_slice(row);
+                }
+                GpuMaterial { consts, kd, ke, transparent: m.transparent(), one_sided: m.one_sided }
             })
             .collect();
-        Ok(GpuMesh { vb, ib, parts: mesh.parts.clone(), materials })
+        Ok(GpuMesh { vb, uv_ke, ib, parts: mesh.parts.clone(), materials })
     }
 
     /// A target of `width × height` pixels in `format` (B8G8R8A8_UNORM or R16G16B16A16_FLOAT).
@@ -614,7 +652,9 @@ impl Renderer {
             ctx.RSSetState(&self.raster);
             ctx.IASetInputLayout(&self.layout);
             let stride = std::mem::size_of::<Vertex>() as u32;
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(gpu.vb.clone())), Some(&stride), Some(&0));
+            let (own, own_stride, own_at) = gpu.uv_ke.as_ref().map_or((&gpu.vb, stride, UV_AT), |b| (b, 8, 0));
+            let (buffers, strides, offsets) = ([Some(gpu.vb.clone()), Some(own.clone())], [stride, own_stride], [0, own_at]);
+            ctx.IASetVertexBuffers(0, 2, Some(buffers.as_ptr()), Some(strides.as_ptr()), Some(offsets.as_ptr()));
             ctx.IASetIndexBuffer(&gpu.ib, DXGI_FORMAT_R32_UINT, 0);
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
@@ -635,11 +675,13 @@ impl Renderer {
                     if m.transparent != transparent {
                         continue;
                     }
+                    ctx.RSSetState(if m.one_sided { &self.one_sided } else { &self.raster });
                     ctx.UpdateSubresource(&self.material_cb, 0, None, m.consts.as_ptr() as _, 0, 0);
                     ctx.PSSetShaderResources(0, Some(&[m.kd.clone(), m.ke.clone()]));
                     ctx.DrawIndexed(p.count, p.start, 0);
                 }
             }
+            ctx.RSSetState(&self.raster);
             // The floor and, while the orbit centre moves, the depth guides: lines, behind the model where it hides
             // them (they go before the transparent parts would matter: over everything opaque, depth-tested).
             let guides = pivot.map_or(0.0, |p| p.alpha);
@@ -660,6 +702,14 @@ impl Renderer {
     }
 }
 
+/// Where a vertex's texture coordinates start.
+const UV_AT: u32 = std::mem::offset_of!(Vertex, uv) as u32;
+
+/// The constants of a material without maps.
+fn plain(head: [f32; 16]) -> [f32; 32] {
+    std::array::from_fn(|i| head.get(i).copied().unwrap_or(0.0))
+}
+
 /// A round step for the floor's grid near `want` (1, 2 or 5 times a power of ten), so its squares are tidy units.
 fn grid_step(want: f32) -> f32 {
     let p = 10f32.powf(want.max(1e-6).log10().floor());
@@ -673,7 +723,7 @@ impl Renderer {
         if points.len() < 2 || alpha <= 0.0 {
             return;
         }
-        let verts: Vec<Vertex> = points.iter().map(|&pos| Vertex { pos, normal: [0.0, 1.0, 0.0], uv: [0.0; 2], colour: [1.0; 3] }).collect();
+        let verts: Vec<Vertex> = points.iter().map(|&pos| Vertex { pos, normal: [0.0, 1.0, 0.0], colour: [1.0; 3], ..Default::default() }).collect();
         let Ok(vb) = buffer(&self.device, D3D11_BIND_VERTEX_BUFFER, as_bytes(&verts)) else { return };
         unsafe {
             let ctx = &self.ctx;
@@ -687,7 +737,7 @@ impl Renderer {
                 if a <= 0.0 {
                     continue;
                 }
-                let consts = [0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, 1.0, colour[0], colour[1], colour[2], 0.0, 0.0, 0.0, 0.0, 0.0];
+                let consts = plain([0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, 1.0, colour[0], colour[1], colour[2], 0.0, 0.0, 0.0, 0.0, 0.0]);
                 ctx.UpdateSubresource(&self.material_cb, 0, None, consts.as_ptr() as _, 0, 0);
                 ctx.OMSetDepthStencilState(depth, 0);
                 ctx.Draw(verts.len() as u32, 0);
@@ -768,7 +818,7 @@ impl Renderer {
                         normal[f] = if side == 1 { 1.0 } else { -1.0 };
                         let quad = [at(0, 0), at(1, 0), at(1, 1), at(0, 0), at(1, 1), at(0, 1)];
                         for k in quad {
-                            verts.push(Vertex { pos: corner(k), normal, uv: [0.0; 2], colour: [1.0; 3] });
+                            verts.push(Vertex { pos: corner(k), normal, colour: [1.0; 3], ..Default::default() });
                         }
                     }
                 }
@@ -778,7 +828,7 @@ impl Renderer {
                 ctx.PSSetShaderResources(0, Some(&[None, None]));
                 let col = COLOURS[axis];
                 for (depth, alpha) in [(&self.depth_read, p.alpha), (&self.depth_behind, p.alpha * 0.3)] {
-                    let consts = [col[0], col[1], col[2], alpha, 0.0, 0.0, 0.0, 1.0, col[0] * 0.45, col[1] * 0.45, col[2] * 0.45, 0.0, 0.0, 0.0, 0.0, 1.0];
+                    let consts = plain([col[0], col[1], col[2], alpha, 0.0, 0.0, 0.0, 1.0, col[0] * 0.45, col[1] * 0.45, col[2] * 0.45, 0.0, 0.0, 0.0, 0.0, 1.0]);
                     ctx.UpdateSubresource(&self.material_cb, 0, None, consts.as_ptr() as _, 0, 0);
                     ctx.OMSetBlendState(&self.blend, None, u32::MAX);
                     ctx.OMSetDepthStencilState(depth, 0);
@@ -880,7 +930,7 @@ mod tests {
     use super::*;
 
     fn mesh(min: [f32; 3], max: [f32; 3]) -> Mesh {
-        Mesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::new(), materials: Vec::new(), min, max }
+        Mesh { vertices: Vec::new(), indices: Vec::new(), parts: Vec::new(), materials: Vec::new(), uv_ke: Vec::new(), min, max }
     }
 
     fn project(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
@@ -943,5 +993,93 @@ mod tests {
         assert!(c.pitch < 89.5f32.to_radians());
         c.orbit(0.0, -20_000.0);
         assert!(c.pitch > -89.5f32.to_radians());
+    }
+
+    #[test]
+    fn a_model_panned_aside_and_turned_stays_in_depth() {
+        let m = mesh([-1.0; 3], [1.0; 3]);
+        for zoom in [0.2, 1.0, 4.0, 50.0] {
+            let mut c = Camera { zoom, ..Default::default() };
+            c.pan_by(&m, 700.0, 0.0, 800.0, 600.0);
+            for _ in 0..12 {
+                c.orbit(105.0, 0.0);
+                let e = c.eye(&m, &Place::whole(800, 600));
+                // What's in front of the eye is between the near and far planes.
+                let front = dot(std::array::from_fn(|i| e.eye[i] - m.centre()[i]), e.back);
+                let z = project(&e.view_proj, m.centre())[2];
+                assert!(front < m.radius() * 0.02 || (0.0..=1.0).contains(&z), "zoom {zoom}: {z}");
+            }
+        }
+    }
+
+    use crate::model::gltf::tests::Build;
+    use crate::model::tests::{folder, wic};
+
+    /// The middle pixel (blue, green, red, alpha) of a thumbnail of squares facing +Z: each its distance along Z and its
+    /// material (JSON), with a texture of one RGBA colour, a colour at every corner, and `flip` for their backs.
+    fn middle(name: &str, texel: [u8; 4], squares: &[(f32, serde_json::Value)], colour: Option<[f32; 4]>, flip: bool) -> [u8; 4] {
+        use serde_json::{Value, json};
+        let dir = folder(&format!("render-{name}"));
+        image::save_buffer(dir.join("t.png"), &texel, 1, 1, image::ExtendedColorType::Rgba8).unwrap();
+        let mut b = Build::default();
+        let mut prims: Vec<Value> = Vec::new();
+        for (i, (z, _)) in squares.iter().enumerate() {
+            let z = *z;
+            let (l, r) = if flip { (1.0, -1.0) } else { (-1.0, 1.0) };
+            let pos = b.floats("VEC3", &[l, -1.0, z, r, -1.0, z, r, 1.0, z, l, -1.0, z, r, 1.0, z, l, 1.0, z]);
+            let mut a = json!({"POSITION": pos, "TEXCOORD_0": b.floats("VEC2", &[0.5; 12])});
+            if let Some(c) = colour {
+                a["COLOR_0"] = b.floats("VEC4", &c.repeat(6)).into();
+            }
+            prims.push(json!({"material": i, "attributes": a}));
+        }
+        let materials: Vec<Value> = squares.iter().map(|s| s.1.clone()).collect();
+        let doc = json!({"nodes": [{"mesh": 0}], "meshes": [{"primitives": prims}], "materials": materials, "textures": [{"source": 0}], "images": [{"uri": "t.png"}]});
+        let path = dir.join("m.glb");
+        std::fs::write(&path, b.glb(doc)).unwrap();
+        let d = still(&wic(), &path, 256, 256).unwrap();
+        let at = (d.height / 2 * d.width + d.width / 2) as usize * 4;
+        d.frames[0].pixels[at..at + 4].try_into().unwrap()
+    }
+
+    fn textured(mode: &str) -> serde_json::Value {
+        serde_json::json!({"alphaMode": mode, "doubleSided": true, "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0}})
+    }
+
+    #[test]
+    fn alpha_counts_only_where_the_material_says() {
+        // An opaque one is the same whatever its map's alpha.
+        let solid = middle("alpha", [200, 200, 200, 255], &[(0.0, textured("OPAQUE"))], None, false);
+        assert_eq!(solid[3], 255);
+        for a in [128, 14, 0] {
+            assert_eq!(middle("alpha", [200, 200, 200, a], &[(0.0, textured("OPAQUE"))], None, false), solid, "alpha {a}");
+        }
+        // A blended one is the same colour, that much of it. (Stills are premultiplied.)
+        let half = middle("alpha", [200, 200, 200, 128], &[(0.0, textured("BLEND"))], None, false);
+        assert!(half[3].abs_diff(128) <= 1 && half[0].abs_diff((solid[0] as f32 * 0.5) as u8) <= 2, "{half:?} of {solid:?}");
+        // The corners' alpha counts with it, for a cut-out too, with a map or without.
+        let quarter = middle("alpha", [200, 200, 200, 128], &[(0.0, textured("BLEND"))], Some([1.0, 1.0, 1.0, 0.5]), false);
+        assert!(quarter[3].abs_diff(64) <= 1, "{quarter:?}");
+        assert_eq!(middle("alpha", [200, 200, 200, 255], &[(0.0, textured("MASK"))], Some([1.0, 1.0, 1.0, 0.4]), false), [0; 4]);
+        let bare = |alpha: f32| serde_json::json!({"alphaMode": "MASK", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, alpha]}});
+        assert_eq!(middle("alpha", [0; 4], &[(0.0, bare(0.4))], None, false), [0; 4]);
+        assert_eq!(middle("alpha", [0; 4], &[(0.0, bare(0.6))], None, false)[3], 255);
+    }
+
+    #[test]
+    fn a_clear_texel_hides_nothing_behind_it() {
+        let red = serde_json::json!({"alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 0.8], "metallicFactor": 0}});
+        let alone = middle("behind", [255, 255, 255, 0], &[(0.0, red.clone())], None, false);
+        assert!(alone[3] > 200 && alone[2] > 100, "{alone:?}");
+        let behind = middle("behind", [255, 255, 255, 0], &[(0.1, textured("BLEND")), (0.0, red)], None, false);
+        assert!(behind[3].abs_diff(alone[3]) <= 1 && behind[2].abs_diff(alone[2]) <= 6, "{behind:?} {alone:?}");
+    }
+
+    #[test]
+    fn a_back_shows_only_when_the_material_says_so() {
+        let sides = |double: bool| serde_json::json!({"doubleSided": double});
+        assert_eq!(middle("sides", [0; 4], &[(0.0, sides(false))], None, false)[3], 255);
+        assert_eq!(middle("sides", [0; 4], &[(0.0, sides(false))], None, true)[3], 0);
+        assert_eq!(middle("sides", [0; 4], &[(0.0, sides(true))], None, true)[3], 255);
     }
 }

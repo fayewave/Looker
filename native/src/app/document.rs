@@ -12,6 +12,15 @@ use crate::viewer::Entry;
 
 /// A page not rendered yet: a blank sheet.
 const PAPER: u32 = 0xFFFFFF;
+/// How many times a page that can't be drawn is asked for while the file stays open.
+const PAGE_TRIES: u8 = 2;
+
+/// A page couldn't be drawn. True to ask for it once more: the file may have been held by another program, or its host gone.
+fn page_failed_again(failed: &mut std::collections::HashMap<(Key, usize), u8>, key: Key, page: usize) -> bool {
+    let n = failed.entry((key, page)).or_default();
+    *n += 1;
+    *n < PAGE_TRIES
+}
 
 /// The toolbar's page count while a page number is being typed in it.
 pub(super) struct PageEntry {
@@ -83,6 +92,11 @@ impl App {
         }
     }
 
+    /// Whether page `i` of the file is asked for no more.
+    pub(super) fn page_given_up(&self, key: &Key, i: usize) -> bool {
+        self.page_failed.get(&(key.clone(), i)).is_some_and(|&n| n >= PAGE_TRIES)
+    }
+
     pub(super) fn on_pages_rendered(&mut self) {
         let Some(g) = self.gfx.as_ref() else { return };
         let mut redraw = false;
@@ -103,9 +117,7 @@ impl App {
                             redraw = true;
                         }
                     }
-                    Err(_) => {
-                        self.page_failed.insert((r.key, r.page));
-                    }
+                    Err(_) => redraw |= page_failed_again(&mut self.page_failed, r.key, r.page),
                 }
                 continue;
             }
@@ -117,10 +129,8 @@ impl App {
                         redraw = true;
                     }
                 }
-                // Not asked for again by every frame; a later visit to the file (new decode) may retry.
-                Err(_) => {
-                    self.page_failed.insert((r.key, r.page));
-                }
+                // Not asked for again by every frame; a later visit to the file tries again (`current_changed`).
+                Err(_) => redraw |= page_failed_again(&mut self.page_failed, r.key, r.page),
             }
         }
         if let Some((key, why)) = crashed {
@@ -159,7 +169,7 @@ impl App {
                         Some(b) => g.draw_photo(&b, r, 1.0, true),
                         None => g.fill(r, g.photo_rgb(PAPER)),
                     }
-                    if !self.page_failed.contains(&(e.key.clone(), i)) {
+                    if !self.page_given_up(&e.key, i) {
                         let (w, h) = e.page_pixels(i);
                         wanted.push(Request { key: e.key.clone(), page: i, w, h, thumb: false });
                     }

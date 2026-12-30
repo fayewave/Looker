@@ -455,6 +455,7 @@ impl App {
         if let Some(f) = self.explorer.folder() {
             crate::foldersize::refresh_under(&f);
         }
+        let _ = std::thread::Builder::new().name("icons-changed".into()).spawn(crate::shell_icons::changed);
         self.explorer_refresh();
         self.show_tab_toast("Tab refreshed", false);
     }

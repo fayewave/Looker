@@ -85,6 +85,7 @@ enum Kind {
 
 struct Host {
     child: Child,
+    born: Instant,
     stdin: ChildStdin,
     stdout: ChildStdout,
     idle_since: Instant,
@@ -485,6 +486,7 @@ pub fn decode(path: &Path, stamp: u64, box_w: u32, box_h: u32, still: bool, out:
         w.u8(still as u8);
         w.space(&out.space);
         w.u32(out.generation);
+        w.u8(crate::theme::id() as u8);
     };
     let pick = if crate::format::of_path(path) == Format::Pdf { Pick::Pdf } else { Pick::Any };
     match run(Kind::Mta, wire::DECODE, &fields, &mut |_| true, false, pick, wire::read_decoded) {
@@ -894,7 +896,29 @@ fn checkout(set: &'static Set, pick: Pick) -> Option<Host> {
     }
 }
 
+/// When Windows' icons last changed: an icon host from before that has the old ones.
+static ICONS_CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn outdated(kind: Kind, host: &Host) -> bool {
+    kind == Kind::Icons && ICONS_CHANGED.lock().unwrap().is_some_and(|at| host.born <= at)
+}
+
+/// Icons may have changed: the next is fetched in a new host (Windows keeps those it has read, a folder's own for as long as
+/// the process lives).
+pub fn icons_changed() {
+    *ICONS_CHANGED.lock().unwrap() = Some(Instant::now());
+    let set = set(Kind::Icons);
+    let old: Vec<Host> = std::mem::take(&mut set.hosts.lock().unwrap().idle);
+    for h in old {
+        discard(set, h);
+    }
+}
+
 fn checkin(set: &Set, mut host: Host) {
+    if outdated(set.kind, &host) {
+        discard(set, host);
+        return;
+    }
     host.idle_since = Instant::now();
     set.hosts.lock().unwrap().idle.push(host);
     set.freed.notify_all();
@@ -942,7 +966,7 @@ fn spawn(kind: Kind) -> Option<Host> {
     WATCHDOG.call_once(|| {
         let _ = std::thread::Builder::new().name("decode-watchdog".into()).spawn(watchdog);
     });
-    Some(Host { child, stdin, stdout, idle_since: Instant::now(), pdf: false })
+    Some(Host { child, born: t, stdin, stdout, idle_since: Instant::now(), pdf: false })
 }
 
 /// The job object hosts go in: they die with Looker, and on an unhandled exception at once (no error report to
@@ -1076,7 +1100,7 @@ fn send_progress(fields: impl FnOnce(&mut wire::W)) {
     let _ = wire::write_frame(&mut std::io::stdout().lock(), &w.0);
 }
 
-/// In a host, during an archive or workbook job: an empty progress frame every few seconds for as long as the file is being read, so
+/// In a host, during an archive, workbook or 3D model job: an empty progress frame every few seconds for as long as the file is being read, so
 /// the watchdog doesn't take a large archive for a hung one. libarchive says nothing while it reads past an entry, and a
 /// solid 7z or a .tar.bz2 has to be unpacked to do it; one that's truly stuck reads nothing.
 struct Beat {
@@ -1085,23 +1109,34 @@ struct Beat {
 }
 
 impl Beat {
-    fn start() -> Beat {
+    /// `mesh`: a model's mesh is being read, with this cancel event (0: none). Looker is then told more often, by a frame
+    /// with something in it, so that it can say the mesh isn't wanted any more: the parser hears of it from here.
+    fn start(mesh: Option<u64>) -> Beat {
+        let every = Duration::from_millis(if mesh.is_some() { 250 } else { 4000 });
+        crate::model::STOP.store(false, Ordering::Relaxed);
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let read = || unsafe {
             let mut c = windows::Win32::System::Threading::IO_COUNTERS::default();
             let _ = windows::Win32::System::Threading::GetProcessIoCounters(GetCurrentProcess(), &mut c);
-            // (A workbook is read into memory first: it counts its rows as it goes.)
-            c.ReadTransferCount + crate::xlsx::PROGRESS.load(Ordering::Relaxed)
+            // (A workbook and a model are read into memory first: they count as they go.)
+            c.ReadTransferCount + crate::xlsx::PROGRESS.load(Ordering::Relaxed) + crate::model::PROGRESS.load(Ordering::Relaxed)
         };
         let thread = std::thread::Builder::new()
             .name("archive-beat".into())
             .spawn(move || {
                 let mut last = read();
-                while stopped.recv_timeout(Duration::from_secs(4)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                while stopped.recv_timeout(every) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                     let now = read();
                     if now != last {
                         last = now;
-                        send_progress(|_| {});
+                        send_progress(|w| {
+                            if mesh.is_some() {
+                                w.u8(0);
+                            }
+                        });
+                    }
+                    if mesh.is_some_and(|h| h != 0 && unsafe { WaitForSingleObject(HANDLE(h as _), 0) } == WAIT_OBJECT_0) {
+                        crate::model::STOP.store(true, Ordering::Relaxed);
                     }
                 }
             })
@@ -1116,6 +1151,7 @@ impl Drop for Beat {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        crate::model::STOP.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1170,7 +1206,7 @@ pub fn host_main(sta: bool) {
         }
         JOB_CANCEL.with(|c| c.set(cancel as isize));
         let mut w = wire::W(vec![0]);
-        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD | jobs::WORKBOOK).then(Beat::start);
+        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD | jobs::WORKBOOK | jobs::MESH).then(|| Beat::start((kind == jobs::MESH).then_some(cancel)));
         let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
         drop(beat); // (its last frame goes before the answer)
         if cancel != 0 {
@@ -1195,10 +1231,14 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
     if kind != wire::ICON && kind != wire::COVER {
         test_hooks(&path);
     }
+    // A model's still or thumbnail takes as long as its mesh does to read. (Gone before the answer is written.)
+    let _beat = (matches!(kind, wire::DECODE | wire::THUMB) && crate::format::of_path(&path) == Format::Model).then(|| Beat::start(None));
     match kind {
         wire::DECODE => {
-            let (Some(bw), Some(bh), Some(still), Some(space), Some(generation)) = (r.u32(), r.u32(), r.u8(), r.space(), r.u32()) else { return false };
+            let (Some(bw), Some(bh), Some(still), Some(space), Some(generation), Some(theme)) = (r.u32(), r.u32(), r.u8(), r.space(), r.u32(), r.u8()) else { return false };
             let out = Output { space, generation };
+            // (A model's still has the floor's lines, which are the theme's: white ones on a light page until the live view came.)
+            crate::theme::set_thread(Some(crate::theme::ThemeId::from_u8(theme)));
             let result = match wic {
                 Some(f) => crate::imaging::decode_for_screen(f, &path, bw, bh, still != 0, &out),
                 None => Err("WIC is unavailable".into()),

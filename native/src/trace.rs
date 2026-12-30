@@ -78,7 +78,8 @@ pub fn flush(reason: &str) {
     static HEADER: std::sync::Once = std::sync::Once::new();
     let mut out = String::new();
     HEADER.call_once(|| {
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        // (`args` panics on a name that isn't valid Unicode.)
+        let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
         out.push_str(&format!("\n=== pid {}  args {:?} ===\n", std::process::id(), args));
     });
     for l in lines {

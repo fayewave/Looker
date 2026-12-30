@@ -2060,16 +2060,11 @@ impl App {
     /// crashed must not come back (in front of a game).
     pub(super) fn update_restart(&mut self) {
         use windows::Win32::System::Recovery::{RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart};
-        static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        if !crate::store::packaged() || std::env::var_os("LOOKER_NEW_INSTANCE").is_some() {
+        if !crate::store::packaged() || std::env::var_os("LOOKER_NEW_INSTANCE").is_some() || crate::store::installing() {
             return;
         }
-        let args = if self.browsing() {
-            "--explorer".to_string()
-        } else {
-            self.current_path().map(|p| format!("\"{}\"", p.display())).unwrap_or_default()
-        };
-        let Ok(mut last) = LAST.lock() else { return };
+        let args = self.restart_args();
+        let Ok(mut last) = crate::store::RESTART.lock() else { return };
         if last.as_deref() == Some(args.as_str()) {
             return;
         }
@@ -2078,6 +2073,11 @@ impl App {
             let _ = RegisterApplicationRestart(windows::core::PCWSTR(wide.as_ptr()), RESTART_NO_PATCH | RESTART_NO_REBOOT);
         }
         *last = Some(args);
+    }
+
+    /// What Looker starts again with: browse mode, else the file showing.
+    pub(super) fn restart_args(&self) -> String {
+        if self.browsing() { "--explorer".to_string() } else { self.current_path().map(|p| format!("\"{}\"", p.display())).unwrap_or_default() }
     }
 
     /// Opened as the file manager (`folderhandler.rs`: a folder or drive opened in Windows, or Win+E, with "Open

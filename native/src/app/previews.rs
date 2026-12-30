@@ -47,7 +47,7 @@ pub(super) struct Preview {
     pdf_page: usize,
     renderer: crate::pages::Renderer,
     pages_wanted: bool,
-    page_failed: std::collections::HashSet<(Key, usize)>,
+    page_failed: std::collections::HashMap<(Key, usize), u8>,
     doc_sel: doctext::DocSel,
     page_entry: Option<document::PageEntry>,
     doc_thumb: Option<f32>,
@@ -65,6 +65,10 @@ pub(super) struct Preview {
 impl Preview {
     pub(super) fn video_mut(&mut self) -> Option<&mut video::VideoView> {
         self.video.as_mut()
+    }
+
+    pub(super) fn film_playing(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| v.film_playing())
     }
 
     /// Its video can skip the coming vsync (`VideoView::can_wait`).

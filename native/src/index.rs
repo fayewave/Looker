@@ -2324,6 +2324,8 @@ pub struct DriveStat {
     pub state: DriveState,
     /// Counted from the saved index, or while it's first walked, what has been found so far (no kinds then).
     pub tally: Tally,
+    /// It has been counted (an empty drive's tally is all zeros too).
+    pub counted: bool,
     /// The saved file's size and when it was written.
     pub disk: u64,
     pub saved: Option<std::time::SystemTime>,
@@ -2393,7 +2395,7 @@ fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
         let v = match vols.get(&root).map(|v| v.read()) {
             Some(Ok(v)) => v,
             _ => {
-                drives.push(DriveStat { root, name, id, kind, state: DriveState::Off, tally: Tally::default(), disk: 0, saved: None, memory: 0, expected });
+                drives.push(DriveStat { root, name, id, kind, state: DriveState::Off, tally: Tally::default(), counted: false, disk: 0, saved: None, memory: 0, expected });
                 continue;
             }
         };
@@ -2411,17 +2413,19 @@ fn gather() -> Vec<(PathBuf, PathBuf, std::time::SystemTime)> {
         let md = file.as_deref().filter(|_| ready).and_then(|f| std::fs::metadata(f).ok());
         let saved = md.as_ref().and_then(|m| m.modified().ok());
         let mut tally = found;
+        let mut counted = found != Tally::default();
         if ready {
             let known = TALLIES.lock().ok().and_then(|t| t.as_ref()?.get(&root).copied());
             // The counts of an older file stand until the new one's are in.
             tally = known.map_or(found, |k| k.1);
+            counted |= known.is_some();
             if let (Some(date), Some(f)) = (saved, file)
                 && known.is_none_or(|k| k.0 != date)
             {
                 uncounted.push((root.clone(), f, date));
             }
         }
-        drives.push(DriveStat { root, name, id, kind, state, tally, disk: md.map_or(0, |m| m.len()), saved, memory, expected });
+        drives.push(DriveStat { root, name, id, kind, state, tally, counted, disk: md.map_or(0, |m| m.len()), saved, memory, expected });
     }
     if let Ok(mut o) = OVERVIEW.lock()
         && (before.version == 0 || before.drives != drives)

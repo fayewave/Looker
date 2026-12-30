@@ -25,6 +25,8 @@ pub const COPYDATA_OPEN: usize = 0x4C4F_4F4B;
 /// A launch as the file manager ("LOKD", `folderhandler.rs`): the folder, empty for Win+E.
 pub const COPYDATA_FOLDER: usize = 0x4C4F_4B44;
 
+use crate::folderhandler::folder_arg;
+
 /// What a launch asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Launch {
@@ -57,15 +59,6 @@ fn launch_of(mut args: impl Iterator<Item = std::ffi::OsString>) -> Launch {
             Launch::File(Some(p).filter(|p| crate::reach::ask(p, std::path::Path::is_file) != Some(false)))
         }
     }
-}
-
-/// A folder argument as Windows passes it: `"%1"` for a drive is `"C:\"`, whose backslash escapes the closing quote,
-/// so it arrives as `C:"`.
-fn folder_arg(a: &std::ffi::OsStr) -> PathBuf {
-    let s = a.to_string_lossy();
-    let s = s.trim_end_matches('"');
-    let s = if s.len() == 2 && s.ends_with(':') { format!("{s}\\") } else { s.to_string() };
-    PathBuf::from(s)
 }
 
 /// True when this process should go on and be Looker; false when the running one took the launch.

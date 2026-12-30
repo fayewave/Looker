@@ -13,13 +13,12 @@ pub fn segments(b: &[u8]) -> Option<(Vec<(u8, Range<usize>)>, usize)> {
     let mut out = Vec::new();
     let mut i = 2;
     loop {
-        let (&f, &m) = (b.get(i)?, b.get(i + 1)?);
-        if f != 0xFF {
-            return None;
-        }
+        // Stray bytes between the segments (some cameras' and editors') are passed over, as every reader does.
+        i += b.get(i..)?.iter().position(|&c| c == 0xFF)?;
+        let m = *b.get(i + 1)?;
         match m {
             0xFF => i += 1, // fill byte
-            0x01 | 0xD0..=0xD7 => i += 2,
+            0 | 0x01 | 0xD0..=0xD7 => i += 2,
             0xDA => return Some((out, i)),
             0xD8 | 0xD9 => return None,
             _ => {
@@ -36,18 +35,16 @@ pub fn segments(b: &[u8]) -> Option<(Vec<(u8, Range<usize>)>, usize)> {
 pub fn end(b: &[u8]) -> Option<usize> {
     let mut i = segments(b)?.1;
     loop {
-        // At a marker.
+        // At a marker (or stray bytes before one).
+        i += b.get(i..)?.iter().position(|&c| c == 0xFF)?;
         let m = *b.get(i + 1)?;
-        if b[i] != 0xFF {
-            return None;
-        }
         match m {
             0xFF => {
                 i += 1;
                 continue;
             }
             0xD9 => return Some(i + 2),
-            0x01 | 0xD0..=0xD7 => i += 2,
+            0 | 0x01 | 0xD0..=0xD7 => i += 2,
             _ => i += 2 + u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]) as usize,
         }
         if m == 0xDA {
@@ -184,6 +181,17 @@ pub(crate) mod tests {
         let head = [&picture[..2], &xmp("hdrgm:Version=\"1.0\"")].concat();
         let first = head.len() + MPF_LEN + picture.len() - 2;
         [&head[..], &mpf_segment(head.len(), first, gain.len()), &picture[2..], &gain].concat()
+    }
+
+    /// Bytes between the segments that belong to none: the parts are still found, and what follows the picture.
+    #[test]
+    fn stray_bytes_between_segments_are_passed_over() {
+        let segs = [segment(0xE1, b"Exif\0\0one"), vec![0, 7, 0xFF, 0], segment(0xDB, b"two"), vec![0x41]].concat();
+        let rest = [0xFF, 0xDA, 0, 2, 1, 2, 3, 0xFF, 0xD9];
+        let photo = [&[0xFF, 0xD8][..], &segs, &rest].concat();
+        assert_eq!(segments(&photo).map(|(s, _)| s.iter().map(|s| s.0).collect::<Vec<_>>()), Some(vec![0xE1, 0xDB]));
+        assert_eq!(end(&photo), Some(photo.len()));
+        assert!(!has_tail(&photo) && has_tail(&[&photo[..], b"video"].concat()));
     }
 
     #[test]

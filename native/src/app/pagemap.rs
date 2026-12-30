@@ -179,7 +179,7 @@ impl App {
                 Some(b) => g.draw_photo_ui(&b, tr, true),
                 None => g.fill(tr, rgb(0xFFFFFF)),
             }
-            if own.is_none() && !self.page_failed.contains(&(e.key.clone(), i)) {
+            if own.is_none() && !self.page_given_up(&e.key, i) {
                 let ph = (px_w as f64 * l.pages[i].h / l.pages[i].w.max(1.0)).round().max(1.0) as u32;
                 wanted.push(Request { key: e.key.clone(), page: i, w: px_w, h: ph, thumb: true });
             }

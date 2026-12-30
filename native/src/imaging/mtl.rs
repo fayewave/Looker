@@ -35,6 +35,8 @@ pub struct Material {
     pub pm: Option<f32>,
     /// (statement, file name as written), in file order.
     pub maps: Vec<(String, String)>,
+    /// Each map's tiling and offset (`map_place`), beside `maps`.
+    pub places: Vec<[f32; 4]>,
     /// More rows as (label, value), after the standard ones.
     pub extra: Vec<(String, String)>,
 }
@@ -42,6 +44,12 @@ pub struct Material {
 impl Material {
     pub fn map(&self, key: &str) -> Option<&str> {
         self.maps.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, f)| f.as_str())
+    }
+
+    /// The tiling (across, up) and offset (across, up) of a map.
+    pub fn place(&self, key: &str) -> [f32; 4] {
+        let i = self.maps.iter().position(|(k, _)| k.eq_ignore_ascii_case(key));
+        i.and_then(|i| self.places.get(i)).copied().unwrap_or([1.0, 1.0, 0.0, 0.0])
     }
 }
 
@@ -97,6 +105,36 @@ fn map_file(args: &[&str]) -> Option<String> {
     (i < args.len()).then(|| args[i..].join(" "))
 }
 
+/// A map statement's `-s` (tiling) and `-o` (offset), each across and up: [1, 1, 0, 0] without them. A number left out is
+/// the usual one.
+fn map_place(args: &[&str]) -> [f32; 4] {
+    let mut out = [1.0, 1.0, 0.0, 0.0];
+    for (option, at) in [("-s", 0), ("-o", 2)] {
+        let Some(i) = args.iter().position(|a| a.eq_ignore_ascii_case(option)) else { continue };
+        for (k, v) in args[i + 1..].iter().take(2).map_while(|a| a.parse::<f32>().ok()).enumerate() {
+            out[at + k] = if v.is_finite() { v } else { out[at + k] };
+        }
+    }
+    out
+}
+
+/// A statement without its comment: from a `#` that starts the line or stands on its own. One that starts a word is
+/// part of a name (`Material #25`, `wood #2.png`), except after a file's name.
+pub fn uncommented(line: &str) -> &str {
+    let line = line.trim();
+    let mut from = 0;
+    while let Some(i) = line[from..].find('#').map(|i| from + i) {
+        let (before, after) = (&line[..i], &line[i + 1..]);
+        let word = before.is_empty() || before.ends_with(char::is_whitespace);
+        let named = before.trim_end().rsplit_once('.').is_some_and(|(_, e)| (2..=4).contains(&e.len()) && e.starts_with(|c: char| c.is_ascii_alphabetic()) && e.bytes().all(|c| c.is_ascii_alphanumeric()));
+        if word && (before.is_empty() || named || after.is_empty() || after.starts_with(char::is_whitespace)) {
+            return before.trim_end();
+        }
+        from = i + 1;
+    }
+    line
+}
+
 fn floats<const N: usize>(args: &[&str]) -> Option<[f32; N]> {
     let v: Vec<f32> = args.iter().map_while(|a| a.parse().ok()).collect();
     match v.len() {
@@ -119,12 +157,13 @@ pub fn parse(text: &str) -> Vec<Material> {
         }
         pending.push_str(raw);
         let line = std::mem::take(&mut pending);
-        let line = line.split('#').next().unwrap_or("").trim();
+        let line = uncommented(&line);
         let mut words = line.split_whitespace();
         let Some(key) = words.next() else { continue };
         let args: Vec<&str> = words.collect();
         if key == "newmtl" {
-            out.push(Material { name: args.join(" "), ..Default::default() });
+            // (As it's written, two spaces and all: that's how `usemtl` asks for it.)
+            out.push(Material { name: line[key.len()..].trim().to_string(), ..Default::default() });
             continue;
         }
         let Some(m) = out.last_mut() else { continue };
@@ -144,6 +183,7 @@ pub fn parse(text: &str) -> Vec<Material> {
             k if map_label(k).is_some() => {
                 if let Some(f) = map_file(&args) {
                     m.maps.push((k.to_string(), f));
+                    m.places.push(map_place(&args));
                 }
             }
             _ => {}
@@ -593,6 +633,22 @@ mod tests {
         assert_eq!(m[0].map("map_bump"), Some(r"C:\Users\someone\oak_n.png"));
         assert_eq!(m[1].d, Some(0.25));
         assert_eq!(m[1].kd, Some([0.1, 0.2, 0.3]));
+    }
+
+    #[test]
+    fn a_name_keeps_its_hash_and_a_comment_goes() {
+        let m = parse("newmtl Material #25\nKd 1 0 0 # red\nTr 0.75 # clear\nmap_Kd wood #2.png\nmap_Ke a.png #glow\n#newmtl no\nnewmtl Foo # old\n");
+        let names: Vec<&str> = m.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Material #25", "Foo"]);
+        assert_eq!((m[0].kd, m[0].d), (Some([1.0, 0.0, 0.0]), Some(0.25)));
+        assert_eq!((m[0].map("map_Kd"), m[0].map("map_Ke")), (Some("wood #2.png"), Some("a.png")));
+    }
+
+    #[test]
+    fn a_maps_tiling_and_offset_are_read() {
+        let m = &parse("newmtl a\nmap_Kd -s 4 2 1 -o 0.5 -clamp off t.png\nmap_Ke t.png\n")[0];
+        assert_eq!(m.map("map_Kd"), Some("t.png"));
+        assert_eq!((m.place("map_kd"), m.place("map_Ke"), m.place("map_d")), ([4.0, 2.0, 0.5, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]));
     }
 
     #[test]

@@ -65,6 +65,7 @@ mod shellwindow;
 mod sidedrop;
 mod slideshow;
 mod audio;
+mod awake;
 mod subtitles;
 mod substyle;
 mod tabstrip;
@@ -1150,6 +1151,8 @@ pub struct App {
     rename_sent: u64,
     /// A preset's row held in a preset page's sidebar, maybe being dragged to another place (`presets.rs`).
     preset_drag: Option<presets::PresetDrag>,
+    /// The presets' own scroll (one page of them shows at a time).
+    preset_scroll: presets::PresetScroll,
     /// The command palette (app/palette.rs), while open.
     palette: Option<palette::Palette>,
     /// The palette just closed, fading out (drawn, never pressed).
@@ -1237,8 +1240,9 @@ pub struct App {
     wave_prev: Option<wave::Wave>,
     wave_gpu: Option<crate::wave::Gpu>,
     wave_failed: bool,
-    /// After Reset Looker, closing must not save the window placement again.
-    skip_placement_save: bool,
+    /// How many times Looker had been reset when the window opened: after another, closing it must not save its
+    /// placement again.
+    resets: u32,
     /// Wheel travel not yet turned into a step (wheel navigation on a fine-grained wheel).
     wheel_acc: f64,
     /// The volume the wheel has turned by short of a whole percent (`App::volume_wheel`).
@@ -1299,7 +1303,7 @@ pub struct App {
     renderer: crate::pages::Renderer,
     /// The render thread has a wish list (so an empty one is sent once, to cancel it).
     pages_wanted: bool,
-    page_failed: std::collections::HashSet<(Key, usize)>,
+    page_failed: std::collections::HashMap<(Key, usize), u8>,
     /// Text selected on a document's pages (app/doctext.rs); each preview has its own.
     doc_sel: doctext::DocSel,
     /// The toolbar's page count turned into a box to type a page number in (document.rs).
@@ -1505,6 +1509,8 @@ impl App {
     /// After every navigation: title, status-row file facts.
     fn current_changed(&mut self) {
         let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
+        // Opened again: its pages that couldn't be drawn are tried again.
+        self.page_failed.retain(|(k, _), _| k.path != path);
         self.listed_file_info();
         self.file_title(&path);
         // Looker View's home page lists it (browsing counts, not only explicit opens).
@@ -1746,6 +1752,7 @@ impl App {
             if self.rotating.is_none() && self.edit.is_none() && self.viewer.recheck() {
                 self.forget_exif();
                 self.listed_file_info();
+                self.model_rewritten();
             }
             if self.viewer.index.is_none() {
                 let n = self.viewer.image_count();
@@ -1853,7 +1860,10 @@ impl App {
     /// A file is about to open from outside the viewer: menus, the Settings page and a slideshow give way.
     pub(super) fn make_way(&mut self) {
         self.close_menu();
-        self.close_page_now();
+        // (Subtitle styles with changes not saved stay up, with the question about them.)
+        if !self.ask_style_close(false) {
+            self.close_page_now();
+        }
         self.stop_slideshow();
     }
 
@@ -1861,7 +1871,7 @@ impl App {
     /// image), else the first file Looker can show, else the first file: its folder opens with that file's
     /// "can't open" cover over the photo before it. Ignored under a dialog, which is modal.
     fn dropped(&mut self, paths: Vec<PathBuf>) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.welcome_covers() {
             return;
         }
         if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
@@ -1958,9 +1968,14 @@ impl App {
 
     /// Opens Explorer on the item's folder with the item selected.
     fn reveal_path(&self, path: &Path) {
+        let file = path.to_path_buf();
         let path = HSTRING::from(path.as_os_str());
         // (On a thread: a share that doesn't answer held the window for 20 s.)
         let show = move || unsafe {
+            // (While Looker is the folder handler, Windows' own way comes back here.)
+            if !crate::fileops::is_shell_name(&file) && crate::folderhandler::enabled() && crate::explorerwin::reveal(&file) {
+                return;
+            }
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
             if SHParseDisplayName(&path, None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
@@ -1988,7 +2003,11 @@ impl App {
                 let _ = GetMonitorInfoW(mon, &mut mi);
                 self.fullscreen = Some(wp);
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
-                let r = mi.rcMonitor;
+                let mut r = mi.rcMonitor;
+                // (One off every screen stays there.)
+                if multi::test_run() && MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL).is_invalid() {
+                    let _ = GetWindowRect(self.hwnd, &mut r);
+                }
                 // A test run's window stays at the bottom, never covering the screen in use.
                 let (z, quiet) = if multi::test_run() { (HWND_BOTTOM, SWP_NOACTIVATE) } else { (HWND_TOP, SET_WINDOW_POS_FLAGS(0)) };
                 let _ = SetWindowPos(self.hwnd, Some(z), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | quiet);
@@ -2305,7 +2324,7 @@ impl App {
 
     /// Saved on close only while "remember window placement" is on.
     fn save_placement(&mut self) {
-        if !self.settings.remember_window || self.skip_placement_save {
+        if !self.settings.remember_window || self.resets != settings::resets() {
             return;
         }
         let r = self.normal_rect;
@@ -2627,6 +2646,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             leaving: false,
             rename_sent: 0,
             preset_drag: None,
+            preset_scroll: Default::default(),
             palette: None,
             palette_closing: None,
             lens: None,
@@ -2674,7 +2694,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             wave_prev: None,
             wave_gpu: None,
             wave_failed: false,
-            skip_placement_save: false,
+            resets: settings::resets(),
             wheel_acc: 0.0,
             volume_acc: 0.0,
             slideshow: Default::default(),

@@ -27,6 +27,8 @@ mod dvd;
 mod dvdcss;
 mod engine;
 mod explorer;
+#[allow(dead_code)] // (looker-folder.exe uses the rest)
+mod explorerwin;
 mod virtualdrop;
 mod file_icons;
 mod fileops;

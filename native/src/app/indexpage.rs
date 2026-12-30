@@ -302,7 +302,7 @@ impl App {
             _ if !on => "Not indexed".to_string(),
             DriveState::Waiting => "Not indexed yet".to_string(),
             DriveState::Offline if d.disk == 0 => "Not indexed yet".to_string(),
-            _ if d.tally == Tally::default() => "Counting files".to_string(),
+            _ if !d.counted => "Counting files".to_string(),
             _ => format!("{} files in {} folders", thousands(d.tally.files), thousands(d.tally.folders)),
         };
         g.text_tabular(&wide(&counts), &g.fonts.caption, left(top + line), rgb(t.label), Align::Left);
@@ -337,7 +337,7 @@ impl App {
         let s = summary(&o.drives);
         let all = o.drives.iter().fold(Tally::default(), |a, d| Tally { files: a.files + d.tally.files, folders: a.folders + d.tally.folders, ..a });
         // Loaded from the saved index, and not counted yet.
-        let counting = o.version == 0 || o.drives.iter().any(|d| d.disk > 0 && d.tally == Tally::default());
+        let counting = o.version == 0 || o.drives.iter().any(|d| d.disk > 0 && !d.counted);
         let number = |n: usize| if on && !counting { thousands(n) } else { "\u{2013}".to_string() };
 
         let head_h = tsr(38.0);
@@ -448,7 +448,7 @@ mod tests {
     use super::*;
 
     fn drive(state: DriveState, expected: usize) -> DriveStat {
-        DriveStat { root: PathBuf::from("C:\\"), name: "Windows (C:)".into(), id: "1A2B3C4D".into(), kind: DriveKind::Ssd, state, tally: Tally::default(), disk: 0, saved: None, memory: 0, expected }
+        DriveStat { root: PathBuf::from("C:\\"), name: "Windows (C:)".into(), id: "1A2B3C4D".into(), kind: DriveKind::Ssd, state, tally: Tally::default(), counted: false, disk: 0, saved: None, memory: 0, expected }
     }
 
     #[test]

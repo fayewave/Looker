@@ -286,7 +286,8 @@ impl Chord {
     /// The key just pressed with the modifiers held now. The number pad's keys count as the main ones.
     pub fn now(vk: VIRTUAL_KEY) -> Chord {
         let held = |v: VIRTUAL_KEY| unsafe { GetKeyState(v.0 as i32) } < 0;
-        Chord { vk: main_key(vk.0), ctrl: held(VK_CONTROL), shift: held(VK_SHIFT), alt: held(VK_MENU) }
+        let mods = !ALTGR.get();
+        Chord { vk: main_key(vk.0), ctrl: mods && held(VK_CONTROL), shift: held(VK_SHIFT), alt: mods && held(VK_MENU) }
     }
 
     /// Whether this runs `cmd`: one of its keys, or its first with Ctrl or Shift held as well while that's the default
@@ -465,6 +466,22 @@ pub fn refuse(cmd: Cmd, key: Chord) -> Option<String> {
     if (key.alt && matches!(vk, VK_F4 | VK_TAB | VK_ESCAPE)) || (key.ctrl && vk == VK_ESCAPE) || (key.ctrl && key.alt && vk == VK_DELETE) {
         return Some(format!("Windows uses {} itself. Try another key.", key.text()));
     }
+    if flags & TEXT != 0 && key.ctrl && !key.alt {
+        let does = match vk {
+            VK_A => Some("selects all the text"),
+            VK_C | VK_INSERT => Some("copies text"),
+            VK_X => Some("cuts text"),
+            VK_V => Some("pastes text"),
+            VK_Z => Some(if key.shift { "redoes a change" } else { "undoes a change" }),
+            VK_Y => Some("redoes a change"),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END => Some("moves through the text"),
+            VK_BACK | VK_DELETE => Some("deletes a word"),
+            _ => None,
+        };
+        if let Some(does) = does {
+            return Some(format!("{} {does} in text files. Try another key.", key.text()));
+        }
+    }
     if key.ctrl || key.alt {
         return None;
     }
@@ -521,6 +538,22 @@ pub fn line(cmd: Cmd, keys: Keys) -> String {
 thread_local! {
     /// The key just pressed was used up, so the character it types goes nowhere.
     static EAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The key just pressed types a character with AltGr held.
+    static ALTGR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the key just pressed types a character with AltGr, which Windows reports as Ctrl+Alt. Then it's that
+/// character and no command's key: ś is AltGr+S on a Polish keyboard, and was Save all (found 2026-12-30).
+pub fn set_altgr(on: bool) {
+    ALTGR.set(on);
+}
+
+/// A key of an Alt code (Alt+0233 is é), which Windows turns into its character when Alt goes up: a number pad digit, or
+/// with Num Lock off (`typing` in a box) the key that shares it. `extended`: the separate arrows and Home to Delete.
+pub fn alt_code(key: Chord, vk: VIRTUAL_KEY, extended: bool, typing: bool) -> bool {
+    let digit = (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&vk.0);
+    let shared = matches!(vk, VK_INSERT | VK_END | VK_DOWN | VK_NEXT | VK_LEFT | VK_CLEAR | VK_RIGHT | VK_HOME | VK_UP | VK_PRIOR);
+    key.alt && !key.ctrl && !key.shift && (digit || shared && !extended && typing)
 }
 
 /// The next character message (this key's) is or isn't to be dropped.
@@ -640,8 +673,23 @@ mod tests {
         });
     }
 
+    /// Alt+0233 types é: its digits set no colour labels, while Alt+2 above the letters does.
+    #[test]
+    fn alt_codes_are_not_commands() {
+        assert!(alt_code(a(VK_2), VK_NUMPAD2, false, false) && !alt_code(a(VK_2), VK_2, false, false));
+        assert!(alt_code(a(VK_LEFT), VK_LEFT, false, true));
+        assert!(!alt_code(a(VK_LEFT), VK_LEFT, true, true) && !alt_code(a(VK_LEFT), VK_LEFT, false, false));
+        assert!(!alt_code(ca(VK_2), VK_NUMPAD2, false, true) && !alt_code(k(VK_2), VK_NUMPAD2, false, true));
+    }
+
     #[test]
     fn keys_that_cannot_be_had() {
+        // The text's own keys.
+        for key in [c(VK_C), c(VK_V), c(VK_X), c(VK_A), c(VK_Z), cs(VK_Z), c(VK_Y), c(VK_BACK), cs(VK_RIGHT)] {
+            assert!(refuse(Cmd::Replace, key).is_some() && refuse(Cmd::Find, key).is_some(), "{}", key.save());
+            assert!(refuse(Cmd::Info, key).is_none());
+        }
+        assert!(refuse(Cmd::Replace, c(VK_K)).is_none() && refuse(Cmd::Replace, ca(VK_C)).is_none());
         assert!(refuse(Cmd::Info, chord(VK_F4.0, false, false, true)).is_some());
         assert!(refuse(Cmd::Info, k(VK_RETURN)).is_some() && refuse(Cmd::Fullscreen, a(VK_RETURN)).is_none());
         assert!(refuse(Cmd::Refresh, k(VK_R)).is_some() && refuse(Cmd::Refresh, k(VK_F9)).is_none());

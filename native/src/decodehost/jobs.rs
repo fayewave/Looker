@@ -95,8 +95,9 @@ pub fn full_image_own_space(path: &Path) -> Option<Option<(Image, Option<Vec<u8>
     })
 }
 
-/// `model::load` in a host: None when no host can be had (load it in Looker).
-pub fn load_mesh(path: &Path) -> Option<Result<Arc<Mesh>, String>> {
+/// `model::load` in a host: None when no host can be had (load it in Looker). It ends early, with an error, once it isn't
+/// `wanted`: the next model waited for a host behind every big one stepped past.
+pub fn load_mesh(path: &Path, wanted: &dyn Fn() -> bool) -> Option<Result<Arc<Mesh>, String>> {
     if !active() {
         return None;
     }
@@ -104,7 +105,10 @@ pub fn load_mesh(path: &Path) -> Option<Result<Arc<Mesh>, String>> {
     if let Some(why) = crashed(path, stamp) {
         return Some(Err(why.to_string()));
     }
-    match ask(Kind::Mta, MESH, &|w| w.path(path), read_mesh) {
+    if !wanted() {
+        return Some(Err("no longer wanted".into()));
+    }
+    match run(Kind::Mta, MESH, &|w| w.path(path), &mut |_| wanted(), true, Pick::Any, read_mesh) {
         Ok(r) => Some(r.map(Arc::new)),
         Err(Fail::NoHost) => None,
         Err(f) => Some(Err(failed(path, stamp, &f))),
@@ -307,24 +311,25 @@ fn write_mesh(w: &mut wire::W, mesh: &Result<Arc<Mesh>, String>) -> Option<HANDL
     let mut textures: Vec<&Arc<crate::model::Image>> = Vec::new();
     w.u32(m.materials.len() as u32);
     for mat in &m.materials {
-        for v in mat.kd.iter().chain([mat.d].iter()).chain(mat.ks.iter()).chain([mat.ns].iter()).chain(mat.ke.iter()).chain([mat.cutoff].iter()) {
+        for v in mat.kd.iter().chain([mat.d].iter()).chain(mat.ks.iter()).chain([mat.ns].iter()).chain(mat.ke.iter()).chain([mat.cutoff].iter()).chain(&mat.place_kd).chain(&mat.place_ke) {
             w.f32(*v);
         }
-        w.u8(mat.cutout as u8 | (mat.blend as u8) << 1);
+        w.u8(mat.cutout as u8 | (mat.blend as u8) << 1 | (mat.one_sided as u8) << 2);
         let (kd, ke) = (texture(&mut textures, &mat.map_kd), texture(&mut textures, &mat.map_ke));
         w.u32(kd);
         w.u32(ke);
     }
-    let (vb, ib) = (as_bytes(&m.vertices), as_bytes(&m.indices));
+    let (vb, ib, uv) = (as_bytes(&m.vertices), as_bytes(&m.indices), as_bytes(&m.uv_ke));
     w.u64(vb.len() as u64);
     w.u64(ib.len() as u64);
+    w.u64(uv.len() as u64);
     w.u32(textures.len() as u32);
     for t in &textures {
         w.u32(t.width);
         w.u32(t.height);
         w.u64(t.pixels.len() as u64);
     }
-    let mut chunks: Vec<&[u8]> = vec![vb, ib];
+    let mut chunks: Vec<&[u8]> = vec![vb, ib, uv];
     chunks.extend(textures.iter().map(|t| t.pixels.as_slice()));
     let s = share(&chunks);
     w.u64(s.map_or(0, |h| h.0 as u64));
@@ -364,45 +369,42 @@ fn read_mesh(b: &[u8], child: &Child) -> Option<Result<Mesh, String>> {
         let ns = r.f32()?;
         let ke = f3(&mut r)?;
         let cutoff = r.f32()?;
+        let (mut place_kd, mut place_ke) = ([0.0; 6], [0.0; 6]);
+        for v in place_kd.iter_mut().chain(&mut place_ke) {
+            *v = r.f32()?;
+        }
         let flags = r.u8()?;
         let (tkd, tke) = (r.u32()?, r.u32()?);
-        mats.push((kd, d, ks, ns, ke, cutoff, flags, tkd, tke));
+        // (Its textures are filled in below.)
+        let m = Material { kd, d, ks, ns, ke, map_kd: None, map_ke: None, place_kd, place_ke, cutout: flags & 1 != 0, cutoff, blend: flags & 2 != 0, one_sided: flags & 4 != 0 };
+        mats.push((m, tkd, tke));
     }
-    let (vlen, ilen) = (r.u64()? as usize, r.u64()? as usize);
+    let (vlen, ilen, uvlen) = (r.u64()? as usize, r.u64()? as usize, r.u64()? as usize);
     let n = r.u32()? as usize;
     let mut sizes = Vec::with_capacity(n.min(1 << 16));
     for _ in 0..n {
         sizes.push((r.u32()?, r.u32()?, r.u64()? as usize));
     }
     let handle = r.u64()?;
-    let mut lens = vec![vlen, ilen];
+    let mut lens = vec![vlen, ilen, uvlen];
     lens.extend(sizes.iter().map(|s| s.2));
     let mut chunks = unshare(child, handle, &lens)?.into_iter();
     let vertices: Vec<Vertex> = from_bytes(&chunks.next()?)?;
     let indices: Vec<u32> = from_bytes(&chunks.next()?)?;
+    let uv_ke: Vec<[f32; 2]> = from_bytes(&chunks.next()?)?;
     let textures: Vec<Arc<crate::model::Image>> =
         sizes.iter().zip(chunks).map(|(&(width, height, _), pixels)| Arc::new(crate::model::Image { width, height, pixels })).collect();
     let tex = |i: u32| textures.get(i as usize).cloned();
-    let materials: Vec<Material> = mats
-        .into_iter()
-        .map(|(kd, d, ks, ns, ke, cutoff, flags, tkd, tke)| Material {
-            kd,
-            d,
-            ks,
-            ns,
-            ke,
-            map_kd: tex(tkd),
-            map_ke: tex(tke),
-            cutout: flags & 1 != 0,
-            cutoff,
-            blend: flags & 2 != 0,
-        })
-        .collect();
+    let materials: Vec<Material> = mats.into_iter().map(|(m, tkd, tke)| Material { map_kd: tex(tkd), map_ke: tex(tke), ..m }).collect();
     // Indices that run past the vertices or parts past the indices would read out of bounds on the GPU.
     if indices.iter().any(|&i| i as usize >= vertices.len()) || parts.iter().any(|p| (p.start as usize + p.count as usize) > indices.len() || p.material >= materials.len()) {
         return None;
     }
-    Some(Ok(Mesh { vertices, indices, parts, materials, min, max }))
+    // So would a texture with fewer pixels than its size says, or fewer coordinates than vertices.
+    if textures.iter().any(|t| t.pixels.len() as u64 != t.width as u64 * t.height as u64 * 4) || !(uv_ke.is_empty() || uv_ke.len() == vertices.len()) {
+        return None;
+    }
+    Some(Ok(Mesh { vertices, indices, parts, materials, uv_ke, min, max }))
 }
 
 // --- Workbooks on the wire ----------------------------------------------------------------------------------------
@@ -596,6 +598,68 @@ mod tests {
         assert!(workbook(&bad).expect("no host").unwrap_err().contains("not an Excel workbook"));
     }
 
+    /// A 3D model through a real host: `LOOKER_DECODE_HOST_EXE` (a built looker.exe).
+    #[test]
+    #[ignore]
+    fn a_model_comes_through_a_host() {
+        assert!(active(), "set LOOKER_DECODE_HOST_EXE");
+        let dir = crate::imaging::wic::tests::folder("model-host");
+        image::save_buffer(dir.join("t.png"), &[9u8, 8, 7, 0], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
+        // Two sets of coordinates, a transform, one side: what a mesh has beyond a plain one's.
+        let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        std::fs::write(dir.join("m.bin"), [floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0])].concat()).unwrap();
+        let path = dir.join("m.gltf");
+        let doc = r#"{"buffers":[{"byteLength":60,"uri":"m.bin"}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}],
+            "images":[{"uri":"t.png"}],"textures":[{"source":0}],"materials":[{"alphaMode":"BLEND","emissiveFactor":[1,1,1],"emissiveTexture":{"index":0,"texCoord":1},
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"scale":[2,3]}}}}}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"material":0,"attributes":{"POSITION":0,"TEXCOORD_1":1}}]}]}"#;
+        std::fs::write(&path, doc).unwrap();
+        let f = crate::model::tests::wic();
+        let there = load_mesh(&path, &|| true).expect("a host").unwrap();
+        let here = crate::model::load(&f, &path).unwrap();
+        assert_eq!((&there.vertices, &there.indices, &there.parts, &there.uv_ke), (&here.vertices, &here.indices, &here.parts, &here.uv_ke));
+        let look = |m: &Mesh| {
+            let m = &m.materials[0];
+            (m.place_kd, m.place_ke, m.one_sided, m.blend, m.cutout, m.map_kd.as_ref().unwrap().pixels.clone())
+        };
+        assert_eq!(look(&there), look(&here));
+        assert_eq!((there.uv_ke.len(), &there.materials[0].place_kd[..], look(&there).5), (3, &[2.0, 0.0, 0.0, 0.0, 3.0, 0.0][..], vec![7, 8, 9, 0]));
+
+        // The still's floor is in the window's theme.
+        let out = Output { space: Space::Srgb, generation: 0 };
+        let mut floors = Vec::new();
+        for theme in [crate::theme::ThemeId::Black, crate::theme::ThemeId::Light] {
+            crate::theme::set_thread(Some(theme));
+            let d = decode(&path, 0, 400, 300, false, &out).expect("a host").unwrap();
+            assert!(d.frames[0].pixels == crate::model::render::still(&f, &path, 400, 300).unwrap().frames[0].pixels, "{theme:?}");
+            floors.push(d.frames.into_iter().next().unwrap().pixels);
+        }
+        crate::theme::set_thread(None);
+        assert!(floors[0] != floors[1]);
+
+        // One nobody wants any more ends early, and its host is there for the next.
+        let big = dir.join("big.stl");
+        let mut b = vec![0u8; 84 + 50 * 3_000_000];
+        b[80..84].copy_from_slice(&3_000_000u32.to_le_bytes());
+        for (i, t) in b[84..].chunks_exact_mut(50).enumerate() {
+            t[12..16].copy_from_slice(&(i as f32).to_le_bytes());
+            t[28..32].copy_from_slice(&1f32.to_le_bytes());
+            t[44..48].copy_from_slice(&1f32.to_le_bytes());
+        }
+        std::fs::write(&big, b).unwrap();
+        let t = std::time::Instant::now();
+        let whole = load_mesh(&big, &|| true).expect("a host").unwrap().triangles();
+        let whole_time = t.elapsed();
+        std::fs::File::options().append(true).open(&big).unwrap().write_all(&[0]).unwrap();
+        let (t, asked) = (std::time::Instant::now(), std::cell::Cell::new(0));
+        let e = load_mesh(&big, &|| asked.replace(asked.get() + 1) < 1).expect("a host").map(|m| m.triangles()).unwrap_err();
+        println!("{whole} triangles in {whole_time:?}; given up after {:?}", t.elapsed());
+        assert!(e == "no longer wanted" && t.elapsed() < whole_time);
+        assert!(load_mesh(&path, &|| true).expect("a host").is_ok());
+        std::fs::write(&big, b"").unwrap();
+    }
+
     /// End to end through real hosts: `LOOKER_DECODE_HOST_EXE` (a built looker.exe), `LOOKER_DECODE` (a photo),
     /// `LOOKER_SCRATCH` (an empty folder), `LOOKER_CODECS` (for the subtitles). The full-size pictures and a mesh
     /// come back as Looker would read them, the subtitle session reads and renders as the shim does here, and a
@@ -639,7 +703,7 @@ mod tests {
         }
         let cube = scratch.join("cube.obj");
         std::fs::write(&cube, obj).unwrap();
-        let m = load_mesh(&cube).expect("a host").unwrap();
+        let m = load_mesh(&cube, &|| true).expect("a host").unwrap();
         let local = crate::model::load(&f, &cube).unwrap();
         assert_eq!(m.vertices, local.vertices);
         assert_eq!(m.indices, local.indices);

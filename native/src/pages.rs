@@ -361,6 +361,10 @@ fn worker(s: &Arc<Shared>) {
             _ => Err("WIC is unavailable".into()),
         };
         used = Instant::now();
+        // (It may open the next time.)
+        if matches!(open, Some((_, Err(_)))) {
+            open = None;
+        }
         if let Err(e) = &result {
             crate::trace::mark(format!("page {} FAIL: {e}", req.page + 1));
         }

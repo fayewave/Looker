@@ -61,6 +61,8 @@ pub(super) struct BatchRename {
     /// Find, Replace with.
     pub(super) fields: [TextField; 2],
     pub(super) focus: usize,
+    /// The control the keys are on instead of a box: a toggle, a button, the picked preset's row.
+    pub(super) kb: Option<Hit>,
     /// The options as they are now: a draft of the picked preset's (Find and Replace with follow the boxes).
     opts: Options,
     plan: Result<Vec<Planned>, String>,
@@ -260,6 +262,7 @@ impl App {
             asked: HashSet::new(),
             fields: [TextField::new(TextEdit::new("")), TextField::new(TextEdit::new(""))],
             focus: 0,
+            kb: None,
             opts: Options::default(),
             plan: Ok(Vec::new()),
             scroll: 0.0,
@@ -378,7 +381,7 @@ impl App {
     pub(super) fn batch_char(&mut self, unit: u16) {
         let Some(b) = &mut self.batch else { return };
         // Tab and Enter come as characters too; the keys handle them.
-        if unit == 9 || unit == 13 || unit == 27 {
+        if unit == 9 || unit == 13 || unit == 27 || b.kb.is_some() {
             return;
         }
         b.fields[b.focus].edit.type_unit(unit);
@@ -386,17 +389,82 @@ impl App {
         self.restart_caret();
     }
 
+    /// Tab's stops, in order: the boxes, the toggles, the buttons under the list, then the presets and their buttons.
+    fn batch_stops(&self) -> Vec<Hit> {
+        use super::presets::act;
+        let current = self.preset_current(PresetList::Rename) as u8;
+        let rank = |h: Hit| {
+            Some(match h {
+                Hit::BatchField(i) => i,
+                Hit::BatchToggle(i) => 10 + i,
+                Hit::PresetAct(PresetList::Rename, act::DISCARD) => 20,
+                Hit::PresetAct(PresetList::Rename, act::SAVE) => 21,
+                Hit::BatchButton(i) => 30 + i,
+                Hit::PresetRow(PresetList::Rename, i) if i == current => 40,
+                Hit::PresetAct(PresetList::Rename, act::NEW) => 41,
+                Hit::PresetAct(PresetList::Rename, a) => 50 + a,
+                _ => return None,
+            })
+        };
+        let mut stops: Vec<(u8, Hit)> = self.hits.items().iter().filter_map(|(h, _)| Some((rank(*h)?, *h))).collect();
+        stops.sort_by_key(|s| s.0);
+        stops.dedup_by_key(|s| s.0);
+        stops.into_iter().map(|s| s.1).collect()
+    }
+
+    /// Tab, or Shift+Tab: the next box or control.
+    fn batch_tab(&mut self, forward: bool) {
+        let stops = self.batch_stops();
+        let Some(b) = &mut self.batch else { return };
+        if stops.is_empty() {
+            return;
+        }
+        let at = b.kb.unwrap_or(Hit::BatchField(b.focus as u8));
+        match stops[super::pagekeys::next(stops.iter().position(|h| *h == at), stops.len(), forward)] {
+            Hit::BatchField(i) => (b.kb, b.focus) = (None, i as usize),
+            h => b.kb = Some(h),
+        }
+        self.restart_caret();
+    }
+
+    /// Enter or Space on the control the keys are on: it's clicked. What that opens is the keys' too.
+    fn batch_press(&mut self, h: Hit) {
+        let Some(r) = self.hits.rect_of(h) else { return };
+        let had = self.dialog.is_some();
+        self.press_in(r);
+        if let Some((_, d)) = self.dialog.as_mut().filter(|_| !had) {
+            d.focus_visible = true;
+        }
+        if let Some(b) = &mut self.batch {
+            b.kb = Some(h);
+        }
+    }
+
     pub(super) fn batch_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
+        let kb = self.batch.as_ref().and_then(|b| b.kb);
+        match (vk, kb) {
+            (VK_RETURN | VK_SPACE, Some(h)) => {
+                if !self.key_held {
+                    self.batch_press(h);
+                }
+                return self.invalidate();
+            }
+            (VK_UP | VK_DOWN, Some(Hit::PresetRow(list, i))) => {
+                self.preset_row(list, if vk == VK_UP { (i as usize).saturating_sub(1) } else { i as usize + 1 });
+                let now = self.preset_current(list) as u8;
+                if let Some(b) = &mut self.batch {
+                    b.kb = Some(Hit::PresetRow(list, now));
+                }
+                return self.invalidate();
+            }
+            _ => {}
+        }
         match vk {
             VK_ESCAPE => self.close_batch(),
             VK_RETURN => self.batch_commit(),
-            VK_TAB => {
-                if let Some(b) = &mut self.batch {
-                    b.focus = 1 - b.focus;
-                }
-                self.restart_caret();
-            }
+            VK_TAB => self.batch_tab(!shift),
             VK_PRIOR | VK_NEXT => self.batch_wheel(if vk == VK_PRIOR { -2.0 } else { 2.0 }),
+            _ if kb.is_some() => {}
             _ => {
                 self.field_key(vk, shift, ctrl);
             }
@@ -408,6 +476,7 @@ impl App {
     pub(super) fn batch_field_press(&mut self, i: u8, x: f32, double: bool) {
         if let Some(b) = &mut self.batch {
             b.focus = (i as usize).min(1);
+            b.kb = None;
         }
         self.field_press(x, double);
     }
@@ -589,8 +658,11 @@ impl App {
         g.begin(bg, 1.0, None, &[]);
         g.begin_ui(Some(bg));
         let (frame, side, pane) = self.begin_preset_frame(&g, 1.0, true, Hit::BatchSurface, Hit::BatchSurface);
-        self.draw_preset_sidebar(&g, PresetList::Rename, side, true);
-        let moving = self.draw_batch_column(&g, pane, true);
+        let scrolling = self.draw_preset_sidebar(&g, PresetList::Rename, side, true);
+        let moving = self.draw_batch_column(&g, pane, true) | scrolling;
+        if let Some(r) = self.batch.as_ref().and_then(|b| b.kb).and_then(|h| self.hits.rect_of(h)) {
+            ui::focus_ring(&g, r, ui::CONTROL_R);
+        }
         self.end_preset_frame(&g, frame);
         g.pop_fade();
         self.draw_rename_title(&g);
@@ -717,7 +789,7 @@ impl App {
         }
         let mut caret = None;
         for i in 0..2 {
-            let focused = open && b.focus == i;
+            let focused = open && b.focus == i && b.kb.is_none();
             if let Some(r) = b.fields[i].draw(g, fields[i], t, focused, field_hover[i], None) {
                 caret = Some(r);
             }

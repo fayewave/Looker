@@ -1191,6 +1191,7 @@ impl App {
         let icons_fading = crate::shell_icons::fading();
         let moving = icons_fading || theme_moving || other_moving || text_moving || crate::ui::caret_trail_moving() || crate::ui::lift_moving() || self.view.animating() || self.fades.moving || overlays_moving || card_moving || strip_moving || sliding || self.clean_moving() || page_moving || self.fade.is_some() || self.video_animating() || self.motion_animating() || self.audio_animating() || self.model_animating() || self.doc_find_animating() || self.sheet_animating();
         let playing = self.video_playing_frames() || other_playing;
+        self.sync_awake();
         if moving {
             self.invalidate();
         } else if playing {
