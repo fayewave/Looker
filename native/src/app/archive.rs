@@ -7,7 +7,7 @@
 //! files dragged in from the explorer are added (the archive written anew, for the formats libarchive writes). The work
 //! runs in a window of its own (app/jobwindow.rs), so it goes on, and can be stopped, whatever is shown here.
 //! Extract all unpacks beside the archive into a folder named after it, Extract to… into a folder picked; with rows
-//! selected, both take only those. (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
+//! selected, both take only those. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::extract::{ExtractResult, Extracting, Extraction, Slot};
+use super::unlock::{Locked, Then};
 use super::*;
 use crate::fileops::Done;
 use crate::imaging::archive::{self as arc, Entry, Listing};
@@ -68,6 +69,8 @@ pub(super) struct ArchiveView {
     /// Whether it has the arrows (clicked into, or nothing else to have them): arrowing through the explorer onto
     /// an archive mustn't stop there.
     focused: bool,
+    /// What was selected before it was read again with its password: selected again then.
+    keep: Vec<String>,
 }
 
 impl ArchiveView {
@@ -79,6 +82,19 @@ impl ArchiveView {
 
     fn list(&self) -> Option<&Vec<Entry>> {
         self.entries.as_ref()?.as_ref().ok().map(|l| &l.entries)
+    }
+
+    /// It can't even be listed without its password.
+    fn shut(&self) -> bool {
+        matches!(&self.entries, Some(Err(e)) if e == arc::LOCKED)
+    }
+
+    /// How many files of `pick` (None: all) are locked, and how many aren't.
+    fn locks(&self, pick: Option<&[String]>) -> (usize, usize) {
+        let Some(list) = self.list() else { return (self.shut() as usize, 0) };
+        let picked = pick.map(crate::decodehost::picker);
+        let files = list.iter().filter(|e| !e.dir && picked.as_ref().is_none_or(|p| p(e)));
+        files.fold((0, 0), |(l, o), e| if e.encrypted { (l + 1, o) } else { (l, o + 1) })
     }
 
     fn entry(&self, row: usize) -> Option<&Entry> {
@@ -262,6 +278,20 @@ impl App {
         Some((list.iter().filter(|e| !e.dir).count(), list.iter().map(|e| e.size.max(0) as u64).sum()))
     }
 
+    pub(super) fn archive_path(&self) -> Option<&Path> {
+        self.archive.as_ref().map(|a| a.path.as_path())
+    }
+
+    /// The password of the archive at `path` is known now: read again, in the same folder with the same rows selected.
+    pub(super) fn archive_unlocked(&mut self, path: &Path) {
+        let Some(a) = self.archive.as_mut().filter(|a| a.path == path && a.locks(None).0 > 0) else { return };
+        a.keep = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
+        a.thumb_gen.fetch_add(1, Ordering::Relaxed);
+        let dir = a.dir.clone();
+        a.relist(dir);
+        self.invalidate();
+    }
+
     pub(super) fn archive_shown(&self) -> bool {
         self.archive.is_some() && self.placeholder.is_none()
     }
@@ -292,6 +322,7 @@ impl App {
                     thumb_gen: Arc::new(AtomicU64::new(0)),
                     writable: None,
                     focused,
+                    keep: Vec::new(),
                 };
                 a.relist(String::new());
                 a
@@ -305,6 +336,9 @@ impl App {
                 // Still there after a relist? Else its top.
                 let keep = dir.is_empty() || a.list().is_some_and(|l| l.iter().any(|e| e.dir && e.path == dir));
                 a.show_dir(if keep { dir } else { String::new() });
+                let keep = std::mem::take(&mut a.keep);
+                a.selected = (0..a.rows.len()).filter(|&r| a.entry(r).is_some_and(|e| keep.contains(&e.path))).collect();
+                a.anchor = a.selected.first().copied();
             }
         }
         let made: Vec<_> = a.thumb_px.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
@@ -538,6 +572,7 @@ impl App {
         }
         let note = match &a.entries {
             None => Some("Reading\u{2026}".to_string()),
+            Some(Err(_)) if a.shut() => Some("This archive is locked with a password".to_string()),
             Some(Err(e)) => Some(format!("Can't read this archive: {e}")),
             Some(Ok(_)) if a.rows.is_empty() => Some(if a.dir.is_empty() { "This archive is empty" } else { "This folder is empty" }.to_string()),
             _ => None,
@@ -546,6 +581,22 @@ impl App {
         if let Some(n) = note {
             g.text(&wide(&n), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
         }
+        // A locked one's button: under that when nothing of it shows, else in the footer.
+        let (shut, locked) = (a.shut(), a.locks(None).0 > 0);
+        let mut foot_right = card.right - 16.0;
+        if locked {
+            let label = "Enter password\u{2026}";
+            let w = g.measure(&wide(label), &g.fonts.body).ceil() + 28.0;
+            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { rect(card.right - pad - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn) };
+            if !shut {
+                foot_right = r.left - 12.0;
+            }
+            self.hits.add(Hit::ArchiveUnlock, r);
+            let st = self.state(Hit::ArchiveUnlock, true);
+            let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
+            g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
+        }
+        let a = self.archive.as_ref().unwrap();
         // The scrollbar, when the list overflows (the explorer's thumb).
         if max_scroll > 0.0 {
             let thumb_h = (view_h * view_h / (total as f32 * rh)).max(28.0);
@@ -555,14 +606,14 @@ impl App {
 
         // The footer: what's here.
         let foot = D2D_RECT_F { top: card.bottom - FOOT_H, ..card };
-        let text_r = D2D_RECT_F { left: card.left + 16.0, right: card.right - 16.0, ..foot };
+        let text_r = D2D_RECT_F { left: card.left + 16.0, right: foot_right, ..foot };
         if let Some(all) = a.list() {
             let files = all.iter().filter(|e| !e.dir).count();
             let bytes: i64 = all.iter().map(|e| e.size).sum();
             let enc = all.iter().filter(|e| e.encrypted).count();
             let mut s = format!("{files} file{} \u{b7} {} unpacked", if files == 1 { "" } else { "s" }, format_bytes(bytes as u64));
             if enc > 0 {
-                s.push_str(&format!(" \u{b7} {enc} encrypted (can't be opened)"));
+                s.push_str(&format!(" \u{b7} {enc} locked with a password"));
             }
             if matches!(&a.entries, Some(Ok(l)) if l.damaged.is_some()) {
                 s.push_str(" \u{b7} the archive is damaged, so some files are missing");
@@ -753,7 +804,7 @@ impl App {
 
     /// While the explorer's rows are dragged over the card: the folder of the archive a drop would add them to (a
     /// folder row's, else the one showing) and what stands for it. None over anything else, for archive rows
-    /// themselves, or when the archive can't take files (RAR, CAB, ISO, encrypted...).
+    /// themselves, or when the archive can't take files (RAR, CAB, ISO, locked...).
     /// The rect is None for the folder showing (the list outlines itself; a filled drop box over the whole list was a
     /// wall of red).
     pub(super) fn archive_drop_at(&mut self, x: f32, y: f32) -> Option<(String, Option<D2D_RECT_F>)> {
@@ -860,6 +911,10 @@ impl App {
     /// Archive rows dragged out of the window, as files in a temporary folder. They're extracted on a thread while they're
     /// dragged: until then empty ones stand in, and a drop waits for the real ones (`clipboard::Coming`).
     pub(super) fn archive_drag_out(&mut self, src: &super::explorer::ArchiveSource) {
+        // (It can't be asked for in the middle of a drag: they can be dragged once it's known.)
+        if self.archive.as_ref().is_some_and(|a| a.path == src.archive && a.locks(Some(&src.entries)).0 > 0) {
+            return self.ask_password(Locked { archive: src.archive.clone(), then: Then::Show, wrong: false, partly: false });
+        }
         let dirs: std::collections::HashSet<&str> = self.archive.as_ref().and_then(|a| a.list()).into_iter().flatten().filter(|e| e.dir).map(|e| e.path.as_str()).collect();
         let dest = crate::tempfiles::fresh(crate::tempfiles::ARCHIVE);
         if std::fs::create_dir_all(&dest).is_err() {
@@ -976,7 +1031,7 @@ impl App {
         }
     }
 
-    /// Extracts from the archive showing into `dest`, in a window of its own.
+    /// Extracts from the archive showing into `dest`, its password asked for first when that takes one.
     fn archive_run(&mut self, pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64) {
         let Some(a) = self.archive.as_ref() else { return };
         if self.extracting.is_some() {
@@ -984,6 +1039,19 @@ impl App {
             return;
         }
         let archive = a.path.clone();
+        let (locked, open) = a.locks(pick.as_deref());
+        if locked > 0 {
+            return self.ask_password(Locked { archive, then: Then::Extract { pick, strip, dest, total }, wrong: false, partly: open > 0 });
+        }
+        self.archive_extract(archive, pick, strip, dest, total, false);
+    }
+
+    /// The same, in a window of its own, with the password it has (`skip`: what's locked is to be left out).
+    pub(super) fn archive_extract(&mut self, archive: PathBuf, pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64, skip: bool) {
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
+            return;
+        }
         let ex = Extracting::new(Slot::Files, "Extracting", file_name(&archive), total, None);
         let w = ex.clone();
         let run = move || {
@@ -994,7 +1062,7 @@ impl App {
             let result = match r {
                 _ if w.stopping() => Err("cancelled".to_string()),
                 Ok(x) => {
-                    let mut all = Extraction::default();
+                    let mut all = Extraction { skip, ..Default::default() };
                     all.add(&archive, &x);
                     Ok(all)
                 }
@@ -1086,8 +1154,19 @@ impl App {
             self.show_toast("Another archive is still being worked on", false);
             return;
         }
-        let (archive, strip) = (a.path.clone(), a.dir.clone());
-        let ex = Extracting::new(Slot::Files, "Copying", file_name(&archive), self.archive_size(&entries), None);
+        let (archive, strip, total) = (a.path.clone(), a.dir.clone(), self.archive_size(&entries));
+        if a.locks(Some(&entries)).0 > 0 {
+            return self.ask_password(Locked { archive, then: Then::Copy { entries, strip, total }, wrong: false, partly: false });
+        }
+        self.archive_copy_out(archive, entries, strip, total);
+    }
+
+    pub(super) fn archive_copy_out(&mut self, archive: PathBuf, entries: Vec<String>, strip: String, total: u64) {
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
+            return;
+        }
+        let ex = Extracting::new(Slot::Files, "Copying", file_name(&archive), total, None);
         let w = ex.clone();
         let run = move || {
             let dest = crate::tempfiles::fresh(crate::tempfiles::ARCHIVE);
@@ -1100,7 +1179,7 @@ impl App {
                 Err(e) => Err(format!("{}: {e}", file_name(&archive))),
                 // (Part of what was asked for isn't a copy of it: a paste would leave the rest out without a word.)
                 Ok(arc::Extracted { why: Some(e), .. } | arc::Extracted { ended: Some(e), .. }) => Err(format!("{}: {e}", file_name(&archive))),
-                Ok(x) if x.skipped_encrypted > 0 => Err(format!("{}: it's encrypted", file_name(&archive))),
+                Ok(x) if x.skipped_encrypted > 0 => Err(format!("{}: it's locked with a password", file_name(&archive))),
                 Ok(_) => Ok(entries.iter().filter_map(|e| arc::safe_target(&dest, e, &strip)).filter(|p| p.exists()).collect()),
             };
             Done::ArchiveCopied { result }
@@ -1147,6 +1226,10 @@ impl App {
         let Some(a) = self.archive.as_mut() else { return false };
         let n = a.rows.len();
         match vk {
+            VK_RETURN if a.shut() => {
+                self.archive_unlock();
+                return true;
+            }
             _ if k.is(Cmd::SelectAll) => {
                 a.selected = (0..n).collect();
             }

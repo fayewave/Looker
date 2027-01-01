@@ -558,13 +558,33 @@ pub fn list_archive(path: &Path) -> Result<Listing, String> {
         if let Some(why) = crashed(path, stamp) {
             return Err(why.to_string());
         }
-        match ask(Kind::Mta, wire::LIST, &|w| w.path(path), |b, _| wire::read_list(b)) {
+        match ask(Kind::Mta, wire::LIST, &|w| w.archive(path), |b, _| wire::read_list(b)) {
             Ok(r) => return r,
             Err(Fail::NoHost) => {}
             Err(f) => return Err(failed(path, stamp, &f)),
         }
     }
     crate::imaging::archive::list(path)
+}
+
+/// Whether `pw` is the archive's password (imaging/archive.rs `try_password`), tried in a host.
+pub fn archive_try(path: &Path, pw: &str) -> Result<bool, String> {
+    if active() {
+        let stamp = crate::engine::stamp(path);
+        if let Some(why) = crashed(path, stamp) {
+            return Err(why.to_string());
+        }
+        let fields = |w: &mut wire::W| {
+            w.path(path);
+            w.str(pw);
+        };
+        match ask(Kind::Mta, wire::ARC_TRY, &fields, |b, _| wire::read_added(b)) {
+            Ok(r) => return r.map(|n| n > 0),
+            Err(Fail::NoHost) => {}
+            Err(f) => return Err(failed(path, stamp, &f)),
+        }
+    }
+    crate::imaging::archive::try_password(path, pw)
 }
 
 /// Whether files can be added to the archive (imaging/archive.rs `can_add`), asked in a host.
@@ -599,7 +619,7 @@ pub fn archive_thumbs(path: &Path, want: &[String], max: i64, size: u32, got: &m
             return;
         }
         let fields = |w: &mut wire::W| {
-            w.path(path);
+            w.archive(path);
             w.i64(max);
             w.u32(size);
             w.strs(want);
@@ -653,7 +673,7 @@ pub fn archive_extract(path: &Path, dest: &Path, strip: &str, pick: Option<&[Str
             return Err(why.to_string());
         }
         let fields = |w: &mut wire::W| {
-            w.path(path);
+            w.archive(path);
             w.path(dest);
             w.str(strip);
             match pick {
@@ -1206,7 +1226,7 @@ pub fn host_main(sta: bool) {
         }
         JOB_CANCEL.with(|c| c.set(cancel as isize));
         let mut w = wire::W(vec![0]);
-        let beat = matches!(kind, wire::LIST | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD | jobs::WORKBOOK | jobs::MESH).then(|| Beat::start((kind == jobs::MESH).then_some(cancel)));
+        let beat = matches!(kind, wire::LIST | wire::ARC_TRY | wire::ARC_EXTRACT | wire::ARC_ADD | wire::ARC_THUMBS | wire::ARC_CAN_ADD | jobs::WORKBOOK | jobs::MESH).then(|| Beat::start((kind == jobs::MESH).then_some(cancel)));
         let ok = run_job(kind, &mut r, &mut w, wic.as_ref(), &mut shared);
         drop(beat); // (its last frame goes before the answer)
         if cancel != 0 {
@@ -1225,6 +1245,22 @@ pub fn host_main(sta: bool) {
     std::process::exit(0);
 }
 
+/// In a host: the password of the archive being read, forgotten after.
+struct Unlocked(PathBuf);
+
+impl Unlocked {
+    fn with(path: &Path, pw: Option<String>) -> Unlocked {
+        crate::imaging::archive::remember(path, pw);
+        Unlocked(path.to_path_buf())
+    }
+}
+
+impl Drop for Unlocked {
+    fn drop(&mut self) {
+        crate::imaging::archive::remember(&self.0, None);
+    }
+}
+
 /// One job in the host: reads its fields from `r`, writes its answer to `w`. False when the request is garbled.
 fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win32::Graphics::Imaging::IWICImagingFactory>, shared: &mut Option<HANDLE>) -> bool {
     let Some(path) = r.path() else { return false };
@@ -1233,6 +1269,13 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
     }
     // A model's still or thumbnail takes as long as its mesh does to read. (Gone before the answer is written.)
     let _beat = (matches!(kind, wire::DECODE | wire::THUMB) && crate::format::of_path(&path) == Format::Model).then(|| Beat::start(None));
+    // An archive's password, when it has one and it's known: for this job alone.
+    let _locked = if matches!(kind, wire::LIST | wire::ARC_THUMBS | wire::ARC_EXTRACT) {
+        let Some(pw) = r.opt_str() else { return false };
+        Some(Unlocked::with(&path, pw))
+    } else {
+        None
+    };
     match kind {
         wire::DECODE => {
             let (Some(bw), Some(bh), Some(still), Some(space), Some(generation), Some(theme)) = (r.u32(), r.u32(), r.u8(), r.space(), r.u32(), r.u8()) else { return false };
@@ -1258,6 +1301,10 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
             *shared = w.thumb(&t);
         }
         wire::LIST => w.list(&crate::imaging::archive::list(&path)),
+        wire::ARC_TRY => {
+            let Some(pw) = r.str() else { return false };
+            w.added(&crate::imaging::archive::try_password(&path, &pw).map(usize::from));
+        }
         wire::ARC_CAN_ADD => w.unit(&crate::imaging::archive::can_add(&path)),
         wire::ARC_THUMBS => {
             let (Some(max), Some(size), Some(want)) = (r.i64(), r.u32(), r.strs()) else { return false };
@@ -1484,6 +1531,7 @@ pub(crate) mod wire {
     pub const DIMS: u8 = 11;
     pub const ICON: u8 = 12;
     pub const COVER: u8 = 13;
+    pub const ARC_TRY: u8 = 27;
     /// No answer: Looker has copied the last answer's pixels, so the host closes their section now rather than at
     /// its next job (an idle host held its last decode, up to ~1 GB after a full-size one).
     pub const RELEASE: u8 = 22;
@@ -1548,6 +1596,11 @@ pub(crate) mod wire {
             for s in v {
                 self.str(s);
             }
+        }
+        /// An archive's path, and its password when it's known.
+        pub fn archive(&mut self, p: &Path) {
+            self.path(p);
+            self.opt_str(&crate::imaging::archive::password(p));
         }
         fn opt_str(&mut self, s: &Option<String>) {
             match s {
@@ -1950,7 +2003,7 @@ pub(crate) mod wire {
             }
             Some(v)
         }
-        fn opt_str(&mut self) -> Option<Option<String>> {
+        pub fn opt_str(&mut self) -> Option<Option<String>> {
             Some(match self.u8()? {
                 0 => None,
                 _ => Some(self.str()?),

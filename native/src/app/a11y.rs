@@ -30,6 +30,8 @@ struct Info {
     enabled: bool,
     focusable: bool,
     invoke: bool,
+    /// A password's box.
+    secret: bool,
 }
 
 impl Info {
@@ -234,6 +236,7 @@ impl App {
                 accel: info.accel,
                 value: info.value,
                 editable: info.editable,
+                secret: info.secret,
                 toggle: info.toggle,
                 selected: info.selected,
                 enabled: info.enabled,
@@ -567,7 +570,7 @@ impl App {
             Hit::FindOpen(_) | Hit::NoteFold(_) => Info::button(inside()),
             Hit::FilterPopForget(_) => Info::button("Remove from search history"),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
-            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
+            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",
                     Hit::ArchiveForward => "Forward",
@@ -675,7 +678,9 @@ impl App {
             Hit::DialogField => {
                 let (_, d) = self.dialog.as_ref()?;
                 let name = d.field_label.clone().unwrap_or_else(|| d.title.clone());
-                Info::edit(name, d.field.as_ref().map(|f| f.edit.text()).unwrap_or_default())
+                let secret = d.field.as_ref().is_some_and(|f| f.hidden);
+                let text = d.field.as_ref().map(|f| f.edit.text()).unwrap_or_default();
+                Info { secret, ..Info::edit(name, if secret { "\u{2022}".repeat(text.chars().count()) } else { text }) }
             }
             Hit::DialogChoice(l, o) => {
                 let (_, d) = self.dialog.as_ref()?;

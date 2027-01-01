@@ -21,6 +21,7 @@ use crate::fileops::{self, Done};
 use crate::imaging::archive as arc;
 use crate::ui::{Entry, MenuItem};
 use super::menus::Action;
+use super::unlock::{Locked, Then};
 
 /// Draws the pills' progress.
 pub(super) const TIMER_JOB_PILLS: usize = 15;
@@ -148,6 +149,10 @@ fn failures(failed: &[(PathBuf, String)]) -> String {
 pub struct Extraction {
     pub files: usize,
     pub encrypted: usize,
+    /// Archives left alone, as all in them is locked (only when `skip`).
+    pub shut: usize,
+    /// "Skip locked files" was picked: leaving them out is no problem.
+    pub skip: bool,
     pub failed: usize,
     /// What went wrong and with which archive, a line each: "photos.zip: the disk is full".
     pub notes: Vec<String>,
@@ -171,7 +176,7 @@ impl Extraction {
     }
 
     fn whole(&self) -> bool {
-        self.encrypted + self.failed == 0 && self.notes.is_empty()
+        (self.skip || self.encrypted == 0) && self.failed == 0 && self.notes.is_empty()
     }
 }
 
@@ -184,13 +189,19 @@ pub struct ExtractResult {
 impl ExtractResult {
     /// What was extracted, and where to: "Extracted 3 files to “photos”, 1 couldn't be extracted".
     fn says(&self, x: &Extraction) -> String {
+        if x.skip && self.dests.is_empty() && x.shut > 0 && x.notes.is_empty() {
+            return "Nothing was extracted, because all the files are locked".into();
+        }
         let to = match self.dests.as_slice() {
             [one] => format!("\u{201c}{}\u{201d}", file_name(one)),
             more => format!("{} folders", more.len()),
         };
         let mut msg = format!("Extracted {} file{} to {to}", x.files, if x.files == 1 { "" } else { "s" });
         if x.encrypted > 0 {
-            msg.push_str(&format!(", {} encrypted left out", x.encrypted));
+            msg.push_str(&format!(", {} locked file{} left out", x.encrypted, if x.encrypted == 1 { "" } else { "s" }));
+        }
+        if x.shut > 0 {
+            msg.push_str(&format!(", {} locked archive{} left out", x.shut, if x.shut == 1 { "" } else { "s" }));
         }
         if x.failed > 0 {
             msg.push_str(&format!(", {} couldn't be extracted", x.failed));
@@ -238,6 +249,19 @@ pub(super) fn problem(done: &Done) -> Option<(&'static str, String)> {
 /// Whether every path is an archive (the row menu's Extract items).
 pub(super) fn all_archives(paths: &[PathBuf]) -> bool {
     !paths.is_empty() && paths.iter().all(|p| p.is_file() && format::of_path(p) == format::Format::Archive)
+}
+
+/// Whether the archive has files that need a password Looker hasn't got.
+fn locked(list: &Result<arc::Listing, String>) -> bool {
+    match list {
+        Ok(l) => l.entries.iter().any(|e| e.encrypted),
+        Err(e) => e == arc::LOCKED,
+    }
+}
+
+/// Whether every file in the archive is locked, so nothing can come out of it.
+fn shut(list: &Result<arc::Listing, String>) -> bool {
+    locked(list) && list.as_ref().map_or(true, |l| l.entries.iter().all(|e| e.dir || e.encrypted))
 }
 
 /// The prefix to take off an archive's paths when all of it is in one folder named `name` (the folder it's
@@ -299,19 +323,44 @@ impl App {
             }
             out
         };
+        self.extract_jobs(jobs, false);
+    }
+
+    /// Each archive into its folder. One that's locked is asked about first (`skip`: what's locked is left out instead).
+    pub(super) fn extract_jobs(&mut self, jobs: Vec<(PathBuf, PathBuf)>, skip: bool) {
+        if self.extracting.is_some() {
+            self.show_toast("Another archive is still being worked on", false);
+            return;
+        }
         let ex = Extracting::new(Slot::Files, "Extracting", jobs.first().map(|(a, _)| file_name(a)).unwrap_or_default(), 0, None);
         let w = ex.clone();
         let run = move || {
             let n = jobs.len();
             let mut dests: Vec<PathBuf> = Vec::new();
-            let mut all = Extraction::default();
+            let mut all = Extraction { skip, ..Default::default() };
             let unpacked = |l: &arc::Listing| l.entries.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum::<u64>();
             // Listed first: the total for the bar, and whether each is all in one folder of its own name. (One that can't
             // be read doesn't keep the others from being extracted.)
             let mut lists = Vec::new();
             for (a, _) in &jobs {
                 w.set_label(file_name(a));
-                let list = crate::decodehost::list_archive(a);
+                let mut list = crate::decodehost::list_archive(a);
+                if !skip && locked(&list) {
+                    // (Archives extracted together often have the same password.)
+                    let same = arc::last_password().filter(|_| arc::password(a).is_none()).filter(|pw| crate::decodehost::archive_try(a, pw) == Ok(true));
+                    if same.is_none() {
+                        let partly = n > 1 || list.as_ref().is_ok_and(|l| l.entries.iter().any(|e| !e.dir && !e.encrypted));
+                        let archive = a.clone();
+                        return Done::ArchiveLocked(Box::new(Locked { archive, then: Then::Rows(jobs), wrong: false, partly }));
+                    }
+                    arc::remember(a, same);
+                    list = crate::decodehost::list_archive(a);
+                }
+                if skip && shut(&list) {
+                    all.shut += 1;
+                    lists.push(None);
+                    continue;
+                }
                 match &list {
                     Ok(l) => w.total.fetch_add(unpacked(l), Ordering::Relaxed),
                     Err(e) => {
@@ -557,7 +606,7 @@ mod tests {
     use super::*;
 
     fn extracted(result: Result<(usize, usize, usize), String>, notes: &[&str]) -> Done {
-        let result = result.map(|(files, encrypted, failed)| Extraction { files, encrypted, failed, notes: notes.iter().map(|n| n.to_string()).collect() });
+        let result = result.map(|(files, encrypted, failed)| Extraction { files, encrypted, failed, shut: 0, skip: false, notes: notes.iter().map(|n| n.to_string()).collect() });
         Done::Extracted(ExtractResult { dests: vec![PathBuf::from("C:\\a\\photos")], result })
     }
 
@@ -587,8 +636,19 @@ mod tests {
         let left = Done::Compressed { dest: "C:\\a\\b.zip".into(), result: Ok((2, vec![("C:\\a\\locked".into(), "Access is denied.".into())])) };
         assert_eq!(problem(&left), Some(("Some files weren't compressed", "locked: Access is denied.".into())));
         let (title, says) = problem(&extracted(Ok((1, 2, 1)), &["p.zip: the disk is full"])).unwrap();
-        assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out, 1 couldn't be extracted.\np.zip: the disk is full"));
-        assert_eq!(problem(&extracted(Ok((1, 2, 0)), &[])).unwrap().1, "Extracted 1 file to \u{201c}photos\u{201d}, 2 encrypted left out.");
+        assert_eq!((title, says.as_str()), ("Some files weren't extracted", "Extracted 1 file to \u{201c}photos\u{201d}, 2 locked files left out, 1 couldn't be extracted.\np.zip: the disk is full"));
+        assert_eq!(problem(&extracted(Ok((1, 2, 0)), &[])).unwrap().1, "Extracted 1 file to \u{201c}photos\u{201d}, 2 locked files left out.");
+        // "Skip locked files" was picked: no window for those, but still for what failed.
+        let skipped = |files, encrypted, shut, failed| {
+            let dests = if files > 0 { vec!["C:\\a\\photos".into()] } else { Vec::new() };
+            ExtractResult { dests, result: Ok(Extraction { files, encrypted, shut, failed, skip: true, notes: Vec::new() }) }
+        };
+        let r = skipped(1, 2, 1, 0);
+        assert_eq!(r.says(r.result.as_ref().unwrap()), "Extracted 1 file to \u{201c}photos\u{201d}, 2 locked files left out, 1 locked archive left out");
+        assert_eq!(problem(&Done::Extracted(r)), None);
+        let r = skipped(0, 0, 2, 0);
+        assert_eq!(r.says(r.result.as_ref().unwrap()), "Nothing was extracted, because all the files are locked");
+        assert!(problem(&Done::Extracted(skipped(1, 2, 0, 1))).is_some());
         // The disk filled up in the first of three: the others are named too.
         let mut x = Extraction::default();
         x.add(Path::new("C:\\a\\p.zip"), &arc::Extracted { files: 4, ended: Some("the disk is full".into()), full: true, ..Default::default() });

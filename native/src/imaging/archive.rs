@@ -3,13 +3,18 @@
 //! archive's order: a solid 7z or RAR can only be read through), and extracts them itself rather than through
 //! libarchive's disk writer, so no entry can land outside the folder asked for (`..`, absolute paths, drive letters
 //! and Windows' reserved names are refused or made safe).
+//!
+//! One with a password: `remember` it for the archive, and everything here reads it unlocked (zips by libarchive, 7z and
+//! RAR through unlock.rs). Without it the locked files are `Entry::encrypted`, or the whole list is `LOCKED`.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LoadLibraryExW};
 use windows::core::{HSTRING, PCSTR};
+
+use super::unlock::{self, Unlocked, Why};
 
 const ARCHIVE_OK: c_int = 0;
 const ARCHIVE_EOF: c_int = 1;
@@ -25,6 +30,9 @@ struct Lib {
     support_format_all: unsafe extern "C" fn(*mut c_void) -> c_int,
     support_format_raw: unsafe extern "C" fn(*mut c_void) -> c_int,
     open_filename_w: unsafe extern "C" fn(*mut c_void, *const u16, usize) -> c_int,
+    open2: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, ReadCb, SkipCb, *const c_void) -> c_int,
+    set_seek: unsafe extern "C" fn(*mut c_void, SeekCb) -> c_int,
+    add_passphrase: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     next_header: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> c_int,
     read_data: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> isize,
     data_skip: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -61,6 +69,10 @@ struct Lib {
     entry_set_mtime: unsafe extern "C" fn(*mut c_void, i64, std::ffi::c_long),
 }
 
+type ReadCb = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *const c_void) -> isize;
+type SkipCb = unsafe extern "C" fn(*mut c_void, *mut c_void, i64) -> i64;
+type SeekCb = unsafe extern "C" fn(*mut c_void, *mut c_void, i64, c_int) -> i64;
+
 static LIB: OnceLock<Result<Lib, String>> = OnceLock::new();
 
 fn lib() -> Result<&'static Lib, String> {
@@ -79,6 +91,9 @@ fn lib() -> Result<&'static Lib, String> {
             support_format_all: sym!("archive_read_support_format_all"),
             support_format_raw: sym!("archive_read_support_format_raw"),
             open_filename_w: sym!("archive_read_open_filename_w"),
+            open2: sym!("archive_read_open2"),
+            set_seek: sym!("archive_read_set_seek_callback"),
+            add_passphrase: sym!("archive_read_add_passphrase"),
             next_header: sym!("archive_read_next_header"),
             read_data: sym!("archive_read_data"),
             data_skip: sym!("archive_read_data_skip"),
@@ -127,6 +142,7 @@ pub struct Entry {
     /// Unix seconds, 0 when the archive doesn't say.
     pub mtime: i64,
     pub dir: bool,
+    /// Locked: it can't be read without a password.
     pub encrypted: bool,
 }
 
@@ -134,6 +150,36 @@ impl Entry {
     /// Its name (the path's last part).
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+/// `list`'s error when an archive can't even be listed without its password.
+pub const LOCKED: &str = "it's locked with a password";
+
+/// What's wrong with a password that isn't the archive's.
+pub const WRONG: &str = "the password isn't right";
+
+/// The passwords given since Looker started, each for the archive at a path as it was then. Only ever in memory.
+static PASSWORDS: Mutex<Vec<(PathBuf, u64, String)>> = Mutex::new(Vec::new());
+
+/// The password given for the archive at `path`.
+pub fn password(path: &Path) -> Option<String> {
+    let all = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let found = all.iter().rev().find(|(p, ..)| p == path)?;
+    (found.1 == crate::engine::stamp(path)).then(|| found.2.clone())
+}
+
+/// The last password given for any archive: archives picked together often share one.
+pub fn last_password() -> Option<String> {
+    PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).last().map(|p| p.2.clone())
+}
+
+/// Everything reads the archive at `path` with this password from here on (None: without one).
+pub fn remember(path: &Path, pw: Option<String>) {
+    let mut all = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(p, ..)| p != path);
+    if let Some(pw) = pw {
+        all.push((path.to_path_buf(), crate::engine::stamp(path), pw));
     }
 }
 
@@ -148,6 +194,11 @@ struct Reader {
     path: PathBuf,
     /// A zip's names in an old code page, once one is met (zipnames.rs).
     names: Option<super::zipnames::Names>,
+    /// A password was given (a zip's locked files are read with it).
+    key: bool,
+    /// What libarchive reads in place of a 7z or RAR with a password, and how many of its entries have been met.
+    unlocked: Option<Box<Unlocked>>,
+    met: usize,
 }
 
 impl Drop for Reader {
@@ -194,20 +245,45 @@ fn cstr(p: *const c_char) -> String {
 
 impl Reader {
     fn open(path: &Path) -> Result<Reader, String> {
+        Reader::open_with(path, password(path).as_deref())
+    }
+
+    fn open_with(path: &Path, pw: Option<&str>) -> Result<Reader, String> {
         let l = lib()?;
+        let unlocked = match pw {
+            Some(pw) => unlock::open(path, Some(pw)).map_err(|e| match e {
+                Why::Locked => LOCKED.to_string(),
+                Why::Wrong => WRONG.to_string(),
+                Why::Other(e) => e,
+            })?,
+            None => None,
+        };
         let a = unsafe { (l.read_new)() };
         if a.is_null() {
             return Err("archive_read_new failed".into());
         }
-        let mut r = Reader { l, a, raw_name: None, link: None, path: path.to_path_buf(), names: None };
+        let mut r = Reader { l, a, raw_name: None, link: None, path: path.to_path_buf(), names: None, key: pw.is_some(), unlocked: unlocked.map(Box::new), met: 0 };
         unsafe {
             (l.support_filter_all)(a);
             (l.support_format_all)(a);
             // Last resort, for a single compressed file (photo.jpg.gz): its one entry.
             (l.support_format_raw)(a);
         }
-        let w: Vec<u16> = path.as_os_str().encode_wide_nul();
-        if unsafe { (l.open_filename_w)(a, w.as_ptr(), 1 << 16) } != ARCHIVE_OK {
+        // (As UTF-8, and as older programs wrote it: in the PC's own code pages.)
+        for pw in pw.map(spellings).unwrap_or_default() {
+            unsafe { (l.add_passphrase)(a, pw.as_ptr()) };
+        }
+        let opened = if let Some(u) = r.unlocked.as_mut() {
+            let me: *mut Unlocked = &mut **u;
+            unsafe {
+                (l.set_seek)(a, Unlocked::seek_cb);
+                (l.open2)(a, me as *mut c_void, std::ptr::null(), Unlocked::read_cb, Unlocked::skip_cb, std::ptr::null())
+            }
+        } else {
+            let w: Vec<u16> = path.as_os_str().encode_wide_nul();
+            unsafe { (l.open_filename_w)(a, w.as_ptr(), 1 << 16) }
+        };
+        if opened != ARCHIVE_OK {
             return Err(r.error());
         }
         // The raw format's entry is named after the file, its compression's extension dropped.
@@ -245,6 +321,7 @@ impl Reader {
         if (r != ARCHIVE_OK && r != ARCHIVE_WARN) || e.is_null() {
             return Err(self.error());
         }
+        self.met += 1;
         if self.no_archive() {
             return Err("it isn't an archive, or it's damaged".into());
         }
@@ -278,17 +355,25 @@ impl Reader {
             size: unsafe { (self.l.entry_size)(e) }.max(0),
             mtime: unsafe { (self.l.entry_mtime)(e) },
             dir: dir || (kind != AE_IFREG && kind != AE_IFLNK && kind != 0 && !raw),
-            encrypted: unsafe { (self.l.entry_is_encrypted)(e) } > 0,
+            encrypted: unsafe { (self.l.entry_is_encrypted)(e) } > 0 && (self.unlocked.is_some() || !self.key),
         }))
     }
 
     /// The current entry's data, in pieces handed to `f` (false stops early).
     fn data(&mut self, f: &mut dyn FnMut(&[u8]) -> Result<bool, String>) -> Result<(), String> {
         let mut buf = vec![0u8; 1 << 18];
+        let sum = self.unlocked.as_ref().and_then(|u| u.sums.get(self.met.wrapping_sub(1))).and_then(|s| s.as_ref());
+        let mut crc = flate2::Crc::new();
         loop {
             let n = unsafe { (self.l.read_data)(self.a, buf.as_mut_ptr() as *mut c_void, buf.len()) };
             if n < 0 {
                 return Err(self.error());
+            }
+            if sum.is_some() {
+                crc.update(&buf[..n as usize]);
+            }
+            if n == 0 && sum.is_some_and(|s| !s.fits(crc.sum())) {
+                return Err("it's damaged".into());
             }
             if n == 0 || !f(&buf[..n as usize])? {
                 return Ok(());
@@ -299,6 +384,22 @@ impl Reader {
     fn skip(&mut self) {
         unsafe { (self.l.data_skip)(self.a) };
     }
+}
+
+/// `pw` as the bytes a zip's program may have made of it.
+fn spellings(pw: &str) -> Vec<std::ffi::CString> {
+    use windows::Win32::Globalization::{CP_ACP, CP_OEMCP, WideCharToMultiByte};
+    let mut out: Vec<Vec<u8>> = vec![pw.as_bytes().to_vec()];
+    let w: Vec<u16> = pw.encode_utf16().collect();
+    for page in [CP_ACP, CP_OEMCP] {
+        let mut b = vec![0u8; w.len() * 4];
+        let n = unsafe { WideCharToMultiByte(page, 0, &w, Some(&mut b), None, None) };
+        b.truncate(n.max(0) as usize);
+        if !b.is_empty() && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out.into_iter().filter_map(|b| std::ffi::CString::new(b).ok()).collect()
 }
 
 trait WideNul {
@@ -323,7 +424,67 @@ pub struct Listing {
 /// Every entry of the archive at `path`, with the folders its files imply added (zips often list none), in the
 /// archive's order.
 pub fn list(path: &Path) -> Result<Listing, String> {
-    let mut r = Reader::open(path)?;
+    list_with(path, password(path).as_deref()).map_err(|e| {
+        // libarchive's own words for it differ by format.
+        if password(path).is_none() && matches!(unlock::open(path, None), Err(Why::Locked)) { LOCKED.into() } else { e }
+    })
+}
+
+/// Whether `pw` is the password of the archive at `path`: its first locked file is read with it (the smallest, in a zip,
+/// which needn't be read in order), at most this much of it.
+pub fn try_password(path: &Path, pw: &str) -> Result<bool, String> {
+    const ENOUGH: u64 = 256 << 20;
+    if pw.is_empty() {
+        return Ok(false);
+    }
+    // (Files that aren't locked say nothing about it. With the names locked too, all are.)
+    let target = match list_with(path, None) {
+        Ok(l) => {
+            let mut locked = l.entries.into_iter().filter(|e| e.encrypted && e.size > 0);
+            match if is_zip(path) { locked.min_by_key(|e| e.size) } else { locked.next() } {
+                Some(e) => Some(e.path),
+                None => return Ok(true),
+            }
+        }
+        Err(_) => None,
+    };
+    let mut r = match Reader::open_with(path, Some(pw)) {
+        Ok(r) => r,
+        Err(e) if e == WRONG => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    loop {
+        let e = match r.next() {
+            Ok(Some(e)) => e,
+            Ok(None) => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        if !target.as_ref().map_or(!e.dir && e.size > 0, |t| *t == e.path) {
+            r.skip();
+            continue;
+        }
+        if e.encrypted {
+            return Ok(false);
+        }
+        let mut n = 0u64;
+        let read = r.data(&mut |b| {
+            n += b.len() as u64;
+            Ok(n < ENOUGH)
+        });
+        return match read {
+            Err(e) if e.contains("nsupported") => Err(e),
+            r => Ok(r.is_ok()),
+        };
+    }
+}
+
+fn is_zip(path: &Path) -> bool {
+    let mut b = [0u8; 2];
+    std::fs::File::open(path).is_ok_and(|mut f| std::io::Read::read_exact(&mut f, &mut b).is_ok()) && &b == b"PK"
+}
+
+fn list_with(path: &Path, pw: Option<&str>) -> Result<Listing, String> {
+    let mut r = Reader::open_with(path, pw)?;
     let mut out: Vec<Entry> = Vec::new();
     let mut damaged = None;
     let mut seen = std::collections::HashSet::new();
@@ -601,9 +762,12 @@ fn writable(code: c_int) -> Option<c_int> {
 /// Whether files can be added to the archive at `path` (its format is one libarchive writes, and nothing in it is
 /// encrypted).
 pub fn can_add(path: &Path) -> Result<(), String> {
-    let r = Reader::open(path)?;
+    let r = Reader::open_with(path, None)?;
     let mut e: *mut c_void = std::ptr::null_mut();
     let first = unsafe { (r.l.next_header)(r.a, &mut e) };
+    if password(path).is_some() || (first == ARCHIVE_OK && unsafe { (r.l.entry_is_encrypted)(e) } > 0) {
+        return Err("files can't be added to an archive with a password".into());
+    }
     if first != ARCHIVE_OK && first != ARCHIVE_WARN && first != ARCHIVE_EOF {
         return Err(r.error());
     }
@@ -648,7 +812,8 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
     let replaced: std::collections::HashSet<String> = items.iter().map(|(a, _)| a.to_lowercase()).collect();
 
     let l = lib()?;
-    let mut r = Reader::open(path)?;
+    // (Without its password: the new archive wouldn't have one.)
+    let mut r = Reader::open_with(path, None)?;
     let w = unsafe { (l.write_new)() };
     if w.is_null() {
         return Err("archive_write_new failed".into());
@@ -1417,5 +1582,61 @@ mod tests {
         let r = extract(&d.join("t.tar"), &d.join("out"), "", &|_| true, &mut |_, _| false).unwrap();
         assert_eq!(r.files, 0);
         assert!(!d.join("out").join("x.bin").exists());
+    }
+
+    /// Archives 7-Zip made with a password, in every way it has: `LOOKER_LOCKED` is a folder of them, each from the files in
+    /// its `src` with the password Secret1 (uni.*: another), and `LOOKER_CODECS`.
+    #[test]
+    #[ignore]
+    fn locked_archives_open() {
+        let dir = PathBuf::from(std::env::var("LOOKER_LOCKED").expect("LOOKER_LOCKED"));
+        let src = dir.join("src");
+        let mut want: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut todo = vec![src.clone()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                if e.path().is_dir() {
+                    todo.push(e.path());
+                } else {
+                    want.push((e.path().strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["zip", "7z", "rar"].iter().any(|x| e == *x))).collect();
+        files.sort();
+        assert!(!files.is_empty());
+        for p in files {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("plain") {
+                continue;
+            }
+            let pw = if name.starts_with("uni.") { "P\u{e4}ss\u{65e5}\u{672c}" } else { "Secret1" };
+            let bare = list(&p);
+            println!("{name}: {:?}", bare.as_ref().map(|l| (l.entries.len(), l.entries.iter().filter(|e| e.encrypted).count())));
+            let names_too = name.starts_with("names") || name.starts_with("bcj2") || name.starts_with("ppmd") || name.starts_with("nohc");
+            assert_eq!(names_too, bare == Err(LOCKED.into()), "{name}");
+            assert_eq!(try_password(&p, "secret1"), Ok(false), "{name}");
+            assert_eq!(try_password(&p, ""), Ok(false), "{name}");
+            let t = std::time::Instant::now();
+            assert_eq!(try_password(&p, pw), Ok(true), "{name}");
+            let ms = t.elapsed().as_millis();
+            remember(&p, Some(pw.into()));
+            let l = list(&p).unwrap();
+            assert!(l.damaged.is_none() && l.entries.iter().all(|e| !e.encrypted), "{name}");
+            let out = scratch(&format!("locked-{name}"));
+            let x = extract(&p, &out, "", &|_| true, &mut |_, _| true).unwrap();
+            assert_eq!((x.failed, x.skipped_encrypted, x.why, x.ended), (0, 0, None, None), "{name}");
+            let here: Vec<_> = want.iter().filter(|(n, _)| l.entries.iter().any(|e| e.path == *n)).collect();
+            assert_eq!(x.files, here.len(), "{name}");
+            for (n, bytes) in here {
+                assert!(&std::fs::read(out.join(n)).unwrap() == bytes, "{name}: {n}");
+            }
+            println!("  {} files, password tried in {ms} ms", x.files);
+            assert!(can_add(&p).is_err() && add(&p, &[src.join("s.txt")], "", &mut |_, _| true).is_err(), "{name}");
+            // One that changed asks again.
+            remember(&p, None);
+            assert_eq!(password(&p), None);
+            let _ = std::fs::remove_dir_all(&out);
+        }
     }
 }

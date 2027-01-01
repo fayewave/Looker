@@ -26,6 +26,7 @@ mod explorer;
 mod extract;
 pub(crate) use batchedit::PasteResult;
 pub(crate) use extract::ExtractResult;
+pub(crate) use unlock::Locked;
 pub(crate) use welcome::{SEEN_VIEWER, first_panes};
 mod explorer_columns;
 mod explorer_ops;
@@ -76,6 +77,7 @@ mod textprint;
 mod texttabs;
 mod textview;
 mod uia;
+mod unlock;
 mod video;
 mod wave;
 mod welcome;
@@ -572,6 +574,8 @@ enum Hit {
     ArchiveCrumb(u32),
     ArchiveExtractAll,
     ArchiveExtractTo,
+    /// "Enter password...", on a locked one.
+    ArchiveUnlock,
 
     /// An audio file's waveform (and ruler), its scrollbar while zoomed in, and the loop region's clear button.
     AudioWave,

@@ -42,6 +42,8 @@ pub(super) enum DialogKind {
     /// Settings' Search index turned off (it deletes the index).
     IndexOff,
     Rename(PathBuf),
+    /// A locked archive's password (unlock.rs). Discard: go on without what's locked.
+    Password(Box<super::unlock::Locked>),
     Reset,
     /// The keys this command is to have, some of them another's; every keybind back to its default (keybinds.rs).
     KeyTaken(Cmd, keys::Keys),
@@ -411,9 +413,11 @@ impl App {
         self.close_menu();
         self.hide_tooltip();
         let field = d.field.is_some();
+        // (Windows' own password boxes have no IME either: its window would show what's typed.)
+        let ime = d.field.as_ref().is_some_and(|f| !f.hidden);
         self.dialog = Some((kind, d));
         self.pressed = None;
-        self.set_ime(field);
+        self.set_ime(ime);
         if field {
             self.restart_caret();
         }
@@ -600,8 +604,11 @@ impl App {
         }
     }
 
-    /// After the text changed: Rename can't commit an empty name.
+    /// After the text changed: Rename can't commit an empty name, nor an archive's password be empty.
     fn field_changed(&mut self) {
+        if let Some((DialogKind::Password(_), d)) = &mut self.dialog {
+            d.buttons[0].enabled = d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
+        }
         if let Some((DialogKind::Rename(_), d)) = &mut self.dialog {
             let blank = d.field.as_ref().is_none_or(|f| f.edit.text().trim().is_empty());
             d.buttons[0].enabled = !blank;
@@ -630,19 +637,25 @@ impl App {
     pub(super) fn field_key(&mut self, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
         let hwnd = self.hwnd;
         let Some(f) = self.active_field() else { return false };
+        // (A password's words aren't given away by where the caret stops, nor is it copied.)
+        let hidden = f.hidden;
+        let word = ctrl && !hidden;
         let e = &mut f.edit;
         let mut changed = false;
         match vk {
+            VK_LEFT if ctrl && hidden => e.move_caret(Move::Home, shift),
+            VK_RIGHT if ctrl && hidden => e.move_caret(Move::End, shift),
+            VK_C | VK_X if ctrl && hidden => {}
             VK_LEFT => e.move_caret(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => e.move_caret(if ctrl { Move::WordRight } else { Move::Right }, shift),
             VK_HOME | VK_UP => e.move_caret(Move::Home, shift),
             VK_END | VK_DOWN => e.move_caret(Move::End, shift),
             VK_BACK => {
-                e.backspace(ctrl);
+                e.backspace(word);
                 changed = true;
             }
             VK_DELETE => {
-                e.delete(ctrl);
+                e.delete(word);
                 changed = true;
             }
             VK_A if ctrl => e.select_all(),
@@ -699,7 +712,7 @@ impl App {
         };
         let pos = f.position_at(&g, r, with_clear, x);
         if double {
-            let (a, b) = f.edit.word_at(pos);
+            let (a, b) = if f.hidden { (0, f.edit.units().len()) } else { f.edit.word_at(pos) };
             f.edit.select(a, b);
         } else if shift {
             let (a, b) = f.edit.selection();
@@ -757,11 +770,14 @@ impl App {
         if let DialogKind::PresetUnsaved(list, then) = kind {
             return self.preset_leave_answer(list, then, choice);
         }
+        if let DialogKind::Password(l) = kind {
+            return self.password_answer(*l, choice, field.unwrap_or_default());
+        }
         if choice != Choice::Confirm {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::EditClose | DialogKind::PresetUnsaved(..) => {}
+            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::EditClose | DialogKind::PresetUnsaved(..) | DialogKind::Password(_) => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
@@ -950,6 +966,11 @@ impl App {
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
             Done::ArchiveAdded { archive, dir, result } => self.on_archive_added(archive, dir, result),
             Done::ArchiveCopied { result } => self.on_archive_copied(result),
+            Done::ArchiveLocked(l) => {
+                self.job_over(super::extract::Slot::Files);
+                self.ask_password(*l);
+            }
+            Done::PasswordTried { locked, result } => self.on_password_tried(*locked, result),
             Done::Converted { target, written, failed, cancelled } => self.on_converted(target, written, failed, cancelled),
             Done::RenameFolders { serial, names } => self.on_rename_folders(serial, names),
             Done::RenamedMany { pairs, failed, left, origin } => self.on_renamed_many(pairs, failed, left, origin),

@@ -1403,17 +1403,24 @@ pub struct TextField {
     pub caret_on: bool,
     /// In `Fonts::search` rather than `body` (the command palette's).
     pub large: bool,
+    /// A password: dots in place of what's typed, which can't be copied.
+    pub hidden: bool,
     /// How far the box has risen (`lift`).
     lift: motion::Ease<1>,
 }
 
 impl TextField {
     pub fn new(edit: TextEdit) -> TextField {
-        TextField { edit, scroll: 0.0, caret_on: true, large: false, lift: motion::Ease::at([0.0]) }
+        TextField { edit, scroll: 0.0, caret_on: true, large: false, hidden: false, lift: motion::Ease::at([0.0]) }
     }
 
     fn font<'a>(&self, g: &'a Gfx) -> &'a IDWriteTextFormat {
         if self.large { &g.fonts.search } else { &g.fonts.body }
+    }
+
+    /// What's drawn: the text, or a dot for each character of a password.
+    fn shown(&self) -> std::borrow::Cow<'_, [u16]> {
+        if self.hidden { vec![0x2022; self.edit.units().len()].into() } else { self.edit.units().into() }
     }
 
     pub fn clear_rect(r: D2D_RECT_F) -> D2D_RECT_F {
@@ -1428,7 +1435,7 @@ impl TextField {
     /// The caret position under DIP `x` (mouse press or drag), for a box drawn at `r`.
     pub fn position_at(&self, g: &Gfx, r: D2D_RECT_F, with_clear: bool, x: f32) -> usize {
         let tr = Self::text_rect(r, with_clear);
-        match g.layout(self.edit.units(), self.font(g), r.bottom - r.top) {
+        match g.layout(&self.shown(), self.font(g), r.bottom - r.top) {
             Some(l) => g.position_at(&l, x - tr.left + self.scroll),
             None => 0,
         }
@@ -1472,7 +1479,7 @@ impl TextField {
     /// Where the text would start if it were drawn in `r`, and the room it's clipped to (the breadcrumbs glide there).
     pub fn place_text(&mut self, g: &Gfx, r: D2D_RECT_F, with_clear: bool) -> (f32, D2D_RECT_F) {
         let tr = Self::text_rect(r, with_clear);
-        if let Some(layout) = g.layout(self.edit.units(), self.font(g), r.bottom - r.top) {
+        if let Some(layout) = g.layout(&self.shown(), self.font(g), r.bottom - r.top) {
             self.keep_caret_in(g, &layout, tr);
         }
         (tr.left - self.scroll, tr)
@@ -1482,7 +1489,7 @@ impl TextField {
     /// icon in it, say). Returns the caret rect when focused.
     pub fn draw_text(&mut self, g: &Gfx, r: D2D_RECT_F, t: &Theme, focused: bool, clear: Option<(D2D_RECT_F, State)>) -> Option<D2D_RECT_F> {
         let tr = Self::text_rect(r, clear.is_some());
-        let layout = g.layout(self.edit.units(), self.font(g), r.bottom - r.top)?;
+        let layout = g.layout(&self.shown(), self.font(g), r.bottom - r.top)?;
         let cx = self.keep_caret_in(g, &layout, tr);
 
         g.push_clip(tr);

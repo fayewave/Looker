@@ -68,6 +68,8 @@ pub(super) struct Node {
     pub value: Option<String>,
     /// The value can be typed into (a text box).
     pub editable: bool,
+    /// It's a password's box: the value is dots.
+    pub secret: bool,
     /// A switch or tick: on or off.
     pub toggle: Option<bool>,
     /// A row, tab or choice: picked or not.
@@ -347,6 +349,7 @@ impl IRawElementProviderSimple_Impl for Elem_Impl {
             UIA_AcceleratorKeyPropertyId if !n.accel.is_empty() => VARIANT::from(BSTR::from(n.accel.as_str())),
             UIA_IsEnabledPropertyId => VARIANT::from(n.enabled),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(n.focusable),
+            UIA_IsPasswordPropertyId => VARIANT::from(n.secret),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focused),
             UIA_IsTextPatternAvailablePropertyId => VARIANT::from(n.id == DOC_ID),
             UIA_FrameworkIdPropertyId => VARIANT::from(BSTR::from("Looker")),
