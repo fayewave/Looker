@@ -1181,6 +1181,7 @@ pub fn host_main(sta: bool) {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
     use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
     HOST.store(true, Ordering::Relaxed);
+    crate::lockdown::lock();
     // (main's own mark stays here: Looker's trace has its own.)
     let _ = crate::trace::take();
     unsafe {

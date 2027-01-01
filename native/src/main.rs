@@ -43,6 +43,7 @@ mod media;
 mod instance;
 mod keys;
 mod keyvalues;
+mod lockdown;
 mod lucide;
 mod mark;
 mod metadata;

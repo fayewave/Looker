@@ -598,6 +598,90 @@ mod tests {
         assert!(workbook(&bad).expect("no host").unwrap_err().contains("not an Excel workbook"));
     }
 
+    /// What a host makes of each file listed in `LOOKER_FILES`, a line each, written to `LOOKER_OUT`: run it with two
+    /// builds as `LOOKER_DECODE_HOST_EXE` and compare the files. Videos play on the graphics card.
+    #[test]
+    #[ignore]
+    fn writes_down_what_hosts_read() {
+        use crate::imaging::{audio, video};
+        use std::hash::{Hash, Hasher};
+        use windows::Win32::Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*};
+        assert!(active(), "set LOOKER_DECODE_HOST_EXE");
+        let sum = |b: &dyn Fn(&mut std::hash::DefaultHasher)| {
+            let mut h = std::hash::DefaultHasher::new();
+            b(&mut h);
+            format!("{:08x}", h.finish() as u32)
+        };
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).unwrap();
+        }
+        let device = device.unwrap();
+        let gpu = windows::core::Interface::as_raw(&device);
+        let samples = |s: &[f32], h: &mut std::hash::DefaultHasher| s.iter().for_each(|v| v.to_bits().hash(h));
+        let mut lines = String::new();
+        for path in std::fs::read_to_string(std::env::var("LOOKER_FILES").unwrap()).unwrap().lines() {
+            let p = Path::new(path);
+            let mut line = path.to_string();
+            let mut add = |what: &str, r: String| line.push_str(&format!(" | {what} {r}"));
+            let out = Output { space: Space::Srgb, generation: 0 };
+            add("still", decode(p, 0, 400, 300, false, &out).expect("a host").map_or_else(|e| e, |d| format!("{}x{} {} frames {}", d.width, d.height, d.frames.len(), sum(&|h| d.frames.iter().for_each(|f| f.pixels.hash(h))))));
+            let job = crate::thumbs::Job { path: p.into(), stamp: 0, size: 256, cloud: false };
+            add("thumb", thumb(&job).expect("a host").map_or("none".into(), |(w, h, px)| format!("{w}x{h} {}", sum(&|s| px.hash(s)))));
+            add("facts", metadata(p).map_or("none".into(), |m| sum(&|h| format!("{m:?}").hash(h))));
+            use crate::shell_icons::Kind as Icon;
+            let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            for kind in [Icon::Extension(ext), Icon::Path(p.parent().unwrap().into()), Icon::Location(path.replace('/', "\\"), 0)] {
+                add("icon", icon(&kind, 32).expect("a host").map_or("none".into(), |i| sum(&|h| i.bgra.hash(h))));
+            }
+            if crate::format::of_path(p) == Format::Video {
+                add("video", match video::Decoder::open(p, gpu, false) {
+                    Err(e) => e,
+                    Ok((mut d, _)) => {
+                        let still = d.still_at(0, true, 0, 320, 240, 3).map(|s| s.map(|(w, h, px)| format!("{w}x{h} {}", sum(&|s| px.hash(s)))));
+                        let (mut pictures, mut sound, mut end) = (0, std::hash::DefaultHasher::new(), "going".to_string());
+                        while pictures < 60 {
+                            match d.next() {
+                                Ok(video::Item::Picture(_)) => pictures += 1,
+                                Ok(video::Item::Audio(t, s)) => {
+                                    t.hash(&mut sound);
+                                    samples(&s, &mut sound);
+                                }
+                                Ok(_) => end = "end".into(),
+                                Err(e) => end = e,
+                            }
+                            if end != "going" {
+                                break;
+                            }
+                        }
+                        format!("{still:?} {pictures} pictures, sound {:08x}, {end}", sound.finish() as u32)
+                    }
+                });
+            }
+            if matches!(crate::format::of_path(p), Format::Video | Format::Audio) {
+                add("sound", match audio::Reader::open(p, None) {
+                    Err(e) => e,
+                    Ok(mut a) => {
+                        let (mut s, mut n) = (std::hash::DefaultHasher::new(), 0);
+                        for _ in 0..200 {
+                            match a.read() {
+                                Ok(audio::Block::Samples(_, b)) => {
+                                    n += b.len();
+                                    samples(b, &mut s);
+                                }
+                                _ => break,
+                            }
+                        }
+                        format!("{n} samples {:08x}", s.finish() as u32)
+                    }
+                });
+            }
+            lines.push_str(&line.replace('\n', " "));
+            lines.push('\n');
+        }
+        std::fs::write(std::env::var("LOOKER_OUT").unwrap(), lines).unwrap();
+    }
+
     /// A 3D model through a real host: `LOOKER_DECODE_HOST_EXE` (a built looker.exe).
     #[test]
     #[ignore]
