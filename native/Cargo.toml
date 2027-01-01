@@ -23,7 +23,6 @@ windows-collections = "0.3"
 windows-core = "0.62"
 windows-future = "0.3"
 windows-numerics = "0.3"
-xcf = "0.4.0"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 # 3MF models are zips (deflate only).
 zip = { version = "2", default-features = false, features = ["deflate"] }

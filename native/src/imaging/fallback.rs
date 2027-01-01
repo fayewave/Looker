@@ -165,61 +165,10 @@ pub fn pcx(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Resul
     finish(f, &rgba, None, w, h, box_w, box_h)
 }
 
-/// GIMP's own format: the visible layers composited bottom to top ("normal" mode, layer opacity, offsets).
-/// Other blend modes draw as normal; that's close enough for a viewer.
+/// GIMP's own format (xcf.rs).
 pub fn xcf(f: &IWICImagingFactory, path: &Path, box_w: u32, box_h: u32) -> Result<Decoded, String> {
-    use xcf::{PropertyIdentifier, PropertyPayload};
-    let doc = xcf::Xcf::open(path).map_err(|e| format!("{e:?}"))?;
-    let (w, h) = doc.dimensions();
-    let mut canvas = vec![0f32; w as usize * h as usize * 4]; // premultiplied, 0..1
-    for layer in doc.layers.iter().rev() {
-        let (mut visible, mut opacity, mut ox, mut oy) = (true, 1.0f32, 0i64, 0i64);
-        for p in &layer.properties {
-            let PropertyPayload::Unknown(b) = &p.payload else { continue };
-            let be = |i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
-            match p.kind {
-                PropertyIdentifier::PropVisible => visible = be(0).is_some_and(|v| v != 0),
-                PropertyIdentifier::PropOpacity => opacity = be(0).map_or(1.0, |v| v.min(255) as f32 / 255.0),
-                PropertyIdentifier::PropOffsets => {
-                    ox = be(0).map_or(0, |v| v as i32 as i64);
-                    oy = be(4).map_or(0, |v| v as i32 as i64);
-                }
-                _ => {}
-            }
-        }
-        if !visible {
-            continue;
-        }
-        let px = layer.raw_rgba_buffer();
-        for ly in 0..layer.height as i64 {
-            let y = ly + oy;
-            if y < 0 || y >= h as i64 {
-                continue;
-            }
-            for lx in 0..layer.width as i64 {
-                let x = lx + ox;
-                if x < 0 || x >= w as i64 {
-                    continue;
-                }
-                let s = &px[(ly * layer.width as i64 + lx) as usize];
-                let a = s.a() as f32 / 255.0 * opacity;
-                let d = &mut canvas[((y * w as i64 + x) * 4) as usize..][..4];
-                for (c, v) in [s.r(), s.g(), s.b()].into_iter().enumerate() {
-                    d[c] = v as f32 / 255.0 * a + d[c] * (1.0 - a);
-                }
-                d[3] = a + d[3] * (1.0 - a);
-            }
-        }
-    }
-    // Back to straight RGBA for the shared tail.
-    let rgba: Vec<u8> = canvas
-        .chunks_exact(4)
-        .flat_map(|p| {
-            let a = p[3];
-            let un = |v: f32| if a > 0.0 { (v / a * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
-            [un(p[0]), un(p[1]), un(p[2]), (a * 255.0).round() as u8]
-        })
-        .collect();
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (w, h, rgba) = super::xcf::read(&bytes)?;
     finish(f, &rgba, None, w, h, box_w, box_h)
 }
 

@@ -33,6 +33,7 @@ pub mod video;
 pub mod webp;
 pub mod wic;
 mod unlock;
+mod xcf;
 mod zipnames;
 
 use std::path::Path;

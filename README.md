@@ -81,7 +81,7 @@ To use Looker in place of File Explorer, turn on **Open folders in Looker** in S
 - **Audio:** MP3, AAC, M4A, FLAC, WAV, AIFF, Ogg, Opus, WMA, ALAC, WavPack, Monkey's Audio, Dolby, DTS, DSD, MIDI,
   tracker modules and game audio
 - **Subtitles:** SRT, ASS/SSA, WebVTT, PGS, VobSub, DVB, teletext, closed captions and more
-- **Archives:** ZIP, 7z, RAR, TAR, gzip, bzip2, xz, Zstandard, CAB, ISO, comic books
+- **Archives:** ZIP, 7z and RAR (with a password too), TAR, gzip, bzip2, xz, Zstandard, CAB, ISO, comic books
 - **Documents:** PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), text, Markdown, JSON, XML, YAML, TOML, INI, CSV and source code
 - **3D:** OBJ, STL, PLY, 3MF, glTF
 
