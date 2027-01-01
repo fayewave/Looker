@@ -1,4 +1,4 @@
-4.0.144.0 2027-01-01
+4.0.145.0 2027-01-01
 - Looker can open and extract ZIP, 7z and RAR archives that have a password. It asks for the password once, then remembers it until you close Looker.
 - Various bug fixes.
 

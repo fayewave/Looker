@@ -46,6 +46,9 @@ type Res<T> = Result<T, Why>;
 
 /// The most header bytes read into memory.
 const MOST_HEADER: u64 = 256 << 20;
+/// The most rounds of hashing an archive's keys may take, all together: some seconds. Each salt needs a key of its own, so a
+/// made-up archive could ask for hours of it. (RAR 3's are all the same length, and real ones can have a salt for each file.)
+const MOST_ROUNDS: u64 = 1 << 27;
 /// How much of it is handed over at a time.
 const CHUNK: u64 = 1 << 18;
 
@@ -189,15 +192,18 @@ impl Unlocked {
         Unlocked { file, pieces: Vec::new(), len: 0, pos: 0, buf: Vec::new(), sums: Vec::new(), unsure: Vec::new() }
     }
 
-    fn push(&mut self, len: u64, src: Src) {
+    /// (A damaged archive's sizes can add up to more than a file's can: libarchive counts in i64.)
+    fn push(&mut self, len: u64, src: Src) -> Res<()> {
+        let end = self.len.checked_add(len).filter(|e| *e <= i64::MAX as u64).ok_or_else(damaged)?;
         if len > 0 {
             self.pieces.push(Piece { start: self.len, len, src });
-            self.len += len;
+            self.len = end;
         }
+        Ok(())
     }
 
-    fn push_bytes(&mut self, b: Vec<u8>) {
-        self.push(b.len() as u64, Src::Bytes(b));
+    fn push_bytes(&mut self, b: Vec<u8>) -> Res<()> {
+        self.push(b.len() as u64, Src::Bytes(b))
     }
 
     fn fill(&mut self) -> Res<()> {
@@ -217,7 +223,8 @@ impl Unlocked {
                 let from = off - skip;
                 let mut plain = decrypt_at(&mut self.file, *at, key, iv, from, skip + n)?;
                 plain.truncate((skip + n) as usize);
-                plain.drain(..skip as usize);
+                // (Nothing there past the end of a cut-off archive.)
+                plain.drain(..plain.len().min(skip as usize));
                 self.buf = plain;
             }
         }
@@ -566,7 +573,7 @@ impl Streams {
     }
 
     /// The packed streams with their encryption off: where each is, how long, and its key. `f` gets each in order.
-    fn unlock(&mut self, keys: &mut Keys7, mut f: impl FnMut(u64, Src)) -> Res<()> {
+    fn unlock(&mut self, keys: &mut Keys7, mut f: impl FnMut(u64, Src) -> Res<()>) -> Res<()> {
         let mut at = 32u64.checked_add(self.pos).ok_or_else(damaged)?;
         let mut k = 0;
         for d in &mut self.folders {
@@ -579,9 +586,9 @@ impl Streams {
                         }
                         let (key, iv) = keys.of(&props)?;
                         self.packs[k] = len;
-                        f(len, Src::Aes(at, key, iv));
+                        f(len, Src::Aes(at, key, iv))?;
                     }
-                    None => f(pack, Src::File(at)),
+                    None => f(pack, Src::File(at))?,
                 }
                 at = at.checked_add(pack).ok_or_else(damaged)?;
                 k += 1;
@@ -629,9 +636,15 @@ fn digests(c: &mut Cur, n: usize) -> Res<Option<u32>> {
     Ok(first.then(|| u32::from_le_bytes(b[..4].try_into().unwrap())))
 }
 
+fn more_rounds(so_far: &mut u64, n: u64) -> Res<()> {
+    *so_far += n;
+    if *so_far > MOST_ROUNDS { Err(Why::Other("it would take too long to unlock".into())) } else { Ok(()) }
+}
+
 /// The keys a 7z's password gives (one for each salt).
 struct Keys7 {
     pw: Vec<u8>,
+    rounds: u64,
     known: HashMap<(u8, Vec<u8>), Rc<Aes>>,
 }
 
@@ -660,6 +673,7 @@ impl Keys7 {
         } else if power > 24 {
             return Err(Why::Other("it's encrypted in a way Looker can't read".into()));
         } else {
+            more_rounds(&mut self.rounds, 1u64 << power)?;
             let h = Hash::new(BCRYPT_SHA256_ALG_HANDLE);
             let mut round = salt.clone();
             round.extend_from_slice(&self.pw);
@@ -710,6 +724,10 @@ fn unpack(coder: &Coder, data: Vec<u8>, size: usize) -> Res<Vec<u8>> {
         if set(&mut filters[0], std::ptr::null(), props.as_ptr(), props.len()) != 0 {
             return Err(damaged());
         }
+        // (The dictionary's size comes first in them, and is asked for whole: no more than there is to unpack.)
+        if let Some(dict) = (filters[0].options as *mut u32).as_mut() {
+            *dict = (*dict).min(size.max(4096) as u32);
+        }
         // (The options it made, a hundred bytes, are never freed. Without an end mark it says the data was cut short,
         // with all of it there: the caller checks the checksum.)
         let (mut i, mut o) = (0, 0);
@@ -729,7 +747,7 @@ fn seven(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
     if crc32(&head) != c.u32()? {
         return Err(damaged());
     }
-    let mut keys = Keys7 { pw: utf16le(pw.unwrap_or_default()), known: HashMap::new() };
+    let mut keys = Keys7 { pw: utf16le(pw.unwrap_or_default()), rounds: 0, known: HashMap::new() };
     let mut packed = 0;
     while head.first() == Some(&0x17) {
         packed += 1;
@@ -742,23 +760,19 @@ fn seven(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
             return Err(Why::Locked);
         }
         let mut data = None;
-        let mut read = Ok(());
         s.unlock(&mut keys, |len, src| {
-            read = (|| {
-                if len > MOST_HEADER {
-                    return Err(damaged());
-                }
-                let mut b = match src {
-                    Src::File(at) => read_exact_at(&mut f, at, len)?,
-                    Src::Aes(at, key, iv) => decrypt_at(&mut f, at, &key, &iv, 0, len)?,
-                    Src::Bytes(b) => b,
-                };
-                b.truncate(len as usize);
-                data = Some(b);
-                Ok(())
-            })();
+            if len > MOST_HEADER {
+                return Err(damaged());
+            }
+            let mut b = match src {
+                Src::File(at) => read_exact_at(&mut f, at, len)?,
+                Src::Aes(at, key, iv) => decrypt_at(&mut f, at, &key, &iv, 0, len)?,
+                Src::Bytes(b) => b,
+            };
+            b.truncate(len as usize);
+            data = Some(b);
+            Ok(())
         })?;
-        read?;
         let d = &s.folders[0];
         let size = *d.sizes.first().ok_or_else(damaged)?;
         if d.coders.len() != 1 || size > MOST_HEADER {
@@ -799,9 +813,9 @@ fn seven(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
             return Ok(None);
         }
         let mut u = Unlocked::new(f);
-        u.push_bytes(vec![0; 32]);
+        u.push_bytes(vec![0; 32])?;
         out.extend_from_slice(c.0);
-        finish7(&mut u, &sig, out);
+        finish7(&mut u, &sig, out)?;
         return Ok(Some(u));
     }
     let mut s = Streams::read(&mut c)?;
@@ -814,17 +828,17 @@ fn seven(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
         return Err(Why::Locked);
     }
     let mut u = Unlocked::new(f);
-    u.push_bytes(vec![0; 32]);
+    u.push_bytes(vec![0; 32])?;
     s.unlock(&mut keys, |len, src| u.push(len, src))?;
     out.push(0x04);
     s.write(&mut out);
     out.extend_from_slice(c.0);
-    finish7(&mut u, &sig, out);
+    finish7(&mut u, &sig, out)?;
     Ok(Some(u))
 }
 
 /// The header `out` after what's packed, and the signature header that says so.
-fn finish7(u: &mut Unlocked, sig: &[u8], out: Vec<u8>) {
+fn finish7(u: &mut Unlocked, sig: &[u8], out: Vec<u8>) -> Res<()> {
     let mut start = Vec::new();
     start.extend_from_slice(&(u.len - 32).to_le_bytes());
     start.extend_from_slice(&(out.len() as u64).to_le_bytes());
@@ -833,7 +847,7 @@ fn finish7(u: &mut Unlocked, sig: &[u8], out: Vec<u8>) {
     first.extend_from_slice(&crc32(&start).to_le_bytes());
     first.extend_from_slice(&start);
     u.pieces[0].src = Src::Bytes(first);
-    u.push_bytes(out);
+    u.push_bytes(out)
 }
 
 fn packed_plainly(s: &Streams) -> bool {
@@ -854,6 +868,7 @@ struct Key5 {
 
 struct Keys5 {
     pw: Vec<u8>,
+    rounds: u64,
     known: HashMap<(u8, [u8; 16]), Key5>,
 }
 
@@ -865,6 +880,7 @@ impl Keys5 {
         if power > 24 {
             return Err(Why::Other("it's encrypted in a way Looker can't read".into()));
         }
+        more_rounds(&mut self.rounds, 3u64 << power)?;
         let derive = |more: u64| {
             let mut out = [0u8; 32];
             let r = unsafe { BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(&self.pw), Some(&salt), (1u64 << power) + more, &mut out, 0) };
@@ -920,11 +936,16 @@ fn block5(body: &[u8]) -> Vec<u8> {
 /// Where a file's packed data really ends: it's padded to whole blocks when it's encrypted, and libarchive would take the
 /// padding for more of it. `len` when that can't be told.
 fn end5(f: &mut File, at: u64, key: &Aes, iv: &[u8; 16], len: u64) -> u64 {
-    let mut off = 0u64;
+    // (Some at a time: a made-up file can be blocks of three bytes each.)
+    const SOME: u64 = 4096;
+    let (mut off, mut from, mut some) = (0u64, 0u64, Vec::new());
     loop {
-        let skip = off % 16;
-        let Ok(b) = decrypt_at(f, at, key, iv, off - skip, 32) else { return len };
-        let b = b.get(skip as usize..).unwrap_or_default();
+        if off + 5 > from + some.len() as u64 {
+            from = off / 16 * 16;
+            let Ok(b) = decrypt_at(f, at, key, iv, from, SOME) else { return len };
+            some = b;
+        }
+        let b = some.get((off - from) as usize..).unwrap_or_default();
         let [flags, sum, rest @ ..] = b else { return len };
         let n = (flags >> 3 & 3) as usize + 1;
         if n > 3 || rest.len() < n || rest[..n].iter().fold(0x5A ^ flags, |a, b| a ^ b) != *sum {
@@ -943,9 +964,9 @@ fn end5(f: &mut File, at: u64, key: &Aes, iv: &[u8; 16], len: u64) -> u64 {
 
 fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
     let total = f.metadata()?.len();
-    let mut keys = Keys5 { pw: pw.unwrap_or_default().chars().take(127).collect::<String>().into_bytes(), known: HashMap::new() };
+    let mut keys = Keys5 { pw: pw.unwrap_or_default().chars().take(127).collect::<String>().into_bytes(), rounds: 0, known: HashMap::new() };
     let mut u = Unlocked::new(f.try_clone()?);
-    u.push_bytes(b"Rar!\x1A\x07\x01\x00".to_vec());
+    u.push_bytes(b"Rar!\x1A\x07\x01\x00".to_vec())?;
     let mut names: Option<Key5> = None;
     let (mut any, mut right, mut wrong) = (false, false, false);
     let mut pos = 8u64;
@@ -960,8 +981,8 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 let head = decrypt_at(&mut f, pos + 16, &k.aes, &iv, 0, 16)?;
                 let mut c = Cur(head.get(4..).unwrap_or_default());
                 let Ok(size) = c.vint() else { break };
-                let n = head.len() as u64 - c.0.len() as u64 + size;
-                if n > 4 << 20 {
+                let n = (head.len() as u64 - c.0.len() as u64).saturating_add(size);
+                if !(6..=4 << 20).contains(&n) {
                     return if right { break } else { Err(Why::Wrong) };
                 }
                 let mut b = decrypt_at(&mut f, pos + 16, &k.aes, &iv, 0, n)?;
@@ -979,11 +1000,11 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 let head = read_at(&mut f, pos, 7)?;
                 let mut c = Cur(head.get(4..).unwrap_or_default());
                 let Ok(size) = c.vint() else { break };
-                let n = head.len() as u64 - c.0.len() as u64 + size;
+                let n = (head.len() as u64 - c.0.len() as u64).saturating_add(size);
                 let b = if n > 4 << 20 { Vec::new() } else { read_at(&mut f, pos, n)? };
                 if b.len() as u64 != n || n < 6 || crc32(&b[4..]) != u32::from_le_bytes(b[..4].try_into().unwrap()) {
                     // Damaged: libarchive says what it thinks of the rest.
-                    u.push(total - pos, Src::File(pos));
+                    u.push(total - pos, Src::File(pos))?;
                     break;
                 }
                 (pos + n, b)
@@ -1018,7 +1039,7 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 put_vint(&mut b, 1);
                 put_vint(&mut b, flags & !3);
                 b.extend_from_slice(fields);
-                u.push_bytes(block5(&b));
+                u.push_bytes(block5(&b))?;
             }
             2 => {
                 let mut crypt = None;
@@ -1035,8 +1056,8 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                     }
                 }
                 let Some(mut r) = crypt else {
-                    u.push_bytes(whole);
-                    u.push(data, Src::File(start));
+                    u.push_bytes(whole)?;
+                    u.push(data, Src::File(start))?;
                     u.sums.push(None);
                     pos = next;
                     continue;
@@ -1049,8 +1070,8 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 if no {
                     // Another password than the rest: it stays locked.
                     wrong = true;
-                    u.push_bytes(whole);
-                    u.push(data, Src::File(start));
+                    u.push_bytes(whole)?;
+                    u.push(data, Src::File(start))?;
                     u.sums.push(None);
                     pos = next;
                     continue;
@@ -1089,19 +1110,19 @@ fn rar5(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 }
                 b.extend_from_slice(c.0);
                 b.extend_from_slice(&extra);
-                u.push_bytes(block5(&b));
-                u.push(len, Src::Aes(start, key.aes.clone(), iv));
+                u.push_bytes(block5(&b))?;
+                u.push(len, Src::Aes(start, key.aes.clone(), iv))?;
                 u.sums.push(crc.filter(|_| mixed).map(|crc| Sum { crc, key: key.sum }));
             }
             // Comments, recovery records and the quick list.
             3 => {}
             5 => {
-                u.push_bytes(whole);
+                u.push_bytes(whole)?;
                 break;
             }
             _ => {
-                u.push_bytes(whole);
-                u.push(data, Src::File(start));
+                u.push_bytes(whole)?;
+                u.push(data, Src::File(start))?;
             }
         }
         pos = next;
@@ -1189,7 +1210,7 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
     let total = f.metadata()?.len();
     let mut keys = Keys4 { pw: utf16le(&pw.unwrap_or_default().chars().take(127).collect::<String>()), known: HashMap::new() };
     let mut u = Unlocked::new(f.try_clone()?);
-    u.push_bytes(b"Rar!\x1A\x07\x00".to_vec());
+    u.push_bytes(b"Rar!\x1A\x07\x00".to_vec())?;
     let word = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
     let long = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
     let fix = |b: &mut Vec<u8>| {
@@ -1221,7 +1242,7 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
             let n = word(&first, 5) as u64;
             let b = read_at(&mut f, pos, n)?;
             if n < 7 || (b.len() as u64) < n {
-                u.push(total - pos, Src::File(pos));
+                u.push(total - pos, Src::File(pos))?;
                 break;
             }
             (pos + n, b)
@@ -1251,7 +1272,7 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                     b[3..5].copy_from_slice(&(flags & !0x80).to_le_bytes());
                     fix(&mut b);
                 }
-                u.push_bytes(b);
+                u.push_bytes(b)?;
             }
             0x74 if flags & 4 != 0 => {
                 any = true;
@@ -1281,8 +1302,8 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 }
                 b[3..5].copy_from_slice(&(flags & !0x404).to_le_bytes());
                 fix(&mut b);
-                u.push_bytes(b);
-                u.push(len, Src::Aes(start, key, iv));
+                u.push_bytes(b)?;
+                u.push(len, Src::Aes(start, key, iv))?;
             }
             // Comments and recovery records.
             0x75..=0x7A => {}
@@ -1290,8 +1311,8 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 if kind == 0x74 {
                     u.unsure.push(false);
                 }
-                u.push_bytes(b);
-                u.push(data, Src::File(start));
+                u.push_bytes(b)?;
+                u.push(data, Src::File(start))?;
                 if kind == 0x7B {
                     break;
                 }
@@ -1334,8 +1355,8 @@ mod tests {
         assert_eq!(decrypt_at(&mut f, 0, &key, &iv, 0, 32).unwrap(), plain);
         assert_eq!(decrypt_at(&mut f, 0, &key, &iv, 16, 3).unwrap(), plain[16..]);
         let mut u = Unlocked::new(f);
-        u.push_bytes(vec![9, 9]);
-        u.push(30, Src::Aes(0, Rc::new(key), iv));
+        u.push_bytes(vec![9, 9]).unwrap();
+        u.push(30, Src::Aes(0, Rc::new(key), iv)).unwrap();
         for from in [0u64, 2, 7, 19, 31] {
             u.pos = from;
             let mut got = Vec::new();
@@ -1351,5 +1372,111 @@ mod tests {
         }
         drop(u);
         let _ = std::fs::remove_file(&p);
+    }
+
+    fn temp(name: &str, b: &[u8]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("looker-unlock-{name}-{}.bin", std::process::id()));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    /// An archive cut off in the middle: what's past its end reads as nothing, wherever it's read from.
+    #[test]
+    fn reads_past_a_cut_off_end() {
+        let p = temp("cut", &[7; 40]);
+        let mut u = Unlocked::new(File::open(&p).unwrap());
+        u.push(1000, Src::Aes(0, Rc::new(Aes::new(&[1; 16]).unwrap()), [0; 16])).unwrap();
+        for (at, n) in [(0, 32), (5, 27), (31, 1), (32, 0), (37, 0), (45, 0)] {
+            u.pos = at;
+            u.fill().unwrap();
+            assert_eq!(u.buf.len(), n, "{at}");
+        }
+        for at in 48..1000 {
+            u.pos = at;
+            assert!(u.fill().is_err() || u.buf.is_empty(), "{at}");
+        }
+        drop(u);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Sizes that add up to more than a file can be are damage, not a number that starts again from nothing.
+    #[test]
+    fn refuses_impossible_sizes() {
+        let p = temp("sizes", b"x");
+        let mut u = Unlocked::new(File::open(&p).unwrap());
+        u.push(1 << 62, Src::File(0)).unwrap();
+        assert!(u.push(1 << 62, Src::File(0)).is_err());
+        assert!(u.push(u64::MAX, Src::File(0)).is_err());
+        assert_eq!(unsafe { Unlocked::seek_cb(std::ptr::null_mut(), &mut u as *mut _ as *mut c_void, i64::MAX, 2) }, 1 << 62);
+        drop(u);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// RAR 5 headers, encrypted, whose size is far too large (or so large that it comes round to a few bytes).
+    #[test]
+    fn refuses_impossible_header_sizes() {
+        let salt = [3u8; 16];
+        let key = Keys5 { pw: b"pw".to_vec(), rounds: 0, known: HashMap::new() }.of(0, salt).unwrap();
+        for size in [0, 1, 1 << 30, u64::MAX, u64::MAX - 9, u64::MAX - 12, u64::MAX - 13] {
+            let mut b = b"Rar!\x1A\x07\x01\x00".to_vec();
+            // The header that says the rest are encrypted: no check value, 2^0 rounds.
+            let mut body = vec![4, 0, 0, 0, 0];
+            body.extend_from_slice(&salt);
+            b.extend_from_slice(&block5(&body));
+            // One block that decrypts to what's wanted: zeros, with the vector that makes it so.
+            let mut want = vec![0u8; 4];
+            put_vint(&mut want, size);
+            want.resize(16, 0);
+            let zeros = key.aes.decrypt(&[0; 16], &[0; 16]).unwrap();
+            b.extend(zeros.iter().zip(&want).map(|(a, b)| a ^ b));
+            b.extend_from_slice(&[0; 64]);
+            let p = temp("head", &b);
+            assert_eq!(open(&p, Some("pw")).err(), Some(Why::Wrong), "{size}");
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Made-up archives can't ask for hours of hashing.
+    #[test]
+    fn stops_at_too_many_rounds() {
+        let mut k = Keys7 { pw: Vec::new(), rounds: MOST_ROUNDS - 10, known: HashMap::new() };
+        assert!(k.of(&[3]).is_ok());
+        assert!(k.of(&[4]).is_err_and(|e| matches!(e, Why::Other(_))));
+        let mut k = Keys5 { pw: Vec::new(), rounds: MOST_ROUNDS - 10, known: HashMap::new() };
+        assert!(k.of(1, [0; 16]).is_ok());
+        assert!(k.of(1, [0; 16]).is_ok(), "the same salt again costs nothing");
+        assert!(k.of(1, [1; 16]).is_err());
+        assert!(k.of(25, [2; 16]).is_err());
+    }
+
+    /// The end of a RAR 5 file's data, over blocks of all sizes; and soon enough when it's made of millions of tiny ones.
+    #[test]
+    fn finds_where_packed_data_ends() {
+        use windows::Win32::Security::Cryptography::BCryptEncrypt;
+        let key = Aes::new(&[5; 32]).unwrap();
+        let block = |size: usize, last: bool| {
+            let n = if size > 0xFFFF { 3 } else if size > 0xFF { 2 } else { 1 };
+            let flags = (n as u8 - 1) << 3 | if last { 0x40 } else { 0 };
+            let bytes = &(size as u32).to_le_bytes()[..n];
+            let mut b = vec![flags, bytes.iter().fold(0x5A ^ flags, |a, b| a ^ b)];
+            b.extend_from_slice(bytes);
+            b.resize(b.len() + size, 0xEE);
+            b
+        };
+        let many = vec![0; 2_000_000];
+        for sizes in [&[10usize, 5000, 0, 4090, 4086, 1, 70_000, 11, 4096, 12][..], &[3], &many] {
+            let mut plain: Vec<u8> = sizes.iter().enumerate().flat_map(|(i, n)| block(*n, i + 1 == sizes.len())).collect();
+            let end = plain.len() as u64;
+            plain.resize(plain.len().div_ceil(16) * 16, 0);
+            let (mut secret, mut iv, mut n) = (vec![0u8; plain.len()], [8u8; 16], 0);
+            unsafe { BCryptEncrypt(key.0, Some(&plain), None, Some(&mut iv), Some(&mut secret), &mut n, BCRYPT_FLAGS(0)) }.ok().unwrap();
+            let p = temp("end", &[&b"before"[..], &secret].concat());
+            let mut f = File::open(&p).unwrap();
+            let t = std::time::Instant::now();
+            assert_eq!(end5(&mut f, 6, &key, &[8; 16], plain.len() as u64), end);
+            assert!(t.elapsed().as_secs() < 5);
+            drop(f);
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
