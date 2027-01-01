@@ -43,7 +43,7 @@ impl App {
             return;
         }
         let name = file_name(&l.archive);
-        let body = if l.wrong { format!("That isn't the password for \u{201c}{name}\u{201d}. Try again.") } else { format!("\u{201c}{name}\u{201d} is locked with a password.") };
+        let body = if l.wrong { "Incorrect password".into() } else { name };
         let go = match l.then {
             Then::Show => "Unlock",
             Then::Extract { .. } | Then::Rows(_) => "Extract",
@@ -56,8 +56,7 @@ impl App {
         buttons.push(ui::DialogButton::new("Cancel", Choice::Cancel));
         let mut field = ui::TextField::new(TextEdit::new(""));
         field.hidden = true;
-        let mut d = ui::Dialog::new("Enter password".into(), body, buttons, 0, true).with_field(field);
-        d.field_label = Some("Password".into());
+        let d = ui::Dialog::new("Enter password".into(), body, buttons, 0, true).with_field(field);
         self.open_dialog_ui(DialogKind::Password(Box::new(l)), d);
     }
 

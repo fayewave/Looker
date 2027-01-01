@@ -367,7 +367,9 @@ impl Reader {
         loop {
             let n = unsafe { (self.l.read_data)(self.a, buf.as_mut_ptr() as *mut c_void, buf.len()) };
             if n < 0 {
-                return Err(self.error());
+                let why = self.error();
+                let unsure = self.unlocked.as_ref().and_then(|u| u.unsure.get(self.met.wrapping_sub(1))) == Some(&true);
+                return Err(if unsure && !why.contains("nsupported") { "it has a different password, or it's damaged".into() } else { why });
             }
             if sum.is_some() {
                 crc.update(&buf[..n as usize]);
@@ -1638,5 +1640,49 @@ mod tests {
             assert_eq!(password(&p), None);
             let _ = std::fs::remove_dir_all(&out);
         }
+    }
+
+    /// Real RARs with the password "password" ("12345678" for `rar_encryption_*`), in LOOKER_RARS: extracted into `out` there, each file's checksum printed.
+    #[test]
+    #[ignore]
+    fn locked_rars_open() {
+        let dir = PathBuf::from(std::env::var("LOOKER_RARS").expect("LOOKER_RARS"));
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rar")).collect();
+        files.sort();
+        assert!(!files.is_empty());
+        let mut bad = Vec::new();
+        for p in files {
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            let pw = if name.starts_with("rar_encryption") { "12345678" } else { "password" };
+            let bare = list(&p);
+            println!("{name}: {:?}", bare.as_ref().map(|l| (l.entries.len(), l.entries.iter().filter(|e| e.encrypted).count())));
+            let wrong = try_password(&p, "Password");
+            let t = std::time::Instant::now();
+            let right = try_password(&p, pw);
+            println!("  wrong {wrong:?}, right {right:?} in {} ms", t.elapsed().as_millis());
+            remember(&p, Some(pw.into()));
+            let x = extract(&p, &dir.join("out").join(&name), "", &|_| true, &mut |_, _| true);
+            remember(&p, None);
+            let x = x.map(|x| (x.files, x.failed, x.skipped_encrypted, x.why, x.ended));
+            println!("  {x:?}");
+            let says = |w: &Option<String>, t: &str| w.as_ref().is_some_and(|w| w.contains(t));
+            let good = match name.as_str() {
+                // RAR 2's cipher isn't read.
+                "rar202-comment-psw" => says(&right.as_ref().err().cloned(), "can't read"),
+                // Empty files only: nothing to check a password against.
+                "rar3-comment-psw" | "rar5_only_crypt_exfld" => right == Ok(true) && matches!(x, Ok((1.., 0, 0, None, None))),
+                // d.txt has a second password. RAR5 says so, RAR4 only fails.
+                "rar4_encrypted" => wrong == Ok(false) && right == Ok(true) && matches!(&x, Ok((3, 1, 0, w, None)) if says(w, "different password")),
+                "rar5_encrypted" => wrong == Ok(false) && right == Ok(true) && matches!(x, Ok((3, 0, 1, None, None))),
+                // libarchive doesn't read solid RAR4s, locked or not: the first file comes out.
+                n if n.starts_with("rar4_solid") => wrong == Ok(false) && right == Ok(true) && matches!(&x, Ok((1, 0, 0, None, w)) if says(w, "solid")),
+                _ => wrong == Ok(false) && right == Ok(true) && matches!(x, Ok((1.., 0, 0, None, None))),
+            };
+            if !good {
+                bad.push(name);
+
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 }

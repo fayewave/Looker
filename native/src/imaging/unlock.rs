@@ -180,11 +180,13 @@ pub struct Unlocked {
     buf: Vec<u8>,
     /// For each entry in order, the checksum libarchive can't check.
     pub sums: Vec<Option<Sum>>,
+    /// For each entry in order, whether it was decrypted with nothing to tell if the password was its own (RAR4).
+    pub unsure: Vec<bool>,
 }
 
 impl Unlocked {
     fn new(file: File) -> Unlocked {
-        Unlocked { file, pieces: Vec::new(), len: 0, pos: 0, buf: Vec::new(), sums: Vec::new() }
+        Unlocked { file, pieces: Vec::new(), len: 0, pos: 0, buf: Vec::new(), sums: Vec::new(), unsure: Vec::new() }
     }
 
     fn push(&mut self, len: u64, src: Src) {
@@ -1251,11 +1253,16 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
                 }
                 u.push_bytes(b);
             }
-            0x74 if flags & 4 != 0 && b[24] >= 29 => {
+            0x74 if flags & 4 != 0 => {
                 any = true;
                 if pw.is_none() {
                     return Err(Why::Locked);
                 }
+                // (RAR 2's own ciphers, from before it used AES.)
+                if b[24] < 29 {
+                    return Err(Why::Other("it's encrypted in a way Looker can't read".into()));
+                }
+                u.unsure.push(true);
                 let salt_at = if big { 40 } else { 32 } + word(&b, 26) as usize;
                 let mut salt = Vec::new();
                 if flags & 0x400 != 0 {
@@ -1280,6 +1287,9 @@ fn rar4(mut f: File, pw: Option<&str>) -> Res<Option<Unlocked>> {
             // Comments and recovery records.
             0x75..=0x7A => {}
             _ => {
+                if kind == 0x74 {
+                    u.unsure.push(false);
+                }
                 u.push_bytes(b);
                 u.push(data, Src::File(start));
                 if kind == 0x7B {
