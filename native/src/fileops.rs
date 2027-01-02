@@ -82,6 +82,8 @@ pub enum Done {
     Compressed { dest: PathBuf, result: Result<(usize, Vec<(PathBuf, String)>), String> },
     /// Files dropped into the folder `dir` of an archive (app/archive.rs): how many went in, and how many links didn't.
     ArchiveAdded { archive: PathBuf, dir: String, result: Result<(usize, usize), String> },
+    /// New archive: made empty, to be opened (app/archive/change.rs).
+    ArchiveMade { result: Result<PathBuf, String> },
     /// An archive to extract needs a password, and one typed in was tried (app/unlock.rs).
     ArchiveLocked(Box<crate::app::Locked>),
     PasswordTried { locked: Box<crate::app::Locked>, result: Result<bool, String> },

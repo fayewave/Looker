@@ -27,20 +27,30 @@ const TREE_FROM: f32 = 480.0;
 enum Do {
     Extract,
     ExtractTo,
+    Add,
     Copy,
     Reveal,
+    New,
     Folders,
     Settings,
 }
 
-const TOOLS: [(Do, u16, &str); 6] = [
+const TOOLS: [(Do, u16, &str); 8] = [
     (Do::Extract, 0xF829, "Extract all"),
     (Do::ExtractTo, 0xE8DE, "Extract to\u{2026}"),
+    (Do::Add, 0xE710, "Add"),
     (Do::Copy, 0xE8C8, "Copy"),
     (Do::Reveal, 0xEC50, "Reveal in Explorer"),
+    (Do::New, 0xF012, "New archive"),
     (Do::Folders, 0xF81A, "Folders"),
     (Do::Settings, 0xE713, "Settings"),
 ];
+/// How many of them are on the left; the rest are at the other end.
+const LEFT: usize = 5;
+/// Add's place in them: it has a drop-down.
+pub(in crate::app) const ADD: u8 = 2;
+/// The chevron after Add's name, and the room before it.
+const CHEVRON: f32 = 14.0;
 /// Extract's name while something's selected.
 const EXTRACT_PICKED: &str = "Extract selected";
 
@@ -191,7 +201,7 @@ impl App {
     fn archive_parts(&self) -> Parts {
         let (w, _) = self.size_dip();
         let (left, right) = (GAP, (w - GAP).max(GAP + 1.0));
-        let bare = right - left < crate::gfx::tsr(580.0);
+        let bare = right - left < crate::gfx::tsr(740.0);
         let top = self.toolbar_y();
         let tools = D2D_RECT_F { left, top, right, bottom: top + if bare { 40.0 } else { 36.0 + crate::gfx::tsr(22.0) } };
         let nav = D2D_RECT_F { left, top: tools.bottom + GAP, right, bottom: tools.bottom + GAP + BUTTON_H };
@@ -229,34 +239,44 @@ impl App {
 
     fn draw_archive_tools(&mut self, g: &Gfx, p: &Parts) {
         let Some(a) = self.archive.as_ref() else { return };
-        let ready = a.list().is_some() && self.extracting.is_none();
+        let idle = self.extracting.is_none();
+        let ready = a.list().is_some_and(|l| !l.is_empty()) && idle;
         let picked = !a.selected.is_empty();
+        let add = idle && self.archive_can_add(false) == Some(Ok(()));
+        let adding = matches!(self.menu, Some((menus::MenuKind::ArchiveAdd, _)));
         // (Off while there's nothing it could show: an archive that's locked or can't be read, a narrow window.)
         let (folders, room) = (p.tree.is_some(), p.tree.is_some() || self.archive_tree_fits(p.tools.right - p.tools.left));
         let width = |label: &str| if p.bare { 44.0 } else { (g.measure(&wide(label), &g.fonts.body).ceil() + 24.0).max(64.0) };
         // (As wide for either of its names, so the others stay put.)
-        let width = |what: Do, label: &str| if what == Do::Extract { width(label).max(width(EXTRACT_PICKED)) } else { width(label) };
+        let width = |what: Do, label: &str| match what {
+            Do::Extract => width(label).max(width(EXTRACT_PICKED)),
+            Do::Add if !p.bare => width(label) + CHEVRON,
+            _ => width(label),
+        };
         let mut left = p.tools.left;
-        let mut right = p.tools.right - TOOLS[4..].iter().map(|t| width(t.0, t.2)).sum::<f32>() - BAR_GAP;
+        let mut right = p.tools.right - TOOLS[LEFT..].iter().map(|t| width(t.0, t.2) + BAR_GAP).sum::<f32>() + BAR_GAP;
         for (i, &(what, glyph, label)) in TOOLS.iter().enumerate() {
-            let x = if i < 4 { &mut left } else { &mut right };
+            let x = if i < LEFT { &mut left } else { &mut right };
             let w = width(what, label);
             let r = D2D_RECT_F { left: *x, right: *x + w, ..p.tools };
             *x += w + BAR_GAP;
             let on = match what {
                 Do::Extract | Do::ExtractTo => ready,
                 Do::Copy => ready && picked,
+                Do::Add => add,
                 Do::Folders => room,
                 _ => true,
             };
             let id = Hit::ArchiveTool(i as u8);
-            if on {
+            // (Add keeps its tooltip when it's off: that says why.)
+            if on || what == Do::Add {
                 self.hits.add(id, r);
             }
             let st = self.state(id, on);
             let fg = match what {
                 Do::Extract => ui::button_frame(g, r, ui::Kind::Accent, &st),
                 Do::Folders => ui::quiet_frame(g, r, ui::Kind::Toggle(folders), &st),
+                Do::Add => ui::quiet_frame(g, r, ui::Kind::Toggle(adding), &st),
                 _ => ui::quiet_frame(g, r, ui::Kind::Standard, &st),
             };
             if p.bare {
@@ -265,7 +285,14 @@ impl App {
             }
             g.text(&[glyph], &g.fonts.large_icons, D2D_RECT_F { top: r.top + 7.0, bottom: r.top + 29.0, ..r }, fg, Align::Center);
             let label = if what == Do::Extract && picked { EXTRACT_PICKED } else { label };
-            g.text(&wide(label), &g.fonts.body, D2D_RECT_F { top: r.top + 30.0, bottom: r.bottom - 5.0, ..r }, fg, Align::Center);
+            let text = D2D_RECT_F { top: r.top + 30.0, bottom: r.bottom - 5.0, ..r };
+            if what == Do::Add {
+                let end = (r.left + r.right + g.measure(&wide(label), &g.fonts.body) + CHEVRON) / 2.0;
+                g.text(&wide(label), &g.fonts.body, D2D_RECT_F { right: r.right - CHEVRON, ..text }, fg, Align::Center);
+                g.text(&[0xE70D], &g.fonts.caption_icons, D2D_RECT_F { left: end - 10.0, right: end, ..text }, fg, Align::Center);
+            } else {
+                g.text(&wide(label), &g.fonts.body, text, fg, Align::Center);
+            }
         }
     }
 
@@ -433,6 +460,8 @@ impl App {
             Do::ExtractTo => self.archive_extract_to(),
             Do::Copy => self.archive_copy(),
             Do::Reveal => self.reveal(),
+            Do::Add => self.archive_add_menu(Hit::ArchiveTool(i)),
+            Do::New => self.new_archive(None),
             Do::Folders => {
                 self.settings.archive.tree = !self.settings.archive.tree;
                 settings::save(&self.settings);
@@ -659,11 +688,17 @@ impl App {
     /// What the command palette has of the archive's own actions.
     pub(in crate::app) fn archive_commands(&self) -> Vec<ui::Entry<menus::Action>> {
         use menus::{Action, item};
-        let Some(a) = self.archive.as_ref().filter(|a| a.list().is_some()) else { return Vec::new() };
+        let new = item(Action::NewArchive, 0xF012, "New archive\u{2026}", None, true);
+        let Some(a) = self.archive.as_ref().filter(|a| a.list().is_some()) else { return vec![new] };
         let (some, idle) = (!a.selected.is_empty(), self.extracting.is_none());
+        let full = idle && a.list().is_some_and(|l| !l.is_empty());
+        let add = idle && matches!(a.writable.as_ref().and_then(|w| w.get()), Some(Ok(())));
         vec![
-            item(Action::ArchiveExtractHere, 0xF829, if some { EXTRACT_PICKED } else { "Extract all" }, None, idle),
-            item(Action::ArchiveExtractTo, 0xE8DE, if some { "Extract selected to\u{2026}" } else { "Extract all to\u{2026}" }, None, idle),
+            item(Action::ArchiveAddFiles, 0xE710, "Add files\u{2026}", None, add),
+            item(Action::ArchiveAddFolder, 0xE8F4, "Add folder\u{2026}", None, add),
+            new,
+            item(Action::ArchiveExtractHere, 0xF829, if some { EXTRACT_PICKED } else { "Extract all" }, None, full),
+            item(Action::ArchiveExtractTo, 0xE8DE, if some { "Extract selected to\u{2026}" } else { "Extract all to\u{2026}" }, None, full),
             item(Action::ArchiveCopy, 0xE8C8, "Copy", accel(Cmd::Copy), some && idle),
             item(Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true),
         ]

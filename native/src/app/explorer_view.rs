@@ -3111,7 +3111,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         // Dragged in from another app, over the photo or the landing page: a drop opens it.
         let action = action.or_else(|| self.drag_in_opens().then(|| "Open".to_string()));
         // Over an archive that can't take files: why not.
-        let action = action.or_else(|| self.archive_drop_refused().filter(|_| !from_archive && self.hover.is_some_and(|h| matches!(h, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)))).map(|why| format!("Can't add: {why}")));
+        let action = action.or_else(|| self.archive_drop_refused().filter(|_| !from_archive && self.hover.is_some_and(|h| matches!(h, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)))).map(|why| super::archive::refusal(&why)));
         let tw = g.measure(&wide(&what), &g.fonts.body).max(action.as_ref().map_or(0.0, |a| g.measure(&wide(a), &g.fonts.body)));
         let w = (tw + 46.0).clamp(120.0, 340.0).ceil();
         let e = &mut self.explorer;

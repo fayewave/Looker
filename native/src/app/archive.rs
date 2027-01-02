@@ -11,7 +11,11 @@
 //! archive's folders and a search round it.
 //! The column titles sort. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
 
+mod change;
 mod window;
+
+pub(super) use change::refusal;
+pub(super) use window::ADD;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -504,8 +508,18 @@ impl App {
                 let keep: std::collections::HashSet<String> = std::mem::take(&mut a.keep).into_iter().collect();
                 a.selected = (0..a.rows.len()).filter(|&r| a.entry(r).is_some_and(|e| keep.contains(&e.path))).collect();
                 a.anchor = a.selected.first().copied();
+                // (Files just added can be far down it.)
+                if let Some(r) = a.anchor {
+                    let geo = self.archive_geom();
+                    let (view, a) = (geo.list.bottom - geo.list.top, self.archive.as_mut().unwrap());
+                    let y = r as f32 * geo.rh;
+                    if y + geo.rh > view {
+                        a.scroll = (y - (view - geo.rh) / 2.0).min((a.rows.len() as f32 * geo.rh - view).max(0.0)).max(0.0);
+                    }
+                }
             }
         }
+        let Some(a) = self.archive.as_mut() else { return };
         let made: Vec<_> = a.thumb_px.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
         for (p, w, h, px) in made {
             if let Ok(b) = g.bitmap(w, h, &px) {
@@ -517,7 +531,7 @@ impl App {
     /// Still reading the listing or thumbnails: looked at again on the poll timer (`TIMER_POLL`), not
     /// every vsync (a big solid 7z's thumbnails drew whole frames flat out for as long as they took).
     pub(super) fn archive_waiting(&self) -> bool {
-        self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
+        self.archive.as_ref().is_some_and(|a| a.entries.is_none() || a.writable.as_ref().is_some_and(|w| w.get().is_none()) || a.thumb_px.lock().is_ok_and(|v| !v.is_empty()) || Arc::strong_count(&a.thumb_px) > 1)
     }
 
     /// The card: the photo area's width, the explorer card's top and bottom.
@@ -600,6 +614,8 @@ impl App {
         if self.archive.as_mut().is_some_and(|a| crate::motion::glide_step(&mut a.glide, &mut a.scroll)) {
             self.invalidate();
         }
+        // An empty archive that takes files has buttons to add some.
+        let fill = self.archive.as_ref().is_some_and(|a| a.rows.is_empty() && a.dir.is_empty() && !a.searching() && a.list().is_some()) && self.archive_can_add(false) == Some(Ok(()));
         let Some(a) = self.archive.as_ref() else { return };
         let archive_name = file_name(&a.path);
         let total = a.rows.len();
@@ -707,6 +723,7 @@ impl App {
             Some(Err(_)) if a.shut() => Some("This archive is locked with a password".to_string()),
             Some(Err(e)) => Some(format!("Can't read this archive: {e}")),
             Some(Ok(_)) if a.rows.is_empty() && a.searching() => Some("Nothing in this archive has that in its name".to_string()),
+            Some(Ok(_)) if fill => Some("This archive is empty. Drag files into it, or choose what to add.".to_string()),
             Some(Ok(_)) if a.rows.is_empty() => Some(if a.dir.is_empty() { "This archive is empty" } else { "This folder is empty" }.to_string()),
             _ => None,
         };
@@ -716,6 +733,21 @@ impl App {
         }
         if let Some(n) = note {
             g.text(&wide(&n), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
+        }
+        if fill {
+            let labels = ["Add files\u{2026}", "Add folder\u{2026}"];
+            let ws = labels.map(|l| g.measure(&wide(l), &g.fonts.body).ceil() + 28.0);
+            let mut x = g.snap((list.left + list.right - ws[0] - ws[1] - 8.0) / 2.0);
+            for (i, (label, w)) in labels.into_iter().zip(ws).enumerate() {
+                let (id, r, on) = (Hit::ArchiveAddTo(i == 1), rect(x, list.top + 46.0, w, BTN), self.extracting.is_none());
+                if on {
+                    self.hits.add(id, r);
+                }
+                let st = self.state(id, on);
+                let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
+                g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
+                x += w + 8.0;
+            }
         }
         // A locked one's button: under that when nothing of it shows, else in the header (on the page) or the footer.
         let mut foot_right = card.right - 16.0;
@@ -771,7 +803,7 @@ impl App {
         let nsel = a.selected.len();
         let working = self.extracting.is_some();
         let (can_back, can_fwd, can_up) = (!a.back.is_empty(), !a.forward.is_empty(), !a.dir.is_empty());
-        let ready = matches!(a.entries, Some(Ok(_))) && !working;
+        let ready = a.list().is_some_and(|l| !l.is_empty()) && !working;
         let by = card.top + if self.on_page() { 0.0 } else { (HEADER_H - BTN) / 2.0 };
         let mut x = card.left + geo.inset;
         for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, can_back), (Hit::ArchiveForward, 0xE72A, can_fwd), (Hit::ArchiveUp, 0xE74A, can_up)] {
@@ -1169,26 +1201,11 @@ impl App {
         if !matches!(hit, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::ArchiveTree | Hit::ArchiveBranch(_)) {
             return None;
         }
-        let geo = self.archive_geom();
-        let a = self.archive.as_mut()?;
-        a.list()?;
-        // (Not known yet: asked, and a drop does nothing for that moment. A slow drive froze the drag.)
-        if a.writable.is_none() {
-            let known = Arc::new(OnceLock::new());
-            let (k, p) = (known.clone(), a.path.clone());
-            let _ = std::thread::Builder::new().name("archive-can-add".into()).spawn(move || k.set(crate::decodehost::archive_can_add(&p)));
-            // (A local archive answers at once: no blink of "can't be dropped".)
-            for _ in 0..10 {
-                if known.get().is_some() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            a.writable = Some(known);
-        }
-        if !matches!(a.writable.as_ref()?.get(), Some(Ok(()))) {
+        // (Not known yet: a drop does nothing for that moment.)
+        if !matches!(self.archive_can_add(true), Some(Ok(()))) {
             return None;
         }
+        let a = self.archive.as_ref()?;
         if let Hit::ArchiveRow(i) = hit {
             if let Some(e) = a.entry(i as usize).filter(|e| e.dir) {
                 return Some((e.path.clone(), Some(self.hits.rect_of(hit)?)));
@@ -1197,13 +1214,16 @@ impl App {
         if let Hit::ArchiveBranch(i) = hit {
             return Some((a.side.branch(i as usize)?, Some(self.hits.rect_of(hit)?)));
         }
-        let _ = geo;
         Some((a.dir.clone(), None))
     }
 
     /// Why files can't be dropped in, when that's known (for the drag card).
     pub(super) fn archive_drop_refused(&self) -> Option<String> {
-        self.archive.as_ref()?.writable.as_ref()?.get()?.as_ref().err().cloned()
+        let a = self.archive.as_ref()?;
+        if !a.shut() && a.locks(None).0 > 0 {
+            return Some(change::LOCKED.into());
+        }
+        a.writable.as_ref()?.get()?.as_ref().err().cloned()
     }
 
     /// Archive rows dropped onto a folder: extracted there.
@@ -1217,31 +1237,6 @@ impl App {
     fn archive_size(&self, chosen: &[String]) -> u64 {
         let picked = crate::decodehost::picker(chosen);
         self.archive.as_ref().and_then(|a| a.list()).map_or(0, |l| l.iter().filter(|e| !e.dir && picked(e)).map(|e| e.size.max(0) as u64).sum())
-    }
-
-    /// Files dropped onto the card: added to the archive, in folder `dir`.
-    pub(super) fn archive_drop_in(&mut self, paths: Vec<PathBuf>, dir: String) {
-        let Some(a) = self.archive.as_mut().filter(|_| !paths.is_empty()) else { return };
-        if self.extracting.is_some() {
-            self.show_toast("Another archive is still being worked on", false);
-            return;
-        }
-        // The thumbnail thread may still be reading it: stop that first.
-        a.thumb_gen.fetch_add(1, Ordering::Relaxed);
-        let archive = a.path.clone();
-        let paths = crate::explorer::outermost(paths);
-        let ex = Extracting::new(Slot::Files, "Adding", file_name(&archive), 0, None);
-        let w = ex.clone();
-        let run = move || {
-            let (total, links) = arc::measure(&paths);
-            w.set_total(total);
-            let r = crate::decodehost::archive_add(&archive, &paths, &dir, &mut |written, _| {
-                w.set_done(written);
-                w.go_on()
-            });
-            Done::ArchiveAdded { archive, dir, result: r.map(|n| (n, links)) }
-        };
-        self.start_in_window(ex, Box::new(run));
     }
 
     pub(super) fn on_archive_added(&mut self, archive: PathBuf, dir: String, result: Result<(usize, usize), String>) {
@@ -1467,6 +1462,7 @@ impl App {
         let busy = self.extracting.is_some();
         let here = base_name(&a.path);
         let all = n == 0;
+        let none = a.list().is_none_or(|l| l.is_empty());
         let mut e = Vec::new();
         if folder {
             e.push(menus::item(menus::Action::ArchiveOpen, 0xE8B7, "Open", Some("Enter"), true));
@@ -1478,9 +1474,16 @@ impl App {
             e.push(ui::Entry::Separator);
         }
         let to_here = if all { format!("Extract all to \u{201c}{here}\u{201d}") } else { format!("Extract to \u{201c}{here}\u{201d}") };
-        e.push(menus::item(menus::Action::ArchiveExtractHere, 0xE8B7, &to_here, None, !busy));
-        e.push(menus::item(menus::Action::ArchiveExtractTo, 0xE8DE, if all { "Extract all to\u{2026}" } else { "Extract to\u{2026}" }, None, !busy));
+        e.push(menus::item(menus::Action::ArchiveExtractHere, 0xE8B7, &to_here, None, !busy && !none));
+        e.push(menus::item(menus::Action::ArchiveExtractTo, 0xE8DE, if all { "Extract all to\u{2026}" } else { "Extract to\u{2026}" }, None, !busy && !none));
         e.push(ui::Entry::Separator);
+        if all {
+            // (Known by the next time when it isn't yet; picking one says why it can't.)
+            let add = !busy && !matches!(self.archive_can_add(true), Some(Err(_)));
+            e.push(menus::item(menus::Action::ArchiveAddFiles, 0xE710, "Add files\u{2026}", None, add));
+            e.push(menus::item(menus::Action::ArchiveAddFolder, 0xE8F4, "Add folder\u{2026}", None, add));
+            e.push(ui::Entry::Separator);
+        }
         let copy = if n > 1 { format!("Copy {n} items") } else { "Copy".to_string() };
         e.push(menus::item(menus::Action::ArchiveCopy, 0xE8C8, &copy, accel(Cmd::Copy), !all && !busy));
         e.push(menus::item(menus::Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true));
@@ -1509,6 +1512,9 @@ impl App {
             menus::Action::ArchiveExtractHere => self.archive_extract_beside(),
             menus::Action::ArchiveExtractTo => self.archive_extract_to(),
             menus::Action::ArchiveCopy => self.archive_copy(),
+            menus::Action::ArchiveAddFiles => self.archive_add_picked(false),
+            menus::Action::ArchiveAddFolder => self.archive_add_picked(true),
+            menus::Action::NewArchive => self.new_archive(None),
             menus::Action::ArchiveSelectAll => {
                 if let Some(a) = self.archive.as_mut() {
                     a.selected = (0..a.rows.len()).collect();

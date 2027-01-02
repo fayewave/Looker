@@ -25,7 +25,7 @@ impl DialogKind {
     /// A press outside the card closes it, as its Cancel (2026-11-24: every
     /// delete's).
     pub(super) fn light_dismiss(&self) -> bool {
-        matches!(self, DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents | DialogKind::IndexOff)
+        matches!(self, DialogKind::Delete(_) | DialogKind::DeleteMany(_) | DialogKind::DeleteForever(_) | DialogKind::EmptyBin | DialogKind::ClearHistory | DialogKind::ClearRecents | DialogKind::IndexOff | DialogKind::ArchiveReplace { .. })
     }
 }
 
@@ -44,6 +44,8 @@ pub(super) enum DialogKind {
     Rename(PathBuf),
     /// A locked archive's password (unlock.rs). Discard: go on without what's locked.
     Password(Box<super::unlock::Locked>),
+    /// Files for an archive's folder, some of them there already (archive/change.rs).
+    ArchiveReplace { archive: PathBuf, paths: Vec<PathBuf>, dir: String },
     Reset,
     /// The keys this command is to have, some of them another's; every keybind back to its default (keybinds.rs).
     KeyTaken(Cmd, keys::Keys),
@@ -797,6 +799,7 @@ impl App {
             DialogKind::Rip(setup) => {
                 self.start_rip(*setup, first, second == 1, field.unwrap_or_default());
             }
+            DialogKind::ArchiveReplace { archive, paths, dir } => self.archive_replace(&archive, paths, dir),
             DialogKind::Reset => self.reset_app(),
             DialogKind::KeyTaken(cmd, keys) => self.keybind_take(cmd, keys),
             DialogKind::KeysReset => self.keys_reset(),
@@ -978,6 +981,7 @@ impl App {
             Done::Extracted(r) => self.on_extracted(r),
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
             Done::ArchiveAdded { archive, dir, result } => self.on_archive_added(archive, dir, result),
+            Done::ArchiveMade { result } => self.on_archive_made(result),
             Done::ArchiveCopied { result } => self.on_archive_copied(result),
             Done::ArchiveLocked(l) => {
                 self.job_over(super::extract::Slot::Files);

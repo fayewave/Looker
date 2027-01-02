@@ -706,6 +706,7 @@ impl App {
                 flatten(&mut out, e, &MenuKind::Rows(paths), "Selection");
             }
             flatten(&mut out, self.bg_entries(), &MenuKind::ExplorerBg, "Folder");
+            flatten(&mut out, vec![super::menus::item(Action::NewArchive, 0xF012, "New archive\u{2026}", None, self.write_dest().is_some())], &MenuKind::NewItem, "Folder");
             let i = self.explorer.active_tab;
             flatten(&mut out, self.tab_entries(i), &MenuKind::Tab(i), "Tab");
             flatten(&mut out, self.arrange_entries(), &MenuKind::Layout, "View");

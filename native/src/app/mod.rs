@@ -585,6 +585,8 @@ enum Hit {
     /// An archive window's (app/archive/window.rs): a tool, the folders, one of them, its arrow, their edge, the search
     /// and its clear button.
     ArchiveTool(u8),
+    /// An empty archive's Add files… and Add folder… (true).
+    ArchiveAddTo(bool),
     ArchiveTree,
     ArchiveBranch(u32),
     ArchiveChevron(u32),

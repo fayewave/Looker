@@ -809,7 +809,11 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
     if let Some((p, why)) = w.left.first() {
         return Err(format!("{}: {why}", p.display()));
     }
-    let items = w.items;
+    // (A folder can have the archive itself in it.)
+    let items: Vec<_> = w.items.into_iter().filter(|(_, p)| !crate::explorer::same_path(p, path)).collect();
+    if items.is_empty() {
+        return Err("it can't be added to itself".into());
+    }
     // (Windows takes "Photo.jpg" and "photo.JPG" for one file: so does this.)
     let replaced: std::collections::HashSet<String> = items.iter().map(|(a, _)| a.to_lowercase()).collect();
 
@@ -1114,6 +1118,21 @@ impl NewKind {
     }
 }
 
+/// A new archive with nothing in it, at `dest` (in place of a file there), for `add` to fill.
+pub fn create_empty(dest: &Path, kind: NewKind) -> Result<(), String> {
+    // A ZIP's end record; a 7z's signature, version 0.4 and a header of no length, with its checksum.
+    let bytes: &[u8] = match kind {
+        NewKind::Zip => b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        NewKind::SevenZip => b"7z\xBC\xAF\x27\x1C\0\x04\x8D\x9B\xD5\x0F\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+    };
+    let tmp = unfinished(dest);
+    std::fs::write(&tmp, bytes).map_err(|e| {
+        discard(&tmp);
+        e.to_string()
+    })?;
+    put_in_place(&tmp, dest)
+}
+
 /// `files` and `folders` (each folder with all inside, links not followed: junctions and symbolic links are left
 /// out) as each one's name and below, in a new archive written to `dest` (written beside it first, then named, so
 /// a cancelled or failed one leaves nothing behind). `total` is set to the bytes to read before any are; `progress`
@@ -1244,6 +1263,28 @@ mod tests {
             assert_eq!(list(&ar).unwrap().entries.iter().filter(|e| e.path == "inner/added.txt").count(), 1, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty one lists as empty, takes files and keeps its format; a folder with the archive in it leaves that out.
+    #[test]
+    #[ignore]
+    fn an_empty_archive_takes_files() {
+        let d = scratch("empty");
+        std::fs::write(d.join("a.txt"), b"first").unwrap();
+        for kind in [NewKind::Zip, NewKind::SevenZip] {
+            let ar = d.join(format!("new.{}", kind.ext()));
+            create_empty(&ar, kind).unwrap();
+            assert_eq!(list(&ar).unwrap().entries, [], "{kind:?}");
+            can_add(&ar).unwrap();
+            assert_eq!(add(&ar, &[ar.clone()], "", &mut |_, _| true).unwrap_err(), "it can't be added to itself");
+            assert_eq!(add(&ar, &[d.join("a.txt")], "", &mut |_, _| true).unwrap(), 1, "{kind:?}");
+            assert_eq!(list(&ar).unwrap().entries.len(), 1, "{kind:?}");
+            assert_eq!(std::fs::read(&ar).unwrap()[..2], if kind == NewKind::Zip { *b"PK" } else { *b"7z" });
+            add(&ar, &[d.clone()], "", &mut |_, _| true).unwrap();
+            let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
+            assert!(!names.iter().any(|n| n.ends_with(&format!("new.{}", kind.ext()))), "{names:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Writes a zip and a 7z of a file and a folder (a non-ASCII name in it) and reads them back.

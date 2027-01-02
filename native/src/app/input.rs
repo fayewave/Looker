@@ -1217,6 +1217,7 @@ impl App {
                             Some(Hit::ArchiveWindow) => self.open_in_archive_window(),
                             Some(Hit::ArchiveCol(c)) => self.archive_sort(c),
                             Some(Hit::ArchiveTool(i)) => self.archive_tool(i),
+                            Some(Hit::ArchiveAddTo(folder)) => self.archive_add_picked(folder),
                             Some(Hit::ArchiveBranch(i)) => self.archive_branch_click(i as usize),
                             Some(Hit::ArchiveChevron(i)) => self.archive_branch_toggle(i as usize),
                             Some(Hit::ArchiveFindClear) => self.archive_find_clear(),
@@ -2893,7 +2894,7 @@ impl Hit {
             | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop
             | Hit::VideoSpeed | Hit::VideoSubs | Hit::MotionBadge | Hit::ArchiveBack | Hit::ArchiveForward
             | Hit::ArchiveUp | Hit::ArchiveCrumb(_) | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
-            | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveBranch(_)
+            | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveAddTo(_) | Hit::ArchiveBranch(_)
             | Hit::ArchiveChevron(_) | Hit::ArchiveFindClear
             | Hit::AudioClear | Hit::PageMapPage(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_)
             | Hit::ModelCube | Hit::DocFindButton(_) | Hit::SheetTab(_) | Hit::BatchToggle(_) | Hit::BatchButton(_)

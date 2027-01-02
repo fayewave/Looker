@@ -206,6 +206,10 @@ pub(super) enum Action {
     Convert(crate::convert::Target),
     ArchiveCopy,
     ArchiveSelectAll,
+    /// Files or folders picked to put in the archive, and a new archive made (app/archive/change.rs).
+    ArchiveAddFiles,
+    ArchiveAddFolder,
+    NewArchive,
     /// Open with (shellverbs.rs): the app at this place in the list for the file's type, or Windows' picker.
     OpenWith(u8),
     /// One of Windows' own rows (`shellitems.rs`), by its place in the open menu.
@@ -816,7 +820,7 @@ impl App {
                     self.preset_row_act(list, i, a);
                 }
             }
-            Some(MenuKind::Archive) => self.archive_action(action),
+            Some(MenuKind::Archive | MenuKind::ArchiveAdd) => self.archive_action(action),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
             Some(MenuKind::InfoAdd) => {
                 if let Action::InfoAddField(f) = action {
@@ -997,8 +1001,9 @@ pub(super) enum MenuKind {
     ListSort,
     /// The arrow beside the Inspector's button.
     InspectorSide,
-    /// An archive's rows or list.
+    /// An archive's rows or list, and its window's Add.
     Archive,
+    ArchiveAdd,
     Sort,
     /// The toolbar's ⋯: the right-click menu without what the toolbar already has.
     More,
@@ -1078,6 +1083,7 @@ impl App {
                 MenuKind::ListSort => Some(Hit::ExplorerSort),
                 MenuKind::InspectorSide => Some(Hit::InspectorSide),
                 MenuKind::NewItem => Some(Hit::ExplorerCommand(0)),
+                MenuKind::ArchiveAdd => Some(Hit::ArchiveTool(super::archive::ADD)),
                 MenuKind::Logo => Some(Hit::TitleLogo),
                 MenuKind::Crumbs(_) => Some(Hit::CrumbMore),
                 MenuKind::VideoSettings => Some(Hit::VideoSettings),

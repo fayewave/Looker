@@ -748,6 +748,13 @@ impl App {
         self.ask_window(req);
     }
 
+    /// One just made, to be filled: in an archive window, or a Viewer window with that setting off.
+    pub(super) fn open_new_archive(&mut self, file: PathBuf) {
+        let own = for_archive_window(&self.settings, &file);
+        let req = self.file_window_request(file, own);
+        self.ask_window(req);
+    }
+
     /// A file (or a folder's photos) for this Looker View window, from `hand_to_viewer`. False if it can't take it now.
     fn take_file(&mut self, file: Option<&Path>, after: &After) -> bool {
         if self.edit.is_some() || self.dialog.is_some() {

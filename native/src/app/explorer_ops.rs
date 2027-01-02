@@ -373,6 +373,7 @@ impl App {
         let e = vec![
             item(Action::NewFolder, 0xE8F4, "Folder", accel(Cmd::NewFolder), folder),
             item(Action::NewTextFile, 0xE8A5, "Text document", None, folder),
+            item(Action::NewArchive, 0xF012, "Archive\u{2026}", None, folder),
         ];
         self.show_menu_below(MenuKind::NewItem, e, anchor);
     }
@@ -1333,6 +1334,11 @@ impl App {
             }
             (Action::NewFolder, _) => self.explorer_new_folder(),
             (Action::NewTextFile, _) => self.explorer_new_text_file(),
+            (Action::NewArchive, _) => {
+                if let Some(dir) = self.write_dest() {
+                    self.new_archive(Some(dir));
+                }
+            }
             (Action::SelectAll, _) => self.explorer_select_all(),
             (Action::Refresh, _) => self.explorer_refresh_all(),
             (Action::ColShift(_) | Action::ColFit | Action::ColClose, MenuKind::Columns(_)) => {
