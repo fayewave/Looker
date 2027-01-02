@@ -1,4 +1,4 @@
-4.0.158.0 2027-01-02
+4.0.159.0 2027-01-02
 - Archives open in a window of their own, with the archive's folders on the left, a search, and buttons to extract everything or only what you select. Its columns work as the explorer's do: drag them to move or resize them, and right-click one to choose which show. To keep opening them in the photo viewer, turn off "Open archives in an archive window" in Settings > Viewer.
 - You can make a ZIP or 7z archive with New > Archive in the explorer or New archive in the archive window, then fill it with the Add button or by dragging files in. Looker asks before it replaces a file that's already in the archive.
 - New ZIP archives can have a password: use Set password in an empty archive, or Compress to > ZIP file with password in the explorer. You can also add files to a ZIP that already has one.
