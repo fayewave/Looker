@@ -120,7 +120,7 @@ impl App {
         if !typed.is_empty() {
             return self.filetypes_found(g, rows, &typed, view, open);
         }
-        let head = rows.heading(g, "Files Looker can show");
+        let head = rows.heading(g, "Supported file types");
         if self.settings.open_with != Choices::default() {
             self.heading_link(g, head, "Reset to defaults", Hit::PageLink(link::TYPES_RESET), open);
         }
@@ -132,7 +132,7 @@ impl App {
                 self.types_fold(g, rows, k, v, view, open);
             }
         }
-        rows.heading(g, "Files Looker can't show");
+        rows.heading(g, "Other file types");
         for i in 0..self.settings.open_with.extras.len() {
             self.type_row(g, rows, Slot::Extra(i as u16), view, open);
         }
@@ -185,7 +185,7 @@ impl App {
         let added: Vec<u16> = self.settings.open_with.extras.iter().enumerate().filter(|(_, (e, _))| hit(e)).map(|(i, _)| i as u16).collect();
         if !added.is_empty() {
             any = true;
-            rows.heading(g, "Files Looker can't show");
+            rows.heading(g, "Other file types");
             for i in added {
                 self.type_row(g, rows, Slot::Extra(i), view, open);
             }
@@ -196,11 +196,11 @@ impl App {
         match clean(typed).filter(|_| dotted) {
             // A type asked for by its dot (Open with's "Change what opens .prproj files"): one press adds it.
             Some(ext) => {
-                rows.heading(g, "Files Looker can't show");
+                rows.heading(g, "Other file types");
                 let r = rows.button_row(g, &format!(".{ext} isn't in the list yet"), "");
                 self.text_button(g, r, "Add", Hit::FileTypeAdd(true), ui::Kind::Standard, open);
             }
-            None => rows.note(g, "No file type matches that. If Looker can't show it, you can add it at the bottom of this page."),
+            None => rows.note(g, "No matching file types. You can add one under Other file types."),
         }
     }
 
@@ -472,7 +472,7 @@ impl App {
     }
 
     pub(super) fn confirm_types_reset(&mut self) {
-        let body = "Office files, text and code go back to the Windows default, archives to Looker Archive Viewer, and everything else Looker can show opens in Looker. Types you've added are removed.";
+        let body = "Office files, text and code go back to the Windows default, archives to Looker Archive Viewer, and all other supported types to Looker. Types you've added are removed.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::TypesReset, ui::Dialog::new("Reset default apps?".into(), body.into(), buttons, 1, false));
     }
