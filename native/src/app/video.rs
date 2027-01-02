@@ -1492,8 +1492,8 @@ impl App {
         if self.audio_shown() {
             // On the page, lined up with the waveform and the cards: their margin off the window's edges.
             a.bottom += self.preview_pad();
-            a.left += (12.0 - self.left_inset()).max(0.0);
-            a.right -= (12.0 - self.right_inset()).max(0.0);
+            let (l, r) = self.side_room();
+            (a.left, a.right) = (a.left + l, a.right - r);
             return (a, false);
         }
         if self.fullscreen.is_some() {

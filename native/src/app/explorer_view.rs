@@ -98,7 +98,7 @@ pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
 pub(super) const BAR_PAD: f32 = 5.0;
 /// Their corners: their buttons' own and the room round those, so the two curves run side by side.
 const BAR_R: f32 = ui::R_SMALL + BAR_PAD;
-const BAR_MARGIN: f32 = 8.0;
+pub(super) const BAR_MARGIN: f32 = 8.0;
 const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The Inspector's floating bar beside the counts': its button, and the arrow that picks its side.
 const INSPECTOR_ARROW_W: f32 = 18.0;
@@ -911,7 +911,7 @@ impl App {
         let t = theme::t();
         let y = main.top + CRUMB_TOP;
         let can_up = self.explorer.place.as_ref().and_then(Place::parent).is_some();
-        let mut x = main.left + 6.0;
+        let mut x = main.left + BAR_MARGIN;
         for (id, glyph, enabled) in [
             (Hit::ExplorerBack, 0xE72Bu16, self.explorer.history.can_back()),
             (Hit::ExplorerForward, 0xE72A, self.explorer.history.can_forward()),
@@ -1350,10 +1350,14 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let t = theme::t();
         let wide_footer = body.right - body.left >= 420.0;
         let footer_h = self.footer_room(); // one line always
-        let list_left = body.left + 6.0;
-        let list_right = body.right - 6.0;
-        // The columns stop short of the scrollbar (8 wide now, always: 2 more than its old resting width).
-        let (cols, slot, cols_moving) = self.col_layout(list_left, list_right - list_left - 12.0);
+        // The rows end where the command bar over them and the counts bar under them do, or short of the scrollbar, which
+        // ends there then.
+        self.fit_groups();
+        let rows_h = self.explorer.spots(row_h() * self.explorer.look.height as f32).len(self.explorer.view.len());
+        let over = rows_h > body.bottom - footer_h - (body.top + 2.0 + HEADER + 2.0);
+        let list_left = body.left + BAR_MARGIN;
+        let list_right = body.right - BAR_MARGIN - if over { ui::SCROLL_W + 4.0 } else { 0.0 };
+        let (cols, slot, cols_moving) = self.col_layout(list_left, list_right - list_left - 2.0);
         // Folder sizes being added up again shine, new ones pop (foldersizes.rs).
         if cols.iter().any(|c| c.kind == ColKind::Size) {
             self.sync_size_fx();
@@ -1453,7 +1457,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         // under it.
         // The rows run on under the floating bar; scrolling counts only what's above it, so the
         // last row still comes up clear of it.
-        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right - 10.0, bottom: body.bottom };
+        let list = D2D_RECT_F { left: list_left, top: hy + HEADER + 2.0, right: list_right, bottom: body.bottom };
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, ..list });
         self.explorer.drop_area = Some(D2D_RECT_F { bottom: (body.bottom - self.footer_room()).max(list.top), ..list });
         self.explorer.cell_tips.clear();
@@ -1780,13 +1784,13 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
 
         // The scrollbar, whenever the list overflows: drag the thumb, or press the track to jump there.
         if self.explorer.max_scroll > 0.0 {
-            let track = rect(body.right - 12.0, list.top, 12.0, view_h);
+            let track = rect(body.right - BAR_MARGIN - ui::SCROLL_W - 2.0, list.top, BAR_MARGIN + ui::SCROLL_W + 2.0, view_h);
             self.hits.add(Hit::ExplorerThumb, track);
             let thumb_h = (view_h * view_h / content_h).max(28.0);
             let ty = list.top + (view_h - thumb_h) * scroll / self.explorer.max_scroll;
             let held = self.explorer.thumb_drag.is_some();
             let lit = self.fades.hover(Hit::ExplorerThumb, held || self.hover == Some(Hit::ExplorerThumb));
-            ui::scroll_thumb(g, rect(body.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
+            ui::scroll_thumb(g, rect(body.right - BAR_MARGIN - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
         }
 
         self.draw_footer(g, body, list.bottom, wide_footer);
@@ -2537,9 +2541,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
 
         let hover_tint = ui::hover_tint();
         g.push_clip(r);
-        let slot = dragged.zip(slot).map(|(di, sy)| rect(r.left + 6.0, origin + sy + 6.0, r.right - r.left - 12.0, blocks[di].3 - 8.0));
+        let slot = dragged.zip(slot).map(|(di, sy)| rect(r.left + BAR_MARGIN, origin + sy + 6.0, r.right - r.left - 2.0 * BAR_MARGIN, blocks[di].3 - 8.0));
         moving |= self.drop_slot(g, SlotOf::Section, slot, ui::CONTROL_R);
-        let slot = row_slots.first().map(|&(sy, sh)| rect(r.left + 6.0, sy, r.right - r.left - 12.0, sh));
+        let slot = row_slots.first().map(|&(sy, sh)| rect(r.left + BAR_MARGIN, sy, r.right - r.left - 2.0 * BAR_MARGIN, sh));
         moving |= self.drop_slot(g, SlotOf::Row, slot, ui::R_SMALL);
         // Alternating row colours, counted from each section's heading.
         let mut nth = 0;
@@ -2561,7 +2565,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                     // A button, as VEIL Transient's headings are: hover tinted and outlined, pressed solid accent; the
                     // label semibold; a chevron at the right while hovered, and while folded.
                     let hr = rect(r.left + 10.0, y + 8.0, r.right - r.left - 20.0, row_h());
-                    let box_ = rect(r.left + 6.0, y + 8.0, r.right - r.left - 12.0, row_h());
+                    let box_ = rect(r.left + BAR_MARGIN, y + 8.0, r.right - r.left - 2.0 * BAR_MARGIN, row_h());
                     if only.is_some() {
                         // The flyout's title.
                         section_icon(g, it.glyph, it.tint, &g.fonts.small_icons, rect(hr.left, hr.top, 16.0, row_h()), rgb(t.label));
@@ -2600,7 +2604,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 }
                 SideTarget::Place(p) => {
                     let bar_root = if drive_k > 0.0 { drive_bar(it) } else { None };
-                    let row = rect(r.left + 6.0, y, r.right - r.left - 12.0, item_h(it));
+                    let row = rect(r.left + BAR_MARGIN, y, r.right - r.left - 2.0 * BAR_MARGIN, item_h(it));
                     // The icon and chevron are centred in the row; a drive's name and space bar are centred in it
                     // together (they sat low): the name's capitals, `DRIVE_BAR_GAP`, the bar.
                     let mid = y + (row.bottom - row.top) / 2.0;
@@ -2632,7 +2636,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                     } else if hover > 0.0 {
                         ui::surface_over(g, row, ui::R_SMALL, base, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..hover_tint }, theme::glass_pane());
                     }
-                    let x = row.left + 4.0 + (it.depth.saturating_sub(1)) as f32 * INDENT;
+                    let x = row.left + 2.0 + (it.depth.saturating_sub(1)) as f32 * INDENT;
                     if let Some(node) = &it.node {
                         // (Half a DIP down, as the list's.)
                         let cr = rect(x, icon_line + 0.5, 16.0, row_h());
@@ -2688,11 +2692,11 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         if let (Some(di), Some((_, head_y))) = (dragged, drag) {
             let raised = theme::raised();
             let it = &items[blocks[di].1];
-            let hr = rect(r.left + 6.0, head_y + 8.0, r.right - r.left - 12.0, row_h());
+            let hr = rect(r.left + BAR_MARGIN, head_y + 8.0, r.right - r.left - 2.0 * BAR_MARGIN, row_h());
             // The other drags' card, its icon and name as the heading's own, so it lifts without a jump.
             ui::drag_card(g, hr);
-            section_icon(g, it.glyph, it.tint, &g.fonts.body_icons, rect(hr.left + 4.0, hr.top, 16.0, row_h()), rgb(raised.text));
-            g.text(&wide(&it.label), &g.fonts.overline, rect(hr.left + 28.0, hr.top, hr.right - hr.left - 32.0, row_h()), rgb(raised.text), Align::Left);
+            section_icon(g, it.glyph, it.tint, &g.fonts.body_icons, rect(hr.left + 2.0, hr.top, 16.0, row_h()), rgb(raised.text));
+            g.text(&wide(&it.label), &g.fonts.overline, rect(hr.left + 26.0, hr.top, hr.right - hr.left - 30.0, row_h()), rgb(raised.text), Align::Left);
         }
         // Shading where rows run on past the top or the bottom, fading in over the first steps of a
         // scroll; the same height at both ends (the bottom's ran up past the Settings bar's room too).

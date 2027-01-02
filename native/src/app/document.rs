@@ -220,7 +220,8 @@ impl App {
         }
         let (y, h, vh) = self.view.v_scroll()?;
         let a = self.image_area();
-        let track = D2D_RECT_F { left: a.right - 4.0 - crate::ui::SCROLL_W, top: a.top + 4.0, right: a.right - 4.0, bottom: a.bottom - 4.0 };
+        let right = a.right - if self.chrome() { 0.0 } else { 4.0 };
+        let track = D2D_RECT_F { left: right - crate::ui::SCROLL_W, top: if self.chrome() { a.top } else { a.top + 4.0 }, right, bottom: if self.chrome() { a.bottom } else { a.bottom - 4.0 } };
         let len = track.bottom - track.top;
         if len < 40.0 {
             return None;

@@ -35,6 +35,10 @@ const FOOT_H: f32 = 28.0;
 /// The foot's whole height: the explorer's footer (its 28 row with 8 above and below).
 const FOOT_BOX: f32 = FOOT_H + 16.0;
 const BAR_ROW: f32 = 40.0;
+/// Over the find bar's boxes, in its card.
+const BAR_INSET: f32 = 6.0;
+/// Between a line's number and the gutter's edge.
+const NUM_GAP: f32 = 12.0;
 /// On the page, how far the text takes to fade out at its top and bottom.
 pub(super) const FADE_TOP: f32 = 20.0;
 pub(super) const FADE_BOTTOM: f32 = 32.0;
@@ -2019,14 +2023,8 @@ impl App {
 
     fn text_rects(&self) -> Option<Rects> {
         let tv = self.text.cur()?;
-        let a = self.image_area();
-        // The cards' 12 off the window's edges where no card is beside it (beside one, the area is already its
-        // margin off that card), as every panel keeps.
-        // What's left of the 12 once a card beside it is narrower than that: it eases in as the card closes, no snap
-        // at the end of the animation.
-        let (ml, mr) = ((12.0 - self.left_inset()).max(0.0), (12.0 - self.right_inset()).max(0.0));
-        let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: a.bottom + self.preview_pad() - 12.0 };
-        let card = self.on_page_rect(card);
+        let card = self.sheet_area();
+        let on_page = self.on_page();
         if card.right - card.left < 160.0 || card.bottom - card.top < 120.0 {
             return None;
         }
@@ -2035,19 +2033,31 @@ impl App {
             Some(_) => BAR_ROW + 4.0,
             None => 0.0,
         };
+        // (On the page its boxes start at the top.)
+        let bar_h = if on_page { (bar_h - BAR_INSET).max(0.0) } else { bar_h };
         let rows = self.text_rows_height();
+        // (The find bar under a row of menus, off them by what its card has over it.)
+        let rows = if on_page && rows > 0.0 && bar_h > 0.0 { rows + BAR_INSET } else { rows };
         // On the page, its foot is the window's status row.
         let in_row = self.text_foot_in_row();
         let bar = (bar_h > 0.0).then(|| rect(card.left, card.top + rows, card.right - card.left, bar_h));
-        let top = card.top + rows + bar_h + PAD / 2.0;
+        let top = card.top + rows + bar_h + if on_page && rows + bar_h == 0.0 { 0.0 } else { PAD / 2.0 };
         let body_bottom = card.bottom - if self.settings.text_status && !in_row { FOOT_BOX } else { 4.0 };
         let lines = tv.starts.len().max(1);
-        let digits = lines.to_string().len().max(3) as f32;
-        let gutter_w = if self.settings.text_numbers { digits * tv.size * 0.55 + 22.0 } else { 6.0 };
-        let gutter = D2D_RECT_F { left: card.left, top, right: card.left + gutter_w, bottom: body_bottom - 6.0 };
-        let text = D2D_RECT_F { left: gutter.right + 8.0, top, right: card.right - 8.0 - ui::SCROLL_W - 4.0, bottom: body_bottom - 6.0 };
-        let track = rect(card.right - 4.0 - ui::SCROLL_W, top, ui::SCROLL_W, text.bottom - top);
-        let htrack = rect(text.left, body_bottom - 4.0 - ui::SCROLL_W, text.right - text.left, ui::SCROLL_W);
+        let digits = lines.to_string().len().max(if on_page { 2 } else { 3 }) as f32;
+        let digits_w = digits * tv.size * 0.55;
+        // On the page the numbers (or the text, without them) start at its very edge, the scrollbar ends at the other,
+        // and the text runs to its bottom, or to the scrollbar along it.
+        let (gutter_w, gap, edge, bottom, hbar) = if on_page {
+            let end = card.bottom - if self.settings.text_status && !in_row { FOOT_BOX } else { 0.0 };
+            (if self.settings.text_numbers { digits_w + NUM_GAP } else { 0.0 }, if self.settings.text_numbers { 8.0 } else { 0.0 }, 0.0, end - if self.settings.text_wrap { 0.0 } else { ui::SCROLL_W + 4.0 }, end)
+        } else {
+            (if self.settings.text_numbers { digits_w + 22.0 } else { 6.0 }, 8.0, 4.0, body_bottom - 6.0, body_bottom - 4.0)
+        };
+        let gutter = D2D_RECT_F { left: card.left, top, right: card.left + gutter_w, bottom };
+        let text = D2D_RECT_F { left: gutter.right + gap, top, right: card.right - edge - ui::SCROLL_W - 8.0, bottom };
+        let track = rect(card.right - edge - ui::SCROLL_W, top, ui::SCROLL_W, text.bottom - top);
+        let htrack = rect(text.left, hbar - ui::SCROLL_W, text.right - text.left, ui::SCROLL_W);
         let foot = if in_row {
             let (left, right) = self.status_span();
             let bottom = self.viewport().bottom;
@@ -2183,8 +2193,9 @@ impl App {
         let mut caret_rect = None;
         // On the page it fades out where there's more above and below, with no edge to stop at.
         if on_page {
+            // (A caret at the text's edge isn't cut off.)
             let more = (tops.last().copied().unwrap_or(0.0) - scroll - view_h).clamp(0.0, FADE_BOTTOM);
-            g.push_vfade_layer(D2D_RECT_F { left: r.gutter.left, right: r.text.right + 2.0, ..r.text }, scroll.min(FADE_TOP), more);
+            g.push_vfade_layer(D2D_RECT_F { left: r.gutter.left - 2.0, right: r.text.right + 2.0, ..r.text }, scroll.min(FADE_TOP), more);
         }
         g.push_clip(D2D_RECT_F { left: r.text.left - 2.0, right: r.text.right + 2.0, top: r.text.top, bottom: r.text.bottom });
         // VEIL's launcher's typing streak, drawn first so the lines go over it, and the caret's fade (`ui::caret_fx`).
@@ -2360,7 +2371,7 @@ impl App {
                 if tv.starts[i_line] != a {
                     continue; // a very long line's further pieces
                 }
-                let nr = rect(r.gutter.left, oy + tops[i], r.gutter.right - r.gutter.left - 12.0, row);
+                let nr = rect(r.gutter.left, oy + tops[i], r.gutter.right - r.gutter.left - NUM_GAP, row);
                 let c = match bad_lines.iter().find(|b| b.0 == i_line) {
                     Some((_, true)) => warn_c,
                     Some(_) => error_c,
@@ -2434,7 +2445,8 @@ impl App {
         }
         self.hits.add(Hit::TextBar, br);
         let btn = 28.0;
-        let row1 = rect(br.left + 10.0, br.top + 6.0, br.right - br.left - 20.0, btn);
+        let (side, over) = if self.on_page() { (0.0, 0.0) } else { (10.0, BAR_INSET) };
+        let row1 = rect(br.left + side, br.top + over, br.right - br.left - 2.0 * side, btn);
         let button = |app: &mut App, id: u8, r: D2D_RECT_F, glyph: u16, on: Option<bool>, enabled: bool| {
             let hit = Hit::TextButton(id);
             if enabled {
@@ -2574,7 +2586,9 @@ impl App {
             (ft, D2D_RECT_F { right: r.foot.right - counter, top: ft, bottom: ft + FOOT_H, ..r.foot })
         } else {
             let ft = r.foot.top + 8.0;
-            (ft, D2D_RECT_F { left: r.foot.left + 12.0, right: r.foot.right - 8.0, top: ft, bottom: ft + FOOT_H })
+            // (Its last button's text ends at the edge, its own padding past it.)
+            let (l, e) = if on_page { (0.0, -8.0) } else { (12.0, 8.0) };
+            (ft, D2D_RECT_F { left: r.foot.left + l, right: r.foot.right - e, top: ft, bottom: ft + FOOT_H })
         };
         g.text_tabular(&wide(&left), &g.fonts.caption, fr, rgb(t.label), Align::Left);
         let note = if let Some(e) = &tv.error {

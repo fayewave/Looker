@@ -693,7 +693,7 @@ impl App {
         // (The toolbar's height there, as its buttons are.)
         let inset = if tools.is_some() { 0.0 } else { 3.0 };
 
-        let mut x = bar.left + if tools.is_some() { 0.0 } else { 8.0 };
+        let mut x = bar.left + if tools.is_some() || self.on_page() { 0.0 } else { 8.0 };
         let open = match self.menu {
             Some((menus::MenuKind::TextBar(k), _)) => Some(k),
             _ => None,

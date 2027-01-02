@@ -229,7 +229,7 @@ impl App {
         let label = wide("Live Photo");
         let tw = g.measure(&label, &g.fonts.caption).ceil();
         let pill_w = 14.0 + 13.0 + 8.0 + tw + 14.0;
-        let left = g.snap(a.left + (PILL_MARGIN - self.left_inset()).max(0.0));
+        let left = g.snap(a.left + self.side_room().0);
         if left + pill_w > a.right || a.bottom - a.top < h + 2.0 * PILL_MARGIN || w < 40.0 {
             return;
         }

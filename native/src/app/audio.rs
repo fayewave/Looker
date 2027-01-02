@@ -21,7 +21,6 @@ use crate::waveform::{BINS, FFT, Scan};
 /// Off the photo area's top.
 const PAD: f32 = 24.0;
 /// Off its sides: the player bar's margin, so the lanes line up with the bar under them.
-const BAR_MARGIN: f32 = 12.0;
 /// The lines under the cover: the title, who made it, and the format with the loudness.
 const TITLE_H: f32 = 26.0;
 const BYLINE_H: f32 = 20.0;
@@ -347,8 +346,8 @@ impl App {
         let lanes_share = if has_art { 0.34 } else { 0.5 };
         let wave_h = (h * lanes_share).clamp(110.0, if has_art { 300.0 } else { 380.0 }).min(h - 40.0);
         // Lined up with the bar's edges under it.
-        let left = area.left + (BAR_MARGIN - self.left_inset()).max(0.0);
-        let right = area.right - (BAR_MARGIN - self.right_inset()).max(0.0);
+        let (l, r) = self.side_room();
+        let (left, right) = (area.left + l, area.right - r);
         let bottom = area.bottom;
         let scroll = rect(left, bottom - SCROLL_H, right - left, SCROLL_H);
         let top = bottom - wave_h;

@@ -153,32 +153,51 @@ impl App {
         self.on_page() && self.chrome()
     }
 
-    /// Where they go in `card`'s place. Fullscreen keeps them off the screen's edges and clear of its exit button.
-    pub(super) fn on_page_rect(&self, card: D2D_RECT_F) -> D2D_RECT_F {
+    /// Where text, a workbook or an archive goes, in its card or on the page: the photo's area, whose sides, top and
+    /// bottom are the toolbar's and the cards'. Fullscreen's runs to the screen's edges, so they keep the margin off
+    /// those, and on the page keep clear of its exit button too.
+    pub(super) fn sheet_area(&self) -> D2D_RECT_F {
+        let a = self.image_area();
+        let (l, r) = self.side_room();
+        let card = D2D_RECT_F { left: a.left + l, top: a.top, right: a.right - r, bottom: a.bottom - if self.chrome() { 0.0 } else { explorer::MARGIN } };
         if !self.on_page() || self.chrome() || card.right - card.left < 600.0 {
             return card;
         }
-        D2D_RECT_F { left: card.left + 48.0, top: card.top + 16.0, right: card.right - 48.0, bottom: card.bottom }
+        D2D_RECT_F { left: card.left + 48.0, top: card.top + 16.0, right: card.right - 48.0, ..card }
+    }
+
+    /// What's left of the cards' margin between the photo's area and the window's edges: none but in fullscreen.
+    pub(super) fn side_room(&self) -> (f32, f32) {
+        let (v, a) = (self.viewport(), self.image_area_full());
+        ((explorer::MARGIN - (a.left - v.left)).max(0.0), (explorer::MARGIN - (v.right - a.right)).max(0.0))
     }
 
     pub(super) fn image_area_full(&self) -> D2D_RECT_F {
         let v = self.viewport();
-        let left = v.left + self.left_inset();
         // A video in a Looker View window has the whole room between the title bar and the status row, the
         // toolbar's buttons floating on it: its controls are on the picture.
         let filled = self.chrome() && self.video_fills();
         // Off the toolbar, and off the status row or the strip, by the cards' margin: the same 12 all round as
         // between the photo and a card (it touched the toolbar's buttons). Fullscreen has neither.
         let pad = if filled { 0.0 } else { self.preview_pad() };
+        // And off the window's edges where no card is beside it: everything keeps to the toolbar's two ends.
+        let left = v.left + self.left_inset().max(pad);
         let bar = if self.chrome() && !filled { TOOLBAR_H } else { 0.0 };
         let top = (v.top + bar + pad).min(v.bottom - 1.0);
         // The strip sits under the photo's column only: the cards run down past it.
         let status = if self.chrome() { status_h() } else { 0.0 };
-        let bottom = (v.bottom - status - pad - self.bottom_inset()).max(top + 1.0);
+        // Down to the status row, whose text keeps its own distance, as the cards beside it go (`cards_bottom`); the margin
+        // is off the strip.
+        let bottom = (v.bottom - status - self.bottom_inset() - pad.min(self.bottom_inset())).max(top + 1.0);
         // An Inspector at the window's right edge keeps it there too, as beside another pane (the photo
         // jumped to the edge as a dropped tab's pane settled there). The info card brings its own margins.
-        let edge = if self.preview_below() && self.band_right_gap() <= 0.0 { pad * (1.0 - self.slides.info.value()).clamp(0.0, 1.0) } else { 0.0 };
-        D2D_RECT_F { left, top, right: (v.right - self.right_inset() - edge).max(left + 1.0), bottom }
+        let right = if self.preview_below() {
+            let edge = if self.band_right_gap() <= 0.0 { pad * (1.0 - self.slides.info.value()).clamp(0.0, 1.0) } else { 0.0 };
+            self.right_inset() + edge
+        } else {
+            self.right_inset().max(pad)
+        };
+        D2D_RECT_F { left, top, right: (v.right - right).max(left + 1.0), bottom }
     }
 
     pub(super) fn caption_rect(&self, c: Caption) -> D2D_RECT_F {
@@ -232,7 +251,7 @@ impl App {
     }
 
     /// The photo's column: between the explorer card and the info card (moving with them as they slide or are
-    /// resized), a card's margin off each, 16 from the window's edges. The file's name, the strip's pills and the
+    /// resized), a card's margin off each and off the window's edges. The file's name, the strip's pills and the
     /// status row run across it.
     pub(super) fn column_span(&self) -> (f32, f32) {
         let (w, _) = self.size_dip();
@@ -1300,7 +1319,8 @@ impl App {
         // Beside the tabs its middle is a tab's (it sat 3 higher, in the title bar's).
         let beside_tabs = !self.view_only && self.title_bar_h() == 0.0;
         let middle = if beside_tabs { (super::explorer_view::TAB_TOP + super::tabstrip::STRIP_H) / 2.0 } else { TITLE_H / 2.0 };
-        let (cx, cy) = (super::explorer_view::RAIL_W / 2.0, middle);
+        // (A Looker View window has no strip: it starts where the toolbar under it does.)
+        let (cx, cy) = (if self.view_only { explorer::MARGIN + s / 2.0 } else { super::explorer_view::RAIL_W / 2.0 }, middle);
         let b = super::TITLE_ICON_BUTTON;
         let icon_button = rect(cx - b / 2.0, cy - b / 2.0, b, b);
         // The wordmark beside it in an explorer window, over the open sidebar's corner: its cap

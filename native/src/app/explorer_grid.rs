@@ -10,7 +10,7 @@
 use std::time::Instant;
 
 use super::explorer::EField;
-use super::explorer_view::{RowLook, SYNC_W, draw_sync_status, row_h, row_look, sync_status};
+use super::explorer_view::{BAR_MARGIN, RowLook, SYNC_W, draw_sync_status, row_h, row_look, sync_status};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
 use crate::motion;
@@ -492,7 +492,7 @@ impl App {
         // The cells run on under the floating bar, but for Explorer's List, which scrolls sideways
         // and so stops above it; scrolling counts only what's above it (`under`).
         let compact = layout == Layout::Compact;
-        let list = D2D_RECT_F { left: body.left + 8.0, top: body.top + 6.0, right: body.right - 14.0, bottom: if compact { body.bottom - footer_h - 10.0 } else { body.bottom } };
+        let list = D2D_RECT_F { left: body.left + BAR_MARGIN, top: body.top + 6.0, right: body.right - BAR_MARGIN - ui::SCROLL_W - 2.0, bottom: if compact { body.bottom - footer_h - 10.0 } else { body.bottom } };
         let under = if compact { 0.0 } else { footer_h };
         let (lw, lh) = ((list.right - list.left).max(1.0), (list.bottom - list.top).max(1.0));
         self.hits.add(Hit::ExplorerList, D2D_RECT_F { left: body.left, right: body.right, top: list.top, bottom: list.bottom });
@@ -789,13 +789,13 @@ impl App {
                 let tx = list.left + (view - thumb_w) * scroll / self.explorer.max_scroll;
                 ui::scroll_thumb(g, rect(tx, list.bottom + 4.0, thumb_w, ui::SCROLL_W), 0.0);
             } else {
-                let track = rect(body.right - 12.0, list.top, 12.0, view);
+                let track = rect(body.right - BAR_MARGIN - ui::SCROLL_W - 2.0, list.top, BAR_MARGIN + ui::SCROLL_W + 2.0, view);
                 self.hits.add(Hit::ExplorerThumb, track);
                 let thumb_h = (view * view / content).max(28.0);
                 let ty = list.top + (view - thumb_h) * scroll / self.explorer.max_scroll;
                 let held = self.explorer.thumb_drag.is_some();
                 let lit = self.fades.hover(Hit::ExplorerThumb, held || self.hover == Some(Hit::ExplorerThumb));
-                ui::scroll_thumb(g, rect(body.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
+                ui::scroll_thumb(g, rect(body.right - BAR_MARGIN - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
             }
         }
         self.draw_footer(g, body, body.bottom - footer_h, wide_footer);

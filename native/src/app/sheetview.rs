@@ -450,14 +450,7 @@ impl App {
     }
 
     fn sheet_rects(&self) -> Option<Rects> {
-        let a = self.image_area();
-        let card = D2D_RECT_F {
-            left: a.left + (12.0 - self.left_inset()).max(0.0),
-            top: a.top,
-            right: a.right - (12.0 - self.right_inset()).max(0.0),
-            bottom: a.bottom + self.preview_pad() - 12.0,
-        };
-        let card = self.on_page_rect(card);
+        let card = self.sheet_area();
         if card.right - card.left < 200.0 || card.bottom - card.top < 150.0 {
             return None;
         }
@@ -469,20 +462,23 @@ impl App {
         let head_h = (HEAD_H * z.clamp(0.8, 1.6)).round();
         let on_page = self.on_page();
         let top = card.top + BAR_H + if on_page { 6.0 } else { 0.0 };
-        let foot = card.bottom - TABS_H;
+        // (On the page the tabs end at its bottom, and the boxes and the scrollbar at its sides.)
+        let foot = card.bottom - if on_page { TABS_H - 4.0 } else { TABS_H };
+        let edge = if on_page { 0.0 } else { 4.0 };
         let track = ui::SCROLL_W + 6.0;
         let grid = D2D_RECT_F { left: card.left + rh_w, top: top + head_h, right: card.right - track, bottom: foot - track };
         Some(Rects {
             card,
             // On the page, a box of its own over the cells.
-            bar: if on_page { D2D_RECT_F { left: grid.left, top: card.top, right: grid.right, bottom: card.top + BAR_H } } else { D2D_RECT_F { left: card.left, top: card.top, right: card.right, bottom: top } },
+            bar: if on_page { D2D_RECT_F { bottom: card.top + BAR_H, ..card } } else { D2D_RECT_F { left: card.left, top: card.top, right: card.right, bottom: top } },
             corner: D2D_RECT_F { left: card.left, top, right: grid.left, bottom: grid.top },
             colhead: D2D_RECT_F { left: grid.left, top, right: grid.right, bottom: grid.top },
             rowhead: D2D_RECT_F { left: card.left, top: grid.top, right: grid.left, bottom: grid.bottom },
             grid,
-            vtrack: D2D_RECT_F { left: card.right - 4.0 - ui::SCROLL_W, top: grid.top + 2.0, right: card.right - 4.0, bottom: grid.bottom - 2.0 },
+            vtrack: D2D_RECT_F { left: card.right - edge - ui::SCROLL_W, top: grid.top + 2.0, right: card.right - edge, bottom: grid.bottom - 2.0 },
             htrack: D2D_RECT_F { left: grid.left + 2.0, top: foot - 4.0 - ui::SCROLL_W, right: grid.right - 2.0, bottom: foot - 4.0 },
-            tabs: D2D_RECT_F { left: if on_page { grid.left - 10.0 } else { card.left }, top: foot, right: card.right, bottom: card.bottom },
+            // (Its first tab is 10 in.)
+            tabs: if on_page { D2D_RECT_F { left: card.left - 10.0, top: foot, right: card.right + 10.0, bottom: foot + TABS_H } } else { D2D_RECT_F { top: foot, ..card } },
         })
     }
 

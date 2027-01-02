@@ -15,15 +15,15 @@ use crate::pages::{Layout, Request};
 
 /// The pictures' width, DIPs.
 const THUMB_W: f32 = 88.0;
-/// The page numbers' column, left of the pictures.
-const NUM_W: f32 = 24.0;
+/// A digit's room in the page numbers' column, left of the pictures: it's as wide as the last page's number.
+const DIGIT_W: f32 = 8.0;
 const NUM_GAP: f32 = 8.0;
 /// Between one picture and the next.
 const ROW_GAP: f32 = 14.0;
 /// Room round each picture for its ring.
 const RING: f32 = 4.0;
-/// The map's width, and what it takes off the photo's area with the gap after it.
-pub(super) const MAP_W: f32 = NUM_W + NUM_GAP + THUMB_W + RING + BAR_GAP + ui::SCROLL_W;
+/// The map's width less its numbers, and what it takes off the photo's area with the gap after it.
+const MAP_W: f32 = NUM_GAP + THUMB_W + RING + BAR_GAP + ui::SCROLL_W;
 /// Between the pictures and the map's own scrollbar at its right.
 const BAR_GAP: f32 = 8.0;
 const MAP_GAP: f32 = 12.0;
@@ -88,7 +88,13 @@ impl App {
 
     /// What the map takes off the photo's area `w` wide (none when that would leave the pages too little).
     pub(super) fn page_map_room(&self, w: f32) -> f32 {
-        if self.page_map_wanted() && w - MAP_W - MAP_GAP >= 360.0 { MAP_W + MAP_GAP } else { 0.0 }
+        let map = MAP_W + self.page_num_w() + MAP_GAP;
+        if self.page_map_wanted() && w - map >= 360.0 { map } else { 0.0 }
+    }
+
+    /// The numbers' column: as wide as the last one.
+    fn page_num_w(&self) -> f32 {
+        self.viewer.shown.as_ref().map_or(1, |e| e.page_count().max(1).to_string().len()) as f32 * DIGIT_W
     }
 
     /// Where the map sits: left of the photo's area, the full height of it.
@@ -97,7 +103,8 @@ impl App {
         // Fullscreen's area runs to the screen's edges: the map keeps the cards' gap off them.
         let v = if self.chrome() { 0.0 } else { MAP_GAP };
         (self.page_map_room(a.right - a.left) > 0.0)
-            .then(|| D2D_RECT_F { left: a.left + RING, right: a.left + RING + MAP_W - RING, top: a.top + v, bottom: a.bottom - v })
+            // (The first picture's top is the page's, its ring over it; the numbers start at the area's edge.)
+            .then(|| D2D_RECT_F { left: a.left + v, right: a.left + v + MAP_W + self.page_num_w(), top: a.top + v - RING, bottom: a.bottom - v })
     }
 
     pub(super) fn draw_page_map(&mut self, g: &Gfx) {
@@ -150,6 +157,7 @@ impl App {
 
         let t = theme::t();
         self.hits.add(Hit::PageMap, r);
+        let num_w = self.page_num_w();
         let clip = D2D_RECT_F { left: r.left - RING, right: r.right + RING, ..r };
         g.push_clip(clip);
         // Pages scrolled past an end fade out there, the fade growing in over the first `FADE`
@@ -161,9 +169,9 @@ impl App {
             if y + h < r.top - RING || y > r.bottom + RING {
                 continue;
             }
-            let tr = D2D_RECT_F { left: r.left + NUM_W + NUM_GAP, top: y, right: r.left + NUM_W + NUM_GAP + THUMB_W, bottom: y + h };
+            let tr = D2D_RECT_F { left: r.left + num_w + NUM_GAP, top: y, right: r.left + num_w + NUM_GAP + THUMB_W, bottom: y + h };
             let current = i == cur;
-            let num = rect(r.left, y, NUM_W, 16.0);
+            let num = rect(r.left, y, num_w, 16.0);
             // Subtle drop shadows under the numbers and pages, so they lift off the checkerboard:
             // the number's a dark copy 1 DIP down (fainter on the light themes, under dark text); the page's the
             // panels' soft shadow, lighter.
@@ -197,7 +205,8 @@ impl App {
         // Its own scrollbar down its right, while the pages don't all fit (the document's style and behaviour).
         self.page_map.bar = None;
         if max > 0.0 && view_h > 40.0 {
-            let track = D2D_RECT_F { left: r.right - ui::SCROLL_W, right: r.right, ..r };
+            let track = D2D_RECT_F { left: r.right - ui::SCROLL_W, top: r.top + RING, right: r.right, bottom: r.bottom };
+            let view_h = track.bottom - track.top;
             let thumb = (view_h * view_h / (view_h + max)).max(28.0);
             self.page_map.bar = Some((track, thumb, max));
             let ty = track.top + (view_h - thumb) * scroll / max;

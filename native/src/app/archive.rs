@@ -24,6 +24,8 @@ use crate::imaging::archive::{self as arc, Entry, Listing};
 const ROW_BASE: f32 = 26.0;
 const COLS_H: f32 = 26.0;
 const HEADER_H: f32 = 46.0;
+/// Its buttons' height.
+const BTN: f32 = 28.0;
 const FOOT_H: f32 = 44.0;
 /// A press moved this far is a drag or a rectangle, not a click (the explorer's DRAG_START).
 const DRAG_START: f32 = 5.0;
@@ -268,6 +270,9 @@ struct Geom {
     list: D2D_RECT_F,
     /// Whether its own foot shows under the list.
     foot: bool,
+    /// The header's height, and how far in from the card's sides everything is.
+    head: f32,
+    inset: f32,
     rh: f32,
     name: (f32, f32),
     icon: (f32, f32),
@@ -359,24 +364,23 @@ impl App {
 
     /// The card: the photo area's width, the explorer card's top and bottom.
     fn archive_geom(&self) -> Geom {
-        let a = self.image_area();
-        let v = self.viewport();
-        let m = super::explorer::MARGIN;
-        let (ml, mr) = ((m - self.left_inset()).max(0.0), (m - self.right_inset()).max(0.0));
         // Under the toolbar, which sits over the photo's column.
-        let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: a.bottom.min(v.bottom - m) };
-        let card = self.on_page_rect(card);
+        let card = self.sheet_area();
         // On the page, what it holds is in the window's status row; a partly locked one's button is in the header, or
         // still at the foot where that's too narrow.
         let foot = !self.on_page_rows() || (card.right - card.left < 620.0 && self.archive.as_ref().is_some_and(|a| !a.shut() && a.locks(None).0 > 0));
-        let list = D2D_RECT_F { left: card.left + 6.0, top: card.top + HEADER_H + COLS_H + 2.0, right: card.right - 16.0, bottom: card.bottom - if foot { FOOT_H } else { 0.0 } };
+        // The header's buttons, the rows and the scrollbar share two edges: the page's own, or a margin inside the card.
+        let (inset, head) = if self.on_page() { (0.0, BTN + 8.0) } else { (12.0, HEADER_H) };
         let height = self.explorer.look.height.max(1) as f32;
         let rh = crate::gfx::row(ROW_BASE) * height;
+        let (top, bottom) = (card.top + head + COLS_H + 2.0, card.bottom - if foot { FOOT_H } else { 0.0 });
+        let over = self.archive.as_ref().is_some_and(|a| a.rows.len() as f32 * rh > bottom - top);
+        let list = D2D_RECT_F { left: card.left + inset, top, right: card.right - inset - if over { crate::ui::SCROLL_W + 4.0 } else { 0.0 }, bottom };
         let icon = if height <= 1.0 { (24.0, 18.0) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         let size_w = 100.0;
         let date_w = if card.right - card.left > 560.0 { 150.0 } else { 0.0 };
         let name_end = list.right - date_w - size_w - 8.0;
-        Geom { card, list, foot, rh, name: (list.left, name_end.max(list.left + 80.0)), icon }
+        Geom { card, list, foot, head, inset, rh, name: (list.left, name_end.max(list.left + 80.0)), icon }
     }
 
     /// The row at y on the list (None past the last).
@@ -420,10 +424,9 @@ impl App {
 
         // The header: Back, Forward, Up; where in the archive (each part a step up); the actions.
         let on_page = self.on_page();
-        // On the page its ends line up with the rows'.
-        let (pad, pad_r) = if on_page { (list.left - card.left, card.right - list.right) } else { (12.0, 12.0) };
-        let btn = 28.0;
-        let by = card.top + (HEADER_H - btn) / 2.0;
+        let pad = geo.inset;
+        let btn = BTN;
+        let by = card.top + if on_page { 0.0 } else { (HEADER_H - btn) / 2.0 };
         let mut x = card.left + pad;
         for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, can_back), (Hit::ArchiveForward, 0xE72A, can_fwd), (Hit::ArchiveUp, 0xE74A, can_up)] {
             let r = rect(x, by, btn, btn);
@@ -440,7 +443,7 @@ impl App {
         let to_label = "Extract to\u{2026}";
         let w_all = g.measure(&wide(&all_label), &g.fonts.body).ceil() + 28.0;
         let w_to = g.measure(&wide(to_label), &g.fonts.body).ceil() + 28.0;
-        let r_all = rect(card.right - pad_r - w_all, by, w_all, btn);
+        let r_all = rect(card.right - pad - w_all, by, w_all, btn);
         let r_to = rect(r_all.left - 8.0 - w_to, by, w_to, btn);
         for (id, r, label, kind) in [(Hit::ArchiveExtractTo, r_to, to_label.to_string(), ui::Kind::Standard), (Hit::ArchiveExtractAll, r_all, all_label, ui::Kind::Accent)] {
             if ready {
@@ -483,7 +486,7 @@ impl App {
         }
 
         // Column titles, the explorer's (its font and placeholder ink).
-        let hy = card.top + HEADER_H;
+        let hy = card.top + geo.head;
         if !on_page {
             g.fill(rect(card.left + 1.0, hy - 0.5, card.right - card.left - 2.0, g.px()), rgb(t.divider));
         }
@@ -613,7 +616,7 @@ impl App {
         let mut foot_right = card.right - 16.0;
         if locked {
             let (label, w) = (unlock, unlock_w);
-            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { unlock_head.unwrap_or(rect(card.right - pad_r - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn)) };
+            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { unlock_head.unwrap_or(rect(card.right - pad - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn)) };
             if !shut {
                 foot_right = r.left - 12.0;
             }
@@ -626,7 +629,7 @@ impl App {
         if max_scroll > 0.0 {
             let thumb_h = (view_h * view_h / (total as f32 * rh)).max(28.0);
             let ty = list.top + (view_h - thumb_h) * scroll / max_scroll;
-            ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
+            ui::scroll_thumb(g, rect(card.right - pad - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
         }
 
         // The footer: what's here (the window's status row says it on the page).
@@ -634,7 +637,7 @@ impl App {
             return;
         }
         let foot = D2D_RECT_F { top: card.bottom - FOOT_H, ..card };
-        let text_r = D2D_RECT_F { left: card.left + 16.0, right: foot_right, ..foot };
+        let text_r = D2D_RECT_F { left: card.left + pad, right: foot_right, ..foot };
         let parts: Vec<String> = self.archive_status().into_iter().map(|p| p.1).collect();
         if !parts.is_empty() {
             g.text(&wide(&parts.join(" \u{b7} ")), &g.fonts.body, text_r, rgb(t.label), Align::Left);
