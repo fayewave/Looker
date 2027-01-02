@@ -28,6 +28,8 @@ const STIFF: f32 = 19.0;
 const THERE: f32 = 0.3;
 /// The longest step a spring takes in a frame: one that took longer to draw doesn't make the files jump.
 const LONGEST: f32 = 1.0 / 30.0;
+/// How much faster what's left of a change goes once the list is scrolled.
+const HURRY: f32 = 2.5;
 /// A run of wheel steps with the pointer still keeps the file it began on, this long (seconds) between steps.
 const HOLD: f32 = 1.5;
 
@@ -101,6 +103,8 @@ struct Mover {
     path: PathBuf,
     now: [f32; N],
     vel: [f32; N],
+    /// Where it was going last frame.
+    aim: [f32; N],
     /// Its icon's size in the view left.
     icon: f32,
     /// Its name as it's set now, and how much of it shows.
@@ -112,7 +116,17 @@ struct Mover {
 
 impl Mover {
     fn still(path: PathBuf, s: &Spot) -> Mover {
-        Mover { path, now: s.at, vel: [0.0; N], icon: s.at[ICON], look: s.look, name: 1.0, from: middle(&s.at) }
+        Mover { path, now: s.at, vel: [0.0; N], aim: s.at, icon: s.at[ICON], look: s.look, name: 1.0, from: middle(&s.at) }
+    }
+
+    /// The view scrolled (or changed size) since the last frame: the file goes with it at once, as far from its place as it
+    /// was. Chasing its place instead, it dragged behind the wheel, and never got there while the wheel turned.
+    fn carry(&mut self, to: &Spot) {
+        for i in 0..N {
+            if self.look == to.look || ![NAME, NAME + 1, WIDTH].contains(&i) {
+                self.now[i] += to.at[i] - self.aim[i];
+            }
+        }
     }
 
     /// A frame on, `dt` seconds, towards `to`.
@@ -120,6 +134,7 @@ impl Mover {
         /// A name's fade out of one look, and into another.
         const OUT: f32 = 0.07;
         const IN: f32 = 0.12;
+        self.aim = to.at;
         if self.look.runs_on(to.look, text_w) {
             self.look = to.look;
             self.name = (self.name + dt / IN).min(1.0);
@@ -225,10 +240,14 @@ pub(super) struct Morph {
     /// How much of the view left's stripes showed when it was left.
     banded: f32,
     movers: HashMap<usize, Mover>,
-    heads: HashMap<usize, ([f32; 4], [f32; 4])>,
-    rest: Option<([f32; M], [f32; M])>,
+    /// The headings, and the rest: where they are, their speed, and where they were going last frame.
+    heads: HashMap<usize, ([f32; 4], [f32; 4], [f32; 4])>,
+    rest: Option<([f32; M], [f32; M], [f32; M])>,
     began: Instant,
     last: Option<Instant>,
+    /// The scroll last frame, and whether it has moved since the view changed: what's left is then over sooner.
+    scroll: f32,
+    hurry: bool,
 }
 
 /// The file the view changes about: the point it's under, and how far across and down it that is.
@@ -238,6 +257,8 @@ pub(super) struct Anchor {
     at: (f32, f32),
     frac: (f32, f32),
     when: Instant,
+    /// The scroll that kept it there (None until drawn): scrolled since, the run is over.
+    pub(super) scroll: Option<f32>,
 }
 
 /// What `morph_leave` found in the view being left, for `morph_enter`.
@@ -387,16 +408,16 @@ impl App {
         };
         let mut seen = geo.in_sight(e.view.len());
         let held = e.zoom_hold.as_ref().zip(at).filter(|(h, (x, y))| {
-            h.when.elapsed().as_secs_f32() < HOLD && (h.at.0 - x).abs() + (h.at.1 - y).abs() < 6.0 && e.index_of(&h.path).is_some()
+            h.scroll.is_none_or(|s| (s - geo.scroll).abs() < 0.5) && h.when.elapsed().as_secs_f32() < HOLD && (h.at.0 - x).abs() + (h.at.1 - y).abs() < 6.0 && e.index_of(&h.path).is_some()
         });
         let anchor = match (held, at) {
-            (Some((h, _)), _) => Some(Anchor { when: Instant::now(), ..h.clone() }),
+            (Some((h, _)), _) => Some(Anchor { when: Instant::now(), scroll: None, ..h.clone() }),
             (None, Some((x, y))) => {
                 let off = |c: D2D_RECT_F| (c.left - x).max(x - c.right).max(0.0).hypot((c.top - y).max(y - c.bottom).max(0.0));
                 seen.iter().copied().min_by(|&a, &b| off(geo.cell(a)).total_cmp(&off(geo.cell(b)))).and_then(|i| {
                     let c = geo.cell(i);
                     let frac = (((x - c.left) / (c.right - c.left)).clamp(0.0, 1.0), ((y - c.top) / (c.bottom - c.top)).clamp(0.0, 1.0));
-                    Some(Anchor { path: e.row(i)?.path.clone(), at: (x, y), frac, when: Instant::now() })
+                    Some(Anchor { path: e.row(i)?.path.clone(), at: (x, y), frac, when: Instant::now(), scroll: None })
                 })
             }
             (None, None) => {
@@ -405,7 +426,7 @@ impl App {
                     let c = geo.cell(i);
                     let f = if cursor.is_some() { 0.5 } else { 0.0 };
                     let at = (c.left + (c.right - c.left) * f, c.top + (c.bottom - c.top) * f);
-                    Some(Anchor { path: e.row(i)?.path.clone(), at, frac: (f, f), when: Instant::now() })
+                    Some(Anchor { path: e.row(i)?.path.clone(), at, frac: (f, f), when: Instant::now(), scroll: None })
                 })
             }
         };
@@ -440,7 +461,7 @@ impl App {
                 (m.old, m.left, m.fresh, m.began) = (geo, l.left, true, Instant::now());
             }
             None => {
-                e.morph = Some(Morph { old: geo, left: l.left, fresh: true, banded: 1.0, movers: HashMap::new(), heads: HashMap::new(), rest: None, began: Instant::now(), last: None });
+                e.morph = Some(Morph { old: geo, left: l.left, fresh: true, banded: 1.0, movers: HashMap::new(), heads: HashMap::new(), rest: None, began: Instant::now(), last: None, scroll: 0.0, hurry: false });
             }
         }
         self.invalidate();
@@ -512,15 +533,21 @@ impl App {
             dt = m.last.map_or(1.0 / 60.0, |l| (now - l).as_secs_f32()) / slow;
         }
         m.last = Some(now);
+        m.hurry = !m.fresh && (m.hurry || (geo.scroll - m.scroll).abs() > 0.5);
+        m.scroll = geo.scroll;
+        if m.hurry {
+            dt *= HURRY;
+        }
         let n = self.explorer.view.len();
         let heads = self.explorer.sections.len();
 
         // The files that were in sight, at their places in this list, from where they were drawn last.
-        if std::mem::take(&mut m.fresh) {
+        let fresh = std::mem::take(&mut m.fresh);
+        if fresh {
             let mut was = std::mem::take(&mut m.movers);
             let old = m.old.clone();
             // (Left before it had come: its files' icons are still between the view before it and it.)
-            let turned = m.rest.as_ref().map_or(1.0, |(v, _)| v[TURNED]);
+            let turned = m.rest.as_ref().map_or(1.0, |(v, ..)| v[TURNED]);
             m.banded = late(turned);
             for (i, path, depth) in std::mem::take(&mut m.left) {
                 let to = if self.explorer.row(i).is_some_and(|r| r.path == path) { Some(i) } else { self.explorer.index_of(&path) };
@@ -532,7 +559,7 @@ impl App {
                 };
                 m.movers.insert(to, v);
             }
-            if let Some((v, vel)) = &mut m.rest {
+            if let Some((v, vel, _)) = &mut m.rest {
                 (v[TURNED], vel[TURNED]) = (0.0, 0.0);
             }
         }
@@ -547,11 +574,14 @@ impl App {
             let depth = self.explorer.depth_at(vi);
             let (to, text_w) = self.spot_of(g, geo, vi, &row, depth);
             if !m.movers.contains_key(&vi) {
-                // Out of sight till now.
-                let (s, _) = self.spot_of(g, &m.old, vi, &row, depth);
+                // Out of sight in the view left; or scrolled into sight since, in its place.
+                let s = if fresh { self.spot_of(g, &m.old, vi, &row, depth).0 } else { Spot { at: to.at, look: to.look } };
                 m.movers.insert(vi, Mover::still(row.path.clone(), &s));
             }
             let Some(v) = m.movers.get_mut(&vi) else { continue };
+            if !fresh {
+                v.carry(&to);
+            }
             v.step(&to, text_w, dt);
             let (x, y) = middle(&to.at);
             // (The one the view changes about is never behind another.)
@@ -560,11 +590,17 @@ impl App {
         }
 
         let rest_to = Morph::rest_of(geo);
-        let (rest, vel) = m.rest.get_or_insert_with(|| {
+        let (rest, vel, aim) = m.rest.get_or_insert_with(|| {
             let mut was = Morph::rest_of(&m.old);
             was[TURNED] = 0.0;
-            (was, [0.0; M])
+            (was, [0.0; M], rest_to)
         });
+        if !fresh {
+            for i in [TOP, SIDE_BAR, SIDE_BAR + 1, FOOT_BAR, FOOT_BAR + 1] {
+                rest[i] += rest_to[i] - aim[i];
+            }
+        }
+        *aim = rest_to;
         for bar in [SIDE_BAR, FOOT_BAR] {
             // One coming on comes on where it goes; one going stays where it was.
             if rest[bar + 2] < 0.01 {
@@ -629,8 +665,12 @@ impl App {
             let to = geo.head(k);
             let to = [to.left, g.snap(to.top), to.right, to.bottom];
             let from = m.old.head(k);
-            let (at, vel) = m.heads.entry(k).or_insert(([from.left, from.top, from.right, from.bottom], [0.0; 4]));
+            let (at, vel, aim) = m.heads.entry(k).or_insert(([from.left, from.top, from.right, from.bottom], [0.0; 4], to));
             for i in 0..4 {
+                if !fresh {
+                    at[i] += to[i] - aim[i];
+                }
+                aim[i] = to[i];
                 spring(&mut at[i], &mut vel[i], to[i], dt);
             }
             let r = D2D_RECT_F { left: at[0], top: at[1], right: at[2], bottom: at[3] };
@@ -787,7 +827,7 @@ impl Morph {
 
     fn settled(&self, geo: &Geo) -> bool {
         let to = Morph::rest_of(geo);
-        let rest = self.rest.as_ref().is_some_and(|(v, _)| (0..3).all(|i| (v[i] - to[i]).abs() < 0.02) && (v[TOP] - to[TOP]).abs() < THERE);
+        let rest = self.rest.as_ref().is_some_and(|(v, ..)| (0..3).all(|i| (v[i] - to[i]).abs() < 0.02) && (v[TOP] - to[TOP]).abs() < THERE);
         rest && !self.fresh && self.movers.values().all(|v| v.name >= 1.0 && v.vel.iter().all(|s| s.abs() < THERE * STIFF * 0.5))
     }
 }
@@ -836,6 +876,25 @@ mod tests {
         // All of a file together.
         let a = at(900.0);
         assert!((a[PICTURE + 1] - a[1] - 4.0).abs() < 0.01 && (a[3] - a[1] - 26.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrolling_carries_files_on_their_way() {
+        let spot = |x: f32, top: f32| Spot::new(rect(x, top, 400.0, 26.0), rect(x + 6.0, top + 4.0, 24.0, 18.0), (x + 44.0, top + 13.0), (390.0, top + 13.0), 6.0, Look::Line(100.0));
+        let (mut a, mut b) = (Mover::still(PathBuf::new(), &spot(0.0, 50.0)), Mover::still(PathBuf::new(), &spot(0.0, 50.0)));
+        for i in 0..40 {
+            // The same change of view, the second one's list scrolled 30 a frame under it.
+            let by = 30.0 * i as f32;
+            for (m, to) in [(&mut a, spot(200.0, 150.0)), (&mut b, spot(200.0, 150.0 - by))] {
+                if i > 0 {
+                    m.carry(&to);
+                }
+                m.step(&to, 80.0, 1.0 / 60.0);
+            }
+            assert!((a.now[1] - by - b.now[1]).abs() < 0.05 && (a.now[0] - b.now[0]).abs() < 0.01);
+        }
+        // And it's over (as `settled` has it) with the wheel still turning.
+        assert!(b.vel.iter().all(|v| v.abs() < THERE * STIFF * 0.5));
     }
 
     #[test]

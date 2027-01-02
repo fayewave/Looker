@@ -333,13 +333,18 @@ impl App {
     pub(super) fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         self.fit_groups();
         self.explorer.geo = None;
-        if self.columns_on() {
+        let moving = if self.columns_on() {
             self.draw_columns(g, body)
         } else if self.explorer.look.layout.is_grid() {
             self.draw_grid(g, body)
         } else {
             self.draw_list(g, body)
+        };
+        let e = &mut self.explorer;
+        if let (Some(h), Some(geo)) = (&mut e.zoom_hold, &e.geo) {
+            h.scroll.get_or_insert(geo.scroll);
         }
+        moving
     }
 
     /// An arrow key in the explorer: in a grid, along or across its lines; in Details, Up and Down a row. False when

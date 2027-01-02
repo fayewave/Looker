@@ -460,7 +460,7 @@ impl App {
     }
 
     pub(super) fn confirm_types_reset(&mut self) {
-        let body = "Office files, text and code, and archives go back to the Windows default, and everything else Looker can show opens in Looker. Types you've added are removed.";
+        let body = "Office files, text and code go back to the Windows default, and everything else Looker can show opens in Looker. Types you've added are removed.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::TypesReset, ui::Dialog::new("Reset default apps?".into(), body.into(), buttons, 1, false));
     }

@@ -115,7 +115,7 @@ pub struct Choices {
     pub extras: Vec<(String, Opener)>,
 }
 
-/// Someone new to Looker: files open in Looker, except the ones people mostly edit or unpack.
+/// Someone new to Looker: files open in Looker, except the ones people mostly edit.
 impl Default for Choices {
     fn default() -> Self {
         let kinds = Kind::ALL.map(|k| if matches!(k, Kind::Office | Kind::Text) { Opener::Windows } else { Opener::Looker });

@@ -35,10 +35,9 @@ enum Do {
     Reveal,
     New,
     Folders,
-    Settings,
 }
 
-const TOOLS: [(Do, u16, &str); 8] = [
+const TOOLS: [(Do, u16, &str); 7] = [
     (Do::Extract, 0xF829, "Extract all"),
     (Do::ExtractTo, 0xE8DE, "Extract to\u{2026}"),
     (Do::Add, 0xE710, "Add"),
@@ -46,7 +45,6 @@ const TOOLS: [(Do, u16, &str); 8] = [
     (Do::Reveal, 0xEC50, "Reveal in Explorer"),
     (Do::New, 0xF012, "New archive"),
     (Do::Folders, 0xF81A, "Folders"),
-    (Do::Settings, 0xE713, "Settings"),
 ];
 /// How many of them are in the left bar; the rest are in the one by the search.
 const LEFT: usize = 5;
@@ -517,7 +515,6 @@ impl App {
                 settings::save(&self.settings);
                 self.invalidate();
             }
-            Do::Settings => self.open_page(),
         }
     }
 
