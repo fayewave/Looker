@@ -95,6 +95,9 @@ impl Kind {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Opener {
+    /// Looker Archive Viewer, a window of its own (app/archive/window.rs). Only archives have it: Looker is a Viewer window
+    /// for them.
+    Archiver,
     Looker,
     Windows,
     App(App),
@@ -118,16 +121,20 @@ pub struct Choices {
 /// Someone new to Looker: files open in Looker, except the ones people mostly edit.
 impl Default for Choices {
     fn default() -> Self {
-        let kinds = Kind::ALL.map(|k| if matches!(k, Kind::Office | Kind::Text) { Opener::Windows } else { Opener::Looker });
+        let kinds = Kind::ALL.map(|k| match k {
+            Kind::Office | Kind::Text => Opener::Windows,
+            Kind::Archives => Opener::Archiver,
+            _ => Opener::Looker,
+        });
         Choices { kinds, types: Vec::new(), extras: Vec::new() }
     }
 }
 
 impl Choices {
     /// What a settings file without a line for a kind means. Someone who had Looker before this page: Windows' default
-    /// apps, as it always was; but archives open in Looker for everyone who hasn't said otherwise since they got their window.
+    /// apps, as it always was; but archives open in Looker Archive Viewer for everyone who hasn't said otherwise since it came.
     pub fn existing() -> Self {
-        let kinds = Kind::ALL.map(|k| if k == Kind::Archives { Opener::Looker } else { Opener::Windows });
+        let kinds = Kind::ALL.map(|k| if k == Kind::Archives { Opener::Archiver } else { Opener::Windows });
         Choices { kinds, types: Vec::new(), extras: Vec::new() }
     }
 
@@ -208,12 +215,12 @@ impl Choices {
         let unsaid = Choices::existing();
         for k in Kind::ALL {
             if self.kinds[k as usize] != unsaid.kinds[k as usize] {
-                out.push_str(&format!("open.kind.{}={}\n", k.key(), write(&self.kinds[k as usize])));
+                out.push_str(&format!("open.kind.{}={}\n", k.key(), write(&self.kinds[k as usize], k == Kind::Archives)));
             }
         }
         for (what, list) in [("type", &self.types), ("extra", &self.extras)] {
             for (e, o) in list {
-                out.push_str(&format!("open.{what}.{e}={}\n", write(o)));
+                out.push_str(&format!("open.{what}.{e}={}\n", write(o, what == "type" && Kind::of(e) == Some(Kind::Archives))));
             }
         }
         out
@@ -221,7 +228,13 @@ impl Choices {
 
     /// A line's `kind.audio`, `type.wav` or `extra.blend`, and its value.
     pub fn read(&mut self, key: &str, value: &str) {
-        let (Some((what, name)), Some(o)) = (key.split_once('.'), read(value)) else { return };
+        let Some((what, name)) = key.split_once('.') else { return };
+        let archives = match what {
+            "kind" => name == Kind::Archives.key(),
+            "type" => Kind::of(name) == Some(Kind::Archives),
+            _ => false,
+        };
+        let Some(o) = read(value, archives) else { return };
         match what {
             "kind" => {
                 if let Some(k) = Kind::ALL.into_iter().find(|k| k.key() == name) {
@@ -259,7 +272,7 @@ pub fn icon(ext: &str) -> Option<Icon> {
         }
         let i = match choices.of(ext) {
             Opener::Windows => None,
-            Opener::Looker => Some(Icon::LookerType(ext.to_string())),
+            Opener::Looker | Opener::Archiver => Some(Icon::LookerType(ext.to_string())),
             Opener::App(a) => Some(Icon::AppType(Arc::new(AppType { ext: ext.to_string(), exe: a.exe.clone(), icon: a.icon.clone() }))),
         };
         icons.insert(ext.to_string(), i.clone());
@@ -274,10 +287,13 @@ pub fn clean(typed: &str) -> Option<String> {
     good.then_some(t)
 }
 
-fn write(o: &Opener) -> String {
+/// An archive's `looker` is Looker Archive Viewer: it was written before there was one, by those who open archives in Looker,
+/// so a Viewer window is the one with a word of its own.
+fn write(o: &Opener, archives: bool) -> String {
     let field = |s: &str| s.replace(['|', '\r', '\n'], " ");
     match o {
-        Opener::Looker => "looker".into(),
+        Opener::Looker if archives => "viewer".into(),
+        Opener::Looker | Opener::Archiver => "looker".into(),
         Opener::Windows => "windows".into(),
         Opener::App(a) => {
             let icon = match &a.icon {
@@ -291,8 +307,10 @@ fn write(o: &Opener) -> String {
     }
 }
 
-fn read(v: &str) -> Option<Opener> {
+fn read(v: &str, archives: bool) -> Option<Opener> {
     match v {
+        "looker" if archives => return Some(Opener::Archiver),
+        "viewer" if archives => return Some(Opener::Looker),
         "looker" => return Some(Opener::Looker),
         "windows" => return Some(Opener::Windows),
         _ => {}
@@ -342,10 +360,11 @@ mod tests {
     #[test]
     fn starts() {
         let new = Choices::default();
-        for (e, looker) in [("jpg", true), ("cr2", true), ("mp4", true), ("wav", true), ("pdf", true), ("stl", true), ("docx", false), ("txt", false), ("zip", true), ("py", false), ("blend", false)] {
+        for (e, looker) in [("jpg", true), ("cr2", true), ("mp4", true), ("wav", true), ("pdf", true), ("stl", true), ("docx", false), ("txt", false), ("zip", false), ("py", false), ("blend", false)] {
             assert_eq!(*new.of(e) == Opener::Looker, looker, "{e}");
         }
-        assert!(EXTENSIONS.iter().all(|e| (*Choices::existing().of(e) == Opener::Looker) == (Kind::of(e) == Some(Kind::Archives))));
+        assert!(Kind::Archives.types().all(|i| *new.of(EXTENSIONS[i as usize]) == Opener::Archiver));
+        assert!(EXTENSIONS.iter().all(|e| *Choices::existing().of(e) == if Kind::of(e) == Some(Kind::Archives) { Opener::Archiver } else { Opener::Windows }));
     }
 
     #[test]
@@ -367,7 +386,15 @@ mod tests {
         // Archives put back on Windows' default stay there.
         let mut w = Choices::existing();
         w.set(Slot::Kind(Kind::Archives as u8), Opener::Windows);
-        assert_eq!((w.lines().as_str(), back(&w)), ("open.kind.archives=windows\n", w));
+        assert_eq!((w.lines().as_str(), back(&w)), ("open.kind.archives=windows\n", w.clone()));
+        // And in a Viewer window, with one type in Looker Archive Viewer.
+        w.set(Slot::Kind(Kind::Archives as u8), Opener::Looker);
+        w.set(Slot::Type(i("7z")), Opener::Archiver);
+        assert_eq!((w.lines().as_str(), back(&w)), ("open.kind.archives=viewer\nopen.type.7z=looker\n", w));
+        // A file from before Looker Archive Viewer.
+        let mut old = Choices::existing();
+        old.read("kind.archives", "looker");
+        assert_eq!(old, Choices::existing());
         c.follow(i("wav"));
         assert_eq!(*c.of("wav"), Opener::Looker);
         assert!(c.types.is_empty());

@@ -163,9 +163,11 @@ pub(super) fn add(hwnd: HWND, view_only: bool) {
     }
 }
 
-/// Whether `path` opens in an archive window.
+/// Whether `path` opens in an archive window (Looker Archive Viewer), once it's Looker that opens it: unless a Viewer window
+/// was chosen for its type.
 pub(crate) fn for_archive_window(s: &Settings, path: &Path) -> bool {
-    s.archive_own_window && format::of_path(path) == format::Format::Archive
+    let ext = || path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    format::of_path(path) == format::Format::Archive && *s.open_with.of(&ext()) != crate::filetypes::Opener::Looker
 }
 
 /// `hwnd` is an archive window on `path` (again when the archive was renamed).
@@ -748,7 +750,7 @@ impl App {
         self.ask_window(req);
     }
 
-    /// One just made, to be filled: in an archive window, or a Viewer window with that setting off.
+    /// One just made, to be filled: in an archive window, or a Viewer window when that's what opens its type.
     pub(super) fn open_new_archive(&mut self, file: PathBuf) {
         let own = for_archive_window(&self.settings, &file);
         let req = self.file_window_request(file, own);

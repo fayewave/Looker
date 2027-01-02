@@ -1,4 +1,4 @@
-//! An archive's own window (the default for archives; `Settings::archive_own_window`): a Looker View window that shows one
+//! An archive's own window (Looker Archive Viewer, what opens archives unless Default apps says otherwise): a Looker View window that shows one
 //! archive and nothing else. A row of tools with their names, the way through its folders with the path and a search, the
 //! folders down the left, and the list the viewer has (archive.rs). It straightens up to the same edges as every other
 //! window: 12 in from the sides, 12 between rows, the bottoms on the status row.

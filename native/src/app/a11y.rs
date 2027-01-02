@@ -486,7 +486,7 @@ impl App {
             Hit::ArchiveCrumbMore => Info::button("Folders above"),
             Hit::ArchiveCrumbChevron(_) => Info::button("Folders in here"),
             Hit::ArchiveAddTo(folder) => Info::button(if folder { "Add folder" } else { "Add files" }),
-            Hit::ArchiveWindow => Info::button("Open in archive window"),
+            Hit::ArchiveWindow => Info::button("Open in Looker Archive Viewer"),
             Hit::ArchiveBranch(_) => Info::item(UIA_TreeItemControlTypeId, inside(), false),
             Hit::ArchiveChevron(_) => Info::button("Show or hide the folders in here"),
             Hit::ArchiveCol(_) => Info::new(UIA_HeaderItemControlTypeId, inside()),

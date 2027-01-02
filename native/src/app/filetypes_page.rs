@@ -1,5 +1,5 @@
 //! Settings' File types: a row for each kind of file with a drop-down saying what opens it from Looker:
-//! Looker, Windows' default app, or an app. A kind unfolds into its types, each of which can be set apart from it, and
+//! Looker (for archives, Looker Archive Viewer too), Windows' default app, or an app. A kind unfolds into its types, each of which can be set apart from it, and
 //! types Looker can't show can be added. The choices are `filetypes.rs`'s.
 
 use super::menus::{Action, MenuKind};
@@ -42,7 +42,7 @@ pub(super) fn kept(text: &str) -> &'static str {
 /// What a kind is found by in a search through every section: its types, and what the page is for.
 fn kind_words(k: Kind) -> &'static str {
     static WORDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    &WORDS.get_or_init(|| Kind::ALL.iter().map(|k| k.types().fold("file types open with default app program".to_string(), |s, i| s + " ." + EXTENSIONS[i as usize])).collect())[k as usize]
+    &WORDS.get_or_init(|| Kind::ALL.iter().map(|k| k.types().fold(format!("file types open with default app program{}", if *k == Kind::Archives { " archive viewer window" } else { "" }), |s, i| s + " ." + EXTENSIONS[i as usize])).collect())[k as usize]
 }
 
 /// One app: the same program, or a Store app of the same name (whose folder changes with each version). Two programs of
@@ -50,6 +50,16 @@ fn kind_words(k: Kind) -> &'static str {
 fn same_app(a: &Program, b: &Program) -> bool {
     let store = |p: &Program| p.exe.is_empty() || p.exe.to_lowercase().contains(r"\windowsapps\");
     a.exe.eq_ignore_ascii_case(&b.exe) || a.name == b.name && (store(a) || store(b))
+}
+
+/// What the page calls one.
+fn opener_name(o: &Opener) -> &str {
+    match o {
+        Opener::Archiver => "Looker Archive Viewer",
+        Opener::Looker => "Looker",
+        Opener::Windows => "Windows default",
+        Opener::App(a) => &a.name,
+    }
 }
 
 /// What opens a file, once the settings and Windows have been asked.
@@ -67,7 +77,7 @@ impl App {
         match self.settings.open_with.of(&ext) {
             Opener::App(a) => Opens::App(a.clone()),
             _ if !shown => Opens::Windows,
-            Opener::Looker => Opens::Looker,
+            Opener::Looker | Opener::Archiver => Opens::Looker,
             Opener::Windows if self.view_only || shellverbs::opens_in_looker(path) => Opens::Looker,
             Opener::Windows => Opens::Windows,
         }
@@ -284,13 +294,15 @@ impl App {
     /// until it's pointed at.
     fn opener_box(&mut self, g: &Gfx, r: D2D_RECT_F, slot: Slot, quiet: bool, open: bool) -> D2D_RECT_F {
         let mut tint = None;
-        let (name, icon) = match self.settings.open_with.get(slot) {
-            Opener::Looker => {
+        let now = self.settings.open_with.get(slot);
+        let name = opener_name(now).to_string();
+        let icon = match now {
+            Opener::Looker | Opener::Archiver => {
                 tint = Some(theme::t().text);
-                ("Looker".to_string(), looker_icon())
+                looker_icon()
             }
-            Opener::Windows => ("Windows default".to_string(), None),
-            Opener::App(a) => (a.name.clone(), a.icon.clone()),
+            Opener::Windows => None,
+            Opener::App(a) => a.icon.clone(),
         };
         // As wide as what it says, as Settings' other drop-downs.
         let w = (ui::dropdown_width(g, &name) + if icon.is_some() { 24.0 } else { 0.0 }).min(PICK_W);
@@ -460,7 +472,7 @@ impl App {
     }
 
     pub(super) fn confirm_types_reset(&mut self) {
-        let body = "Office files, text and code go back to the Windows default, and everything else Looker can show opens in Looker. Types you've added are removed.";
+        let body = "Office files, text and code go back to the Windows default, archives to Looker Archive Viewer, and everything else Looker can show opens in Looker. Types you've added are removed.";
         let buttons = vec![ui::DialogButton::serious("Reset", actions::Choice::Confirm), ui::DialogButton::new("Cancel", actions::Choice::Cancel)];
         self.open_dialog_ui(actions::DialogKind::TypesReset, ui::Dialog::new("Reset default apps?".into(), body.into(), buttons, 1, false));
     }
@@ -484,12 +496,8 @@ impl App {
         Some(match h {
             Hit::FileKind(k) => (format!("{}: show each type", Kind::ALL.get(k as usize)?.label()), None),
             Hit::FileOpener(s) => {
-                let now = match self.settings.open_with.get(s) {
-                    Opener::Looker => "Looker".to_string(),
-                    Opener::Windows => "Windows default".into(),
-                    Opener::App(a) => a.name.clone(),
-                };
-                (format!("What opens {}", self.slot_name(s)), Some(now))
+                let now = opener_name(self.settings.open_with.get(s));
+                (format!("What opens {}", self.slot_name(s)), Some(now.to_string()))
             }
             Hit::FileTypeRemove(s) => (format!("Remove {}", self.slot_name(s)), None),
             Hit::FileTypeBack(s) => (format!("{}: {}", self.slot_name(s), self.filetypes_tooltip(h)?), None),
@@ -528,7 +536,7 @@ impl App {
         let apps = self.opener_apps(slot);
         let now = self.settings.open_with.get(slot).clone();
         let row = |i: usize, label: &str, icon: Option<crate::shell_icons::Kind>, glyph: Option<u16>, note: Option<&'static str>, on: bool| {
-            Entry::Item(MenuItem { icon, tint: (i == 0).then(|| theme::raised().text), action: Action::Choose(i), glyph, label: label.into(), accel: note, check: on.then_some(true), enabled: true, current: false })
+            Entry::Item(MenuItem { icon, tint: (i < 2).then(|| theme::raised().text), action: Action::Choose(i), glyph, label: label.into(), accel: note, check: on.then_some(true), enabled: true, current: false })
         };
         let mut e = Vec::new();
         let ext = match slot {
@@ -536,16 +544,19 @@ impl App {
             _ => self.slot_ext(slot),
         }
         .unwrap_or_default();
-        if Kind::of(&ext).is_some() {
-            e.push(row(0, "Looker", looker_icon(), None, None, now == Opener::Looker));
+        if Kind::of(&ext) == Some(Kind::Archives) {
+            e.push(row(0, opener_name(&Opener::Archiver), looker_icon(), None, None, now == Opener::Archiver));
         }
-        e.push(row(1, "Windows default", None, None, shellverbs::windows_app(&ext).as_deref().map(kept), now == Opener::Windows));
+        if Kind::of(&ext).is_some() {
+            e.push(row(1, opener_name(&Opener::Looker), looker_icon(), None, None, now == Opener::Looker));
+        }
+        e.push(row(2, opener_name(&Opener::Windows), None, None, shellverbs::windows_app(&ext).as_deref().map(kept), now == Opener::Windows));
         if !apps.is_empty() {
             e.push(Entry::Separator);
         }
         for (i, a) in apps.iter().enumerate() {
             let on = matches!(&now, Opener::App(n) if same_app(n, a));
-            e.push(row(i + 2, &a.name, a.icon.clone(), Some(0xE737), None, on));
+            e.push(row(i + 3, &a.name, a.icon.clone(), Some(0xE737), None, on));
         }
         e.push(Entry::Separator);
         e.push(super::menus::item(Action::ChooseApp, 0xE712, "Choose an app\u{2026}", None, true));
@@ -561,10 +572,11 @@ impl App {
     /// A pick in a drop-down's menu.
     pub(super) fn opener_action(&mut self, slot: Slot, action: Action) {
         match action {
-            Action::Choose(0) => self.set_opener(slot, Opener::Looker),
-            Action::Choose(1) => self.set_opener(slot, Opener::Windows),
+            Action::Choose(0) => self.set_opener(slot, Opener::Archiver),
+            Action::Choose(1) => self.set_opener(slot, Opener::Looker),
+            Action::Choose(2) => self.set_opener(slot, Opener::Windows),
             Action::Choose(i) => {
-                if let Some(a) = self.page.as_ref().and_then(|p| p.apps.get(i - 2).cloned()) {
+                if let Some(a) = self.page.as_ref().and_then(|p| p.apps.get(i - 3).cloned()) {
                     self.set_opener(slot, Opener::App(a));
                 }
             }

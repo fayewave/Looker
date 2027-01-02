@@ -636,7 +636,7 @@ impl App {
             Hit::Tool(Tool::PagePrevious) => "Previous page (Page Up)",
             Hit::Tool(Tool::PageNext) => "Next page (Page Down)",
             Hit::Tool(Tool::Page) => "Go to page: click and type its number",
-            Hit::ArchiveWindow => "Open in archive window",
+            Hit::ArchiveWindow => "Open in Looker Archive Viewer",
             Hit::DocFindButton(0) => "Previous match (Shift+Enter)",
             Hit::DocFindButton(1) => "Next match (Enter)",
             Hit::DocFindButton(_) => "Close (Esc)",

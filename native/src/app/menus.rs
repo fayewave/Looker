@@ -281,7 +281,7 @@ impl App {
             e.push(Entry::Separator);
         }
         if self.archive_shown() {
-            e.push(item(Action::ArchiveWindow, 0xE8A7, "Open in archive window", None, true));
+            e.push(item(Action::ArchiveWindow, 0xE8A7, "Open in Looker Archive Viewer", None, true));
         }
         if self.text_doc().is_some() {
             e.push(item(Action::FindInDocument, 0xE721, "Find in document", accel(Cmd::Find), true));
