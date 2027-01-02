@@ -49,7 +49,7 @@ Looker is a file explorer and a file viewer in one free app. Browse your folders
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Photo details</b><br>The info panel shows a photo's camera settings and histogram, and lets you edit its title, keywords and rating.</td>
-<td width="50%" valign="top"><b>Convert and compress</b><br>Convert photos to JPG, PNG, WebP, AVIF and other formats, and make ZIP or 7z archives.</td>
+<td width="50%" valign="top"><b>Convert and compress</b><br>Convert photos to JPG, PNG, WebP, AVIF and other formats. Archives open in a window of their own, where you can extract files, add more or make a new archive.</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Documents</b><br>Read PDF, Word, Excel and PowerPoint files, look inside archives, and turn 3D models around.</td>
