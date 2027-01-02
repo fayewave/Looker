@@ -444,6 +444,8 @@ pub struct Gfx {
     layouts: std::cell::RefCell<std::collections::HashMap<LayoutKey, LayoutEntry>>,
     /// Frames begun, for the layouts' ages.
     frame: std::cell::Cell<u64>,
+    /// Nothing is drawn for now (text, pictures and rounded fills): a view laid out only for where it puts things.
+    pub blank: std::cell::Cell<bool>,
     backdrop_failed: bool,
     /// A theme change's crossfade: the next `end` keeps a copy of the frame as drawn
     /// (`snapshot_next`), and frames after lay it over themselves at `crossfade` (1 down to 0).
@@ -693,6 +695,7 @@ impl Gfx {
                 baselines: Default::default(),
                 layouts: Default::default(),
                 frame: Default::default(),
+                blank: Default::default(),
                 backdrop_failed: false,
                 snap_request: std::cell::Cell::new(false),
                 snapshot: std::cell::RefCell::new(None),
@@ -993,6 +996,9 @@ impl Gfx {
 
     /// `fill_round`, replacing what's there (`fill_copy`).
     pub fn fill_round_copy(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        if self.blank.get() {
+            return;
+        }
         self.mark_copy(CopyShape::Round(r, radius));
         unsafe {
             self.dev.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -1980,6 +1986,25 @@ impl Gfx {
     /// size when that's no bigger than needed (drawn 1:1), else scaled down to `dip`. In its own colours, or
     /// recoloured in `tint`. Made a GPU bitmap on first use.
     pub fn draw_icon(&self, icon: &std::sync::Arc<crate::shell_icons::Icon>, r: D2D_RECT_F, dip: f32, opacity: f32, tint: Option<u32>) {
+        let Some(bmp) = self.icon_bitmap(icon, tint) else { return };
+        let scale = self.dpi / 96.0;
+        let need = dip * scale;
+        let (w, h) = if icon.w as f32 <= need + 0.5 { (icon.w as f32, icon.h as f32) } else { (need, need * icon.h as f32 / icon.w as f32) };
+        let (w, h) = (w / scale, h / scale);
+        let x = self.snap(r.left + (r.right - r.left - w) / 2.0);
+        let y = self.snap(r.top + (r.bottom - r.top - h) / 2.0);
+        self.draw_bitmap(&bmp, rect(x, y, w, h), opacity);
+    }
+
+    /// An icon `w` DIPs across about `at`, whatever its own size: one on the move, between two sizes.
+    pub fn draw_icon_scaled(&self, icon: &std::sync::Arc<crate::shell_icons::Icon>, at: (f32, f32), w: f32, opacity: f32) {
+        let Some(bmp) = self.icon_bitmap(icon, None) else { return };
+        let h = w * icon.h as f32 / icon.w.max(1) as f32;
+        self.draw_bitmap(&bmp, rect(at.0 - w / 2.0, at.1 - h / 2.0, w, h), opacity);
+    }
+
+    /// An icon's GPU bitmap (in `tint`), made on first use.
+    fn icon_bitmap(&self, icon: &std::sync::Arc<crate::shell_icons::Icon>, tint: Option<u32>) -> Option<ID2D1Bitmap1> {
         let key = (std::sync::Arc::as_ptr(icon) as usize, tint);
         let frame = self.frame.get();
         let mut cache = self.icons.borrow_mut();
@@ -1988,7 +2013,7 @@ impl Gfx {
                 Some(t) => crate::shell_icons::tinted(icon, t),
                 None => icon.bgra.clone(),
             };
-            let Ok(bmp) = self.bitmap(icon.w, icon.h, &px) else { return };
+            let bmp = self.bitmap(icon.w, icon.h, &px).ok()?;
             let bytes = self.icon_bytes.get() + px.len();
             self.icon_bytes.set(bytes);
             if bytes > ICONS_KEPT {
@@ -2007,15 +2032,9 @@ impl Gfx {
             }
             cache.insert(key, (icon.clone(), bmp, frame));
         }
-        let Some((_, bmp, used)) = cache.get_mut(&key) else { return };
+        let (_, bmp, used) = cache.get_mut(&key)?;
         *used = frame;
-        let scale = self.dpi / 96.0;
-        let need = dip * scale;
-        let (w, h) = if icon.w as f32 <= need + 0.5 { (icon.w as f32, icon.h as f32) } else { (need, need * icon.h as f32 / icon.w as f32) };
-        let (w, h) = (w / scale, h / scale);
-        let x = self.snap(r.left + (r.right - r.left - w) / 2.0);
-        let y = self.snap(r.top + (r.bottom - r.top - h) / 2.0);
-        self.draw_bitmap(bmp, rect(x, y, w, h), opacity);
+        Some(bmp.clone())
     }
 
     /// The soft drop shadow under a floating surface `r` with corner `radius`: a real Gaussian
@@ -2089,6 +2108,9 @@ impl Gfx {
     }
 
     pub fn draw_bitmap(&self, bmp: &ID2D1Bitmap1, dest: D2D_RECT_F, opacity: f32) {
+        if self.blank.get() {
+            return;
+        }
         unsafe {
             self.dev.dc.DrawBitmap(bmp, Some(&dest), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
         }
@@ -2449,6 +2471,9 @@ impl Gfx {
     }
 
     pub fn fill_round(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        if self.blank.get() {
+            return;
+        }
         let shape = self.shape(r, radius);
         self.paint(color, |b| shape.fill(&self.dev.dc, b));
     }
@@ -2685,6 +2710,9 @@ impl Gfx {
     }
 
     fn draw_cached(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, kind: LayoutKind) {
+        if self.blank.get() {
+            return;
+        }
         let Some((l, at, opt)) = self.place_cached(s, fmt, r, align, kind) else { return };
         unsafe {
             self.brush.SetColor(&color);
@@ -2745,6 +2773,32 @@ impl Gfx {
 
     pub fn text(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align) {
         self.draw_cached(s, fmt, r, color, align, LayoutKind::Plain);
+    }
+
+    /// `text` on the move: exactly at `r`, not on the pixel grid, so it glides with what it goes with (a file on its way
+    /// to another view). `tabular`: with tabular figures.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_glide(&self, s: &[u16], fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align, tabular: bool) {
+        // (Its box in whole DIPs: the same layout every frame.)
+        let (w, h) = ((r.right - r.left).round(), (r.bottom - r.top).round());
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+        let align = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+        };
+        let kind = if tabular { LayoutKind::Tabular } else { LayoutKind::Plain };
+        let Some((l, spills)) = self.cached_layout(s, fmt, w, h, align, kind) else { return };
+        let mut opt = D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        if spills {
+            opt |= D2D1_DRAW_TEXT_OPTIONS_CLIP;
+        }
+        unsafe {
+            self.brush.SetColor(&color);
+            self.dev.dc.DrawTextLayout(windows_numerics::Vector2 { X: r.left, Y: r.top }, &l, &self.brush, opt);
+        }
     }
 
     /// `text` with tabular figures (the status row).

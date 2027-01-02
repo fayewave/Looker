@@ -876,11 +876,15 @@ pub(super) struct Explorer {
     pub(super) preview_drag: Option<(f32, f32)>,
     /// The Inspector's size easing back to its default (its edge double-clicked).
     pub(super) preview_settle: Option<crate::motion::Settle>,
-    /// Ctrl+wheel's change of view easing in (`explorer_grid.rs`): the view left drawn fading out under the new one.
-    pub(super) zoom_fade: Option<super::explorer_grid::ZoomFade>,
-    /// The row under the pointer when the view changed and where the pointer was: the new view scrolls to keep it
-    /// there (taken by the next draw, as `reveal`).
-    pub(super) zoom_anchor: Option<(usize, f32, f32)>,
+    /// How the files were laid out when last drawn, and the files on their way to another view (`explorer_morph.rs`).
+    pub(super) geo: Option<std::rc::Rc<super::explorer_morph::Geo>>,
+    pub(super) morph: Option<super::explorer_morph::Morph>,
+    /// The files are being drawn clipped to nothing, for where they go: their bar isn't.
+    pub(super) out_of_sight: bool,
+    /// The file the view changed about: the new view scrolls to keep it where it was (taken by the next draw, as
+    /// `reveal`). `zoom_hold`: the one a run of wheel steps is about.
+    pub(super) zoom_anchor: Option<super::explorer_morph::Anchor>,
+    pub(super) zoom_hold: Option<super::explorer_morph::Anchor>,
     /// Wheel travel not yet a step (a touchpad's small deltas add up to a notch).
     pub(super) zoom_wheel: f32,
     /// The hovered row's cells whose text is cut off (their rect and full text), the cell the pointer was last over,
@@ -1096,7 +1100,10 @@ impl Explorer {
             auto_side: InspectorSide::Bottom,
             preview_drag: None,
             preview_settle: None,
-            zoom_fade: None,
+            geo: None,
+            morph: None,
+            out_of_sight: false,
+            zoom_hold: None,
             zoom_anchor: None,
             zoom_wheel: 0.0,
             cell_tips: Vec::new(),
@@ -7460,7 +7467,9 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.drop_area, &mut b.drop_area);
     std::mem::swap(&mut a.toast_room, &mut b.toast_room);
     std::mem::swap(&mut a.grid, &mut b.grid);
-    std::mem::swap(&mut a.zoom_fade, &mut b.zoom_fade);
+    std::mem::swap(&mut a.geo, &mut b.geo);
+    std::mem::swap(&mut a.morph, &mut b.morph);
+    std::mem::swap(&mut a.zoom_hold, &mut b.zoom_hold);
     std::mem::swap(&mut a.zoom_anchor, &mut b.zoom_anchor);
     std::mem::swap(&mut a.zoom_wheel, &mut b.zoom_wheel);
     std::mem::swap(&mut a.cell_tips, &mut b.cell_tips);

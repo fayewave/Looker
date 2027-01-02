@@ -1357,7 +1357,7 @@ impl App {
                 }
             }
             (Action::ColFitAll, _) => self.col_fit_all(),
-            (Action::Layout(l), _) => self.set_layout(l),
+            (Action::Layout(l), _) => self.change_layout(l),
             (Action::ColumnFit, MenuKind::ColumnEdge(i)) => self.column_fit(i),
             (Action::ColumnFitAll, _) => self.column_fit_all(),
             (Action::ColumnAllThis, MenuKind::ColumnEdge(i)) => self.column_all_this(i),

@@ -1,9 +1,10 @@
-4.0.160.0 2027-01-02
+4.0.161.0 2027-01-02
 - Archives open in a window of their own, with the archive's folders on the left, a search, and buttons to extract everything or only what you select. Its columns work as the explorer's do: drag them to move or resize them, and right-click one to choose which show. To keep opening them in the photo viewer, turn off "Open archives in an archive window" in Settings > Viewer.
 - You can make a ZIP or 7z archive with New > Archive in the explorer or New archive in the archive window, then fill it with the Add button or by dragging files in. Looker asks before it replaces a file that's already in the archive.
 - New ZIP archives can have a password: use Set password in an empty archive, or Compress to > ZIP file with password in the explorer. You can also add files to a ZIP that already has one.
 - Double-click a file in an archive to open it without extracting it first. Photos open with the rest of their folder, so the arrow keys go through them, and files Looker can't show open in their usual app. They open read only, so extract a file if you want to edit it.
 - In the photo viewer, text files, spreadsheets and archives sit straight on the page, without a frame around them. A text file's File, Edit and View menus are in the toolbar, and its line, column and encoding are at the bottom of the window.
+- When you change the explorer's view with Ctrl+scroll or the View menu, each file moves and resizes from its old place to its new one. The file under the pointer stays under it.
 - Photos, documents, file lists and panels line up with the two ends of the toolbar, with the same space above and below them.
 - Various bug fixes.
 

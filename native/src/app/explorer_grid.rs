@@ -7,58 +7,11 @@
 //! menus, type-ahead and the drag label work as in the list. What the shape changes is here: the arrow keys (Left
 //! and Right move along a line, Up and Down across), the selection rectangle and keeping the cursor in view.
 
-use std::time::Instant;
-
-use super::explorer::EField;
+use super::explorer::{EField, Meta};
+use super::explorer_morph::{Geo, Shape};
 use super::explorer_view::{BAR_MARGIN, RowLook, SYNC_W, draw_sync_status, row_h, row_look, sync_status};
 use super::*;
 use crate::explorer::{self, Kind, Layout, Zoom};
-use crate::motion;
-
-/// How much a Ctrl+wheel step zooms while it eases: the view left grows (or shrinks) by this as it fades out, the
-/// new one comes from the inverse to its own size.
-const ZOOM_GROW: f32 = 1.2;
-
-/// Ctrl+wheel's change of view on its way (the one curve, `motion::EASE`): the view left (its layout, height and
-/// scroll) drawn fading out and zooming away from the pointer while the new one zooms in to its place. `s0`/`a0`:
-/// the left view's scale and opacity when it started (a step taken mid-way carries on from where the last was).
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ZoomFade {
-    from: Layout,
-    from_h: u8,
-    from_scroll: f32,
-    up: bool,
-    at: (f32, f32),
-    start: Instant,
-    s0: f32,
-    a0: f32,
-}
-
-impl ZoomFade {
-    fn k(&self) -> f32 {
-        if !motion::enabled() {
-            return 1.0;
-        }
-        motion::progress(self.start)
-    }
-
-    fn grow(&self) -> f32 {
-        if self.up { ZOOM_GROW } else { 1.0 / ZOOM_GROW }
-    }
-
-    /// The new view's scale and opacity now.
-    fn incoming(&self) -> (f32, f32) {
-        let k = self.k();
-        let g = self.grow();
-        (1.0 / g + (1.0 - 1.0 / g) * k, k)
-    }
-
-    /// The left view's scale and opacity now.
-    fn outgoing(&self) -> (f32, f32) {
-        let k = self.k();
-        (self.s0 * (1.0 + (self.grow() - 1.0) * k), self.a0 * (1.0 - k))
-    }
-}
 
 /// A grid's shape this frame: where it is, its cells' size, how many in a line, and which way lines go (`across`:
 /// Explorer's List, filling down then across and scrolling sideways; else filling across then down).
@@ -129,7 +82,7 @@ impl Grid {
     }
 
     /// The group cell `i` is in, and its line and place along that there.
-    fn place(&self, i: usize) -> (usize, usize, usize) {
+    pub(super) fn place(&self, i: usize) -> (usize, usize, usize) {
         let k = self.parts.partition_point(|p| p.start <= i).saturating_sub(1);
         let j = i - self.parts.get(k).map_or(0, |p| p.start.min(i));
         (k, j / self.per.max(1), j % self.per.max(1))
@@ -143,7 +96,7 @@ impl Grid {
 
     /// Which of group `p`'s cells (counted in it) have their lines in sight, from `a` to `b` along the content (and a line
     /// more).
-    fn in_sight(&self, p: Part, a: f32, b: f32) -> std::ops::Range<usize> {
+    pub(super) fn in_sight(&self, p: Part, a: f32, b: f32) -> std::ops::Range<usize> {
         let (len, lines) = (self.line_len(), self.lines(p));
         if lines == 0 || p.at > b + len || p.at + lines as f32 * len < a {
             return 0..0;
@@ -154,7 +107,7 @@ impl Grid {
     }
 
     /// Cell `j` of group `p`, `scroll` along the lines.
-    fn cell(&self, p: Part, j: usize, scroll: f32) -> D2D_RECT_F {
+    pub(super) fn cell(&self, p: Part, j: usize, scroll: f32) -> D2D_RECT_F {
         let pos = (j % self.per.max(1)) as f32;
         let at = p.at + (j / self.per.max(1)) as f32 * self.line_len() - scroll;
         let (x, y) = if self.across {
@@ -234,6 +187,51 @@ impl Grid {
     }
 }
 
+/// Where the picture and the name go in a cell of `layout` (`ch` tall), and whether two more lines go under the name
+/// (Tiles).
+pub(super) fn cell_parts(layout: Layout, cell: D2D_RECT_F, ch: f32) -> (D2D_RECT_F, D2D_RECT_F, bool) {
+    match layout {
+        Layout::Icons(s) => {
+            let px = s.px();
+            let ib = rect(cell.left + (cell.right - cell.left - px) / 2.0, cell.top + 6.0, px, px);
+            (ib, rect(cell.left + 6.0, ib.bottom + 4.0, cell.right - cell.left - 12.0, 36.0), false)
+        }
+        Layout::Tiles => {
+            let ib = rect(cell.left + 10.0, cell.top + (ch - 52.0) / 2.0, 52.0, 52.0);
+            (ib, rect(ib.right + 10.0, cell.top + 10.0, cell.right - ib.right - 18.0, 18.0), true)
+        }
+        _ => {
+            let ib = rect(cell.left + 8.0, cell.top + (ch - 18.0) / 2.0, 22.0, 18.0);
+            (ib, rect(ib.right + 8.0, cell.top, cell.right - ib.right - 14.0, ch), false)
+        }
+    }
+}
+
+/// Tiles' two lines under the name: the type, then the size (a file) or the date (a folder).
+pub(super) fn tile_lines(r: &explorer::Row, meta: Option<&Meta>) -> (String, String) {
+    let third = if r.is_folder() { super::explorer_view::cell_text(r, explorer::ColKind::Modified, meta) } else { format_bytes(r.size) };
+    (r.type_name(), third)
+}
+
+/// The bands under every other row of group `p`'s cells, those in sight.
+pub(super) fn band_rects(g: &Gfx, grid: &Grid, p: Part, scroll: f32, body: D2D_RECT_F) -> Vec<D2D_RECT_F> {
+    let (n, per) = (p.end - p.start, grid.per);
+    let shown = grid.in_sight(p, scroll, scroll + grid.view_len());
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let rows = if grid.across { 0..per.min(n) } else { shown.start / per..shown.end.div_ceil(per) };
+    rows.filter(|r| r % 2 == 1)
+        .filter_map(|row| {
+            // The first and last cells in it.
+            let (a, b) = if grid.across { (row, row + (n - 1 - row) / per * per) } else { (row * per, ((row + 1) * per).min(n) - 1) };
+            let (a, b) = (grid.cell(p, a, scroll), grid.cell(p, b, scroll));
+            let (left, right) = ((a.left + 2.0).max(body.left - 20.0), (b.right - 2.0).min(body.right + 20.0));
+            (right > left).then(|| rect(left, g.snap(a.top) + 1.0, right - left, grid.ch - 2.0))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,10 +290,8 @@ mod tests {
 }
 
 impl App {
-    /// Ctrl+wheel over the explorer: the next view bigger (`up`) or smaller, Details' heights among them (as
-    /// Explorer's, with Looker's taller rows). Column view steps its rows' height only.
-    /// The wheel with Ctrl over the files: a step per notch (a touchpad's travel adds up to one), zoomed about the
-    /// pointer at (x, y).
+    /// The wheel with Ctrl over the files: the next view bigger or smaller, a step per notch (a touchpad's travel adds up
+    /// to one), about the file under the pointer at (x, y).
     pub(super) fn explorer_zoom_wheel(&mut self, delta: f32, x: f32, y: f32) {
         let e = &mut self.explorer;
         if e.zoom_wheel != 0.0 && e.zoom_wheel.signum() != delta.signum() {
@@ -305,37 +301,24 @@ impl App {
         while self.explorer.zoom_wheel.abs() >= 120.0 {
             let up = self.explorer.zoom_wheel > 0.0;
             self.explorer.zoom_wheel -= 120.0f32.copysign(self.explorer.zoom_wheel);
-            self.explorer_zoom(up, Some((x, y)));
+            self.explorer_zoom(up, (x, y));
         }
     }
 
-    /// The next view bigger or smaller; `at`, the pointer, which the change zooms about (and whose row stays under
-    /// it).
-    pub(super) fn explorer_zoom(&mut self, up: bool, at: Option<(f32, f32)>) {
+    /// The next view bigger or smaller, the file at the pointer `at` staying under it (explorer_morph.rs).
+    fn explorer_zoom(&mut self, up: bool, at: (f32, f32)) {
         let look = &self.explorer.look;
         // Columns' rows don't grow any more (they stepped through the heights until 3.1.75.0).
         if look.layout == Layout::Columns {
             return;
         }
         let now = if look.layout == Layout::List { Zoom::Details(1) } else { Zoom::View(look.layout) };
-        let pos = at;
-        let at = explorer::ZOOM.iter().position(|z| *z == now).unwrap_or(2);
-        let to = if up { (at + 1).min(explorer::ZOOM.len() - 1) } else { at.saturating_sub(1) };
-        if to == at {
+        let i = explorer::ZOOM.iter().position(|z| *z == now).unwrap_or(2);
+        let to = if up { (i + 1).min(explorer::ZOOM.len() - 1) } else { i.saturating_sub(1) };
+        if to == i {
             return;
         }
-        // What's drawn now, to fade out under the new view (from where a step still easing has got to).
-        let (from, from_h) = (self.explorer.look.layout, self.explorer.look.height);
-        let (from_scroll, _) = self.explorer.scroll_now();
-        let (s0, a0) = match self.explorer.zoom_fade {
-            Some(z) if z.k() < 1.0 => z.incoming(),
-            _ => (1.0, 1.0),
-        };
-        let under = pos.and_then(|(x, y)| match self.hits.at(x, y) {
-            Some(Hit::ExplorerRow(vi) | Hit::RowArrow(vi) | Hit::RowSize(vi)) => Some((vi, x, y)),
-            _ => None,
-        });
-        let under_path = under.and_then(|(vi, ..)| self.explorer.row(vi)).map(|r| r.path.clone());
+        let leaving = self.morph_leave(Some(at));
         match explorer::ZOOM[to] {
             Zoom::Details(h) => {
                 self.set_layout(Layout::List);
@@ -343,24 +326,13 @@ impl App {
             }
             Zoom::View(l) => self.set_layout(l),
         }
-        // (Its place now: folders open in Details close for the other views. One that was in such a folder is gone.)
-        let under = under.and_then(|(_, x, y)| Some((self.explorer.index_of(under_path.as_deref()?)?, x, y)));
-        // The row under the pointer stays under it; else the cursor's row stays in sight in its new shape.
-        self.explorer.zoom_anchor = under;
-        self.explorer.reveal = if under.is_some() { None } else { self.explorer.cursor.as_deref().and_then(|c| self.explorer.index_of(c)) };
-        self.explorer.zoom_fade = (motion::enabled() && !self.columns_on()).then(|| {
-            let at = pos.unwrap_or_else(|| {
-                let l = self.explorer.list_geom.map_or(D2D_RECT_F::default(), |(l, _, _)| l);
-                ((l.left + l.right) / 2.0, (l.top + l.bottom) / 2.0)
-            });
-            ZoomFade { from, from_h, from_scroll, up, at, start: Instant::now(), s0, a0 }
-        });
-        self.invalidate();
+        self.morph_enter(leaving);
     }
 
     /// The files in the view's layout: the columns, a grid view or Details.
-    fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
+    pub(super) fn draw_files(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         self.fit_groups();
+        self.explorer.geo = None;
         if self.columns_on() {
             self.draw_columns(g, body)
         } else if self.explorer.look.layout.is_grid() {
@@ -368,50 +340,6 @@ impl App {
         } else {
             self.draw_list(g, body)
         }
-    }
-
-    /// `draw_files`, with a Ctrl+wheel change easing in: the view left drawn first (its own layout, height and
-    /// scroll; its hits dropped) fading out as it zooms away from the pointer, the new one over it zooming in to
-    /// its place, both inside the list's area; the filter and count under them drawn once, still.
-    pub(super) fn draw_files_zooming(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
-        let z = match self.explorer.zoom_fade {
-            Some(z) if z.k() < 1.0 && !self.columns_on() => z,
-            _ => {
-                self.explorer.zoom_fade = None;
-                return self.draw_files(g, body);
-            }
-        };
-        let footer_top = body.bottom - self.footer_room();
-        let area = D2D_RECT_F { bottom: footer_top, ..body };
-        let (ax, ay) = z.at;
-        let (s_out, a_out) = z.outgoing();
-        let (s_in, a_in) = z.incoming();
-        // The view left, in its own shape for a moment.
-        let e = &mut self.explorer;
-        let kept = (e.look.layout, e.look.height, e.scroll, e.anim.take(), e.reveal.take(), e.zoom_anchor.take(), e.max_scroll);
-        e.look.layout = z.from;
-        e.look.height = z.from_h;
-        e.scroll = z.from_scroll;
-        let mark = self.hits.len();
-        if a_out > 0.004 {
-            g.push_clip(area);
-            g.push_fade(a_out, s_out, ax, ay);
-            self.draw_files(g, body);
-            g.pop_fade();
-            g.pop_clip();
-        }
-        self.hits.truncate(mark);
-        let e = &mut self.explorer;
-        (e.look.layout, e.look.height, e.scroll, e.anim, e.reveal, e.zoom_anchor, e.max_scroll) = kept;
-        e.grid = None;
-        // The new one, pressed and hovered as drawn when it's settled.
-        g.push_clip(area);
-        g.push_fade(a_in, s_in, ax, ay);
-        self.draw_files(g, body);
-        g.pop_fade();
-        g.pop_clip();
-        self.draw_footer(g, body, footer_top, body.right - body.left >= 420.0);
-        true
     }
 
     /// An arrow key in the explorer: in a grid, along or across its lines; in Details, Up and Down a row. False when
@@ -528,13 +456,10 @@ impl App {
         let drawn = grid.view_len();
         let view = (drawn - under).max(1.0);
         self.explorer.max_scroll = (content - view).max(0.0);
-        if let Some((i, ax, ay)) = self.explorer.zoom_anchor.take() {
-            // The view changed under the pointer: the cell that was there stays on its line.
-            let line = grid.line_at(i);
-            let a = if across { ax - list.left } else { ay - list.top };
-            self.explorer.reveal = None;
+        if let Some(to) = self.explorer.take_anchor(across, if across { list.left } else { list.top }, |i| grid.line_at(i), grid.line_len()) {
+            // The view changed: the file under the pointer stays there.
             self.explorer.anim = None;
-            self.explorer.scroll = (line + grid.line_len() / 2.0 - a).clamp(0.0, self.explorer.max_scroll);
+            self.explorer.scroll = to.clamp(0.0, self.explorer.max_scroll);
         }
         if let Some(i) = self.explorer.reveal.take() {
             let line = grid.line_at(i);
@@ -579,23 +504,11 @@ impl App {
         let stripes = self.settings.explorer_stripes && matches!(layout, Layout::SmallIcons | Layout::Compact);
         let row_of = |j: usize| if across { j % per } else { j / per };
         for &(p, cut, _) in parts.iter().filter(|(p, ..)| stripes && p.end > p.start) {
-            let n = p.end - p.start;
-            let shown = grid.in_sight(p, scroll, scroll + drawn);
-            if shown.is_empty() {
-                continue;
-            }
             if let Some(cut) = cut {
                 g.push_clip(cut);
             }
-            let rows = if across { 0..per.min(n) } else { shown.start / per..shown.end.div_ceil(per) };
-            for row in rows.filter(|r| r % 2 == 1) {
-                // The first and last cells in it.
-                let (a, b) = if across { (row, row + (n - 1 - row) / per * per) } else { (row * per, ((row + 1) * per).min(n) - 1) };
-                let (a, b) = (grid.cell(p, a, scroll), grid.cell(p, b, scroll));
-                let (left, right) = ((a.left + 2.0).max(body.left - 20.0), (b.right - 2.0).min(body.right + 20.0));
-                if right > left {
-                    ui::surface(g, rect(left, g.snap(a.top) + 1.0, right - left, ch - 2.0), ui::CONTROL_R, rgb(t.stripe), theme::glass_card());
-                }
+            for r in band_rects(g, &grid, p, scroll, body) {
+                ui::surface(g, r, ui::CONTROL_R, rgb(t.stripe), theme::glass_card());
             }
             if cut.is_some() {
                 g.pop_clip();
@@ -670,21 +583,7 @@ impl App {
             }
             let status = sync_status(&r).filter(|_| self.settings.cloud_icons);
             // Where the picture and the name go in this view.
-            let (ib, name_r, more) = match layout {
-                Layout::Icons(s) => {
-                    let px = s.px();
-                    let ib = rect(cell.left + (cell.right - cell.left - px) / 2.0, cell.top + 6.0, px, px);
-                    (ib, rect(cell.left + 6.0, ib.bottom + 4.0, cell.right - cell.left - 12.0, 36.0), false)
-                }
-                Layout::Tiles => {
-                    let ib = rect(cell.left + 10.0, cell.top + (ch - 52.0) / 2.0, 52.0, 52.0);
-                    (ib, rect(ib.right + 10.0, cell.top + 10.0, cell.right - ib.right - 18.0, 18.0), true)
-                }
-                _ => {
-                    let ib = rect(cell.left + 8.0, cell.top + (ch - 18.0) / 2.0, 22.0, 18.0);
-                    (ib, rect(ib.right + 8.0, cell.top, cell.right - ib.right - 14.0, ch), false)
-                }
-            };
+            let (ib, name_r, more) = cell_parts(layout, cell, ch);
             let icon_h = ib.bottom - ib.top;
             let RowLook { badge, is_audio, is_text, .. } = row_look(&r, icon_h);
             if r.kind == Kind::Image && !is_audio {
@@ -735,8 +634,7 @@ impl App {
             }
             // Tiles: the type, then the size (a file) or the date (a folder), dimmer.
             if more {
-                let second = r.type_name();
-                let third = if r.is_folder() { super::explorer_view::cell_text(&r, explorer::ColKind::Modified, meta.as_deref()) } else { format_bytes(r.size) };
+                let (second, third) = tile_lines(&r, meta.as_deref());
                 g.text(&wide(&second), &g.fonts.body, rect(name_r.left, name_r.bottom + 1.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
                 g.text_tabular(&wide(&third), &g.fonts.body, rect(name_r.left, name_r.bottom + 19.0, name_r.right - name_r.left, 18.0), ink(t.placeholder), Align::Left);
             }
@@ -783,21 +681,25 @@ impl App {
         });
         self.draw_marquee(g, live);
         // The scrollbar: down the right (dragged as the list's), or along the bottom for List (shown only).
+        let mut bar = None;
         if self.explorer.max_scroll > 0.0 {
             if across {
                 let thumb_w = (view * view / content).max(28.0);
                 let tx = list.left + (view - thumb_w) * scroll / self.explorer.max_scroll;
+                bar = Some((tx, thumb_w));
                 ui::scroll_thumb(g, rect(tx, list.bottom + 4.0, thumb_w, ui::SCROLL_W), 0.0);
             } else {
                 let track = rect(body.right - BAR_MARGIN - ui::SCROLL_W - 2.0, list.top, BAR_MARGIN + ui::SCROLL_W + 2.0, view);
                 self.hits.add(Hit::ExplorerThumb, track);
                 let thumb_h = (view * view / content).max(28.0);
                 let ty = list.top + (view - thumb_h) * scroll / self.explorer.max_scroll;
+                bar = Some((ty, thumb_h));
                 let held = self.explorer.thumb_drag.is_some();
                 let lit = self.fades.hover(Hit::ExplorerThumb, held || self.hover == Some(Hit::ExplorerThumb));
                 ui::scroll_thumb(g, rect(body.right - BAR_MARGIN - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
             }
         }
+        self.explorer.geo = Some(std::rc::Rc::new(Geo { list, scroll, shape: Shape::Cells { grid, layout }, thumb: bar }));
         self.draw_footer(g, body, body.bottom - footer_h, wide_footer);
         moving || bursting || folding
     }

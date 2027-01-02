@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::explorer_tree::{ARROW_GAP, ARROW_ROOM, INDENT};
-use super::colheads::{HEADER, HeadRow, cell_rect};
+use super::colheads::{ColDraw, HEADER, HeadRow, cell_rect};
+use super::explorer_morph::{Geo, Shape};
 use super::*;
 use super::explorer::LOADING_MS;
 use super::explorer::SlotOf;
@@ -192,6 +193,39 @@ pub(super) fn shell_icon_at(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, di
         shell_icons::Lookup::Pending => true,
         shell_icons::Lookup::Missing => false,
     }
+}
+
+/// An icon changing size: `size.0` DIPs across now, on its way from `size.1` to `size.2`, in the middle of `r`. The
+/// bigger of the two is drawn scaled until it's nearly the size it's going to. Whether there is one, and whether
+/// the one it's going to isn't in yet.
+fn shell_icon_moving(g: &Gfx, kind: &shell_icons::Kind, r: D2D_RECT_F, size: (f32, f32, f32), opacity: f32) -> (bool, bool) {
+    use shell_icons::Lookup;
+    let (now, from, to) = size;
+    let scale = g.dpi / 96.0;
+    let get = |dip: f32| shell_icons::get(kind, (dip * scale).round() as u32);
+    // (Windows has some icons no bigger than 48: those stay that size in a bigger cell.)
+    let fill = |i: &shell_icons::Icon, dip: f32| (i.w as f32 / scale / dip).min(1.0);
+    let (a, b) = (get(from), get(to));
+    let pending = matches!(b, Lookup::Pending);
+    let (icon, k) = match (a, b) {
+        (_, Lookup::Missing) | (Lookup::Missing, Lookup::Pending) => return (false, false),
+        (Lookup::Ready(a), Lookup::Ready(b)) => {
+            let t = if (to - from).abs() < 0.5 { 1.0 } else { ((now - from) / (to - from)).clamp(0.0, 1.0) };
+            let k = fill(&a, from) * (1.0 - t) + fill(&b, to) * t;
+            (if to >= from || now < to * 1.12 { b } else { a }, k)
+        }
+        (_, Lookup::Ready(b)) => {
+            let k = fill(&b, to);
+            (b, k)
+        }
+        (Lookup::Ready(a), _) => {
+            let k = fill(&a, from);
+            (a, k)
+        }
+        _ => return (true, true),
+    };
+    g.draw_icon_scaled(&icon, ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), now * k, opacity * shell_icons::fade(kind));
+    (true, pending)
 }
 
 /// Types whose files each carry their own icon in Explorer (a program's, a shortcut's target's, an icon file's).
@@ -738,7 +772,7 @@ impl App {
         self.explorer.grid = None;
         self.explorer.toast_room = Some((body, body.right));
         g.push_clip(body);
-        moving |= self.draw_files_zooming(g, body);
+        moving |= self.draw_files_moving(g, body);
         if !self.view_only {
             self.draw_inspector_bar(g, body);
         }
@@ -1329,6 +1363,40 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         }
     }
 
+    /// Details' headers, over `cols` (`slot`: where a dragged one would land).
+    pub(super) fn draw_list_heads(&mut self, g: &Gfx, body: D2D_RECT_F, cols: &[ColDraw], slot: Option<(f32, f32)>) {
+        let sort = self.explorer.look.sort;
+        let xsort = self.explorer.look.xsort;
+        let height = self.explorer.look.height;
+        let rh = row_h() * height as f32;
+        let icon_w = if height == 1 { ICON_W } else { (rh - 8.0) * 4.0 / 3.0 };
+        let tree = self.explorer.tree_on();
+        let bin = self.explorer.place == Some(Place::RecycleBin);
+        let heads = HeadRow {
+            archive: false,
+            y: body.top + 2.0,
+            bottom: body.bottom - self.footer_room(),
+            slot,
+            // Name's title starts where the icons of the rows furthest out do, past the room for folders' arrows.
+            name_x: &|c| {
+                let step = if tree { ARROW_ROOM.min((c.w - icon_w - 50.0).max(0.0)) } else { 0.0 };
+                c.x + 6.0 + step + if height == 1 { (icon_w - SHELL_ICON) / 2.0 } else { 0.0 }
+            },
+            sorted: &|c| match xsort {
+                Some((k, d)) => (k == c).then_some(d),
+                None => (c.shared_sort() == Some(sort.field)).then_some(sort.descending),
+            },
+            // The Recycle Bin's columns are named as Explorer's are there.
+            label: &|c| match (c, bin) {
+                (ColKind::Parent, true) => "Original location",
+                (ColKind::Path, true) => "Original path",
+                (ColKind::Modified, true) => "Date deleted",
+                (k, _) => k.label(),
+            },
+        };
+        self.draw_heads(g, cols, &heads);
+    }
+
     /// The headers, the rows and the footer. True while the list scrolls.
     pub(super) fn draw_list(&mut self, g: &Gfx, body: D2D_RECT_F) -> bool {
         let t = theme::t();
@@ -1353,38 +1421,13 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let mut popping = false;
 
         let hy = body.top + 2.0;
-        let sort = self.explorer.look.sort;
-        let xsort = self.explorer.look.xsort;
         let raised = theme::raised();
         let hover_tint = ui::hover_tint();
         let height = self.explorer.look.height;
         let rh = row_h() * height as f32;
         let (icon_w, icon_h) = if height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         let tree = self.explorer.tree_on();
-        let bin = self.explorer.place == Some(Place::RecycleBin);
-        let heads = HeadRow {
-            archive: false,
-            y: hy,
-            bottom: body.bottom - footer_h,
-            slot,
-            // Name's title starts where the icons of the rows furthest out do, past the room for folders' arrows.
-            name_x: &|c| {
-                let step = if tree { ARROW_ROOM.min((c.w - icon_w - 50.0).max(0.0)) } else { 0.0 };
-                c.x + 6.0 + step + if height == 1 { (icon_w - SHELL_ICON) / 2.0 } else { 0.0 }
-            },
-            sorted: &|c| match xsort {
-                Some((k, d)) => (k == c).then_some(d),
-                None => (c.shared_sort() == Some(sort.field)).then_some(sort.descending),
-            },
-            // The Recycle Bin's columns are named as Explorer's are there.
-            label: &|c| match (c, bin) {
-                (ColKind::Parent, true) => "Original location",
-                (ColKind::Path, true) => "Original path",
-                (ColKind::Modified, true) => "Date deleted",
-                (k, _) => k.label(),
-            },
-        };
-        self.draw_heads(g, &cols, &heads);
+        self.draw_list_heads(g, body, &cols, slot);
 
         // Rows: `rh` tall (the view's Height, in rows), the thumbnail growing with it.
         // The rows stop 4 short of the scrollbar (it starts 12 in from the card's edge): a picked row's outline ran
@@ -1418,11 +1461,10 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             None => (0, 0.0),
         };
         self.explorer.max_scroll = (content_h - view_h).max(0.0);
-        if let Some((i, _, ay)) = self.explorer.zoom_anchor.take() {
-            // The view changed under the pointer: the row that was there stays there.
-            self.explorer.reveal = None;
+        if let Some(to) = self.explorer.take_anchor(false, list.top, |i| spots.y(i), rh) {
+            // The view changed: the file under the pointer stays there.
             self.explorer.anim = None;
-            self.explorer.scroll = (spots.y(i) + rh / 2.0 - (ay - list.top)).clamp(0.0, self.explorer.max_scroll);
+            self.explorer.scroll = to.clamp(0.0, self.explorer.max_scroll);
         }
         if let Some(i) = self.explorer.reveal.take() {
             // (The first row under a heading brings it along.)
@@ -1717,16 +1759,19 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         self.draw_marquee(g, live);
 
         // The scrollbar, whenever the list overflows: drag the thumb, or press the track to jump there.
+        let mut bar = None;
         if self.explorer.max_scroll > 0.0 {
             let track = rect(body.right - BAR_MARGIN - ui::SCROLL_W - 2.0, list.top, BAR_MARGIN + ui::SCROLL_W + 2.0, view_h);
             self.hits.add(Hit::ExplorerThumb, track);
             let thumb_h = (view_h * view_h / content_h).max(28.0);
             let ty = list.top + (view_h - thumb_h) * scroll / self.explorer.max_scroll;
+            bar = Some((ty, thumb_h));
             let held = self.explorer.thumb_drag.is_some();
             let lit = self.fades.hover(Hit::ExplorerThumb, held || self.hover == Some(Hit::ExplorerThumb));
             ui::scroll_thumb(g, rect(body.right - BAR_MARGIN - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), lit);
         }
 
+        self.explorer.geo = Some(std::rc::Rc::new(Geo { list, scroll, shape: Shape::Rows { spots, cols: cols.into(), tree, deepest }, thumb: bar }));
         self.draw_footer(g, body, list.bottom, wide_footer);
         if size_bars {
             self.size_bars_drawn();
@@ -1781,6 +1826,24 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
     /// `draw_row_icon` with type and folder icons up to `cap` DIPs (the grid views' big cells; the list keeps 48, its
     /// folders 16).
     pub(super) fn draw_row_icon_sized(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32) {
+        self.draw_row_icon_as(g, r, ib, lit, faded, meta, cap, &|k, dip, opacity, tint| shell_icon_at(g, k, ib, dip, opacity, tint));
+    }
+
+    /// The same for a file on its way to another view: its icon `size.0` DIPs across now, between `size.1` and `size.2`.
+    /// True while the icon isn't in yet at the size it's going to.
+    pub(super) fn draw_row_icon_moving(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, faded: f32, meta: Option<&Meta>, size: (f32, f32, f32)) -> bool {
+        let waiting = std::cell::Cell::new(false);
+        self.draw_row_icon_as(g, r, ib, false, faded, meta, 256.0, &|k, _, opacity, _| {
+            let (found, pending) = shell_icon_moving(g, k, ib, size, opacity);
+            waiting.set(waiting.get() || pending);
+            found
+        });
+        waiting.get()
+    }
+
+    /// A row's picture, Windows' icons drawn by `shell` (the icon, its size, its opacity, its tint).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row_icon_as(&mut self, g: &Gfx, r: &explorer::Row, ib: D2D_RECT_F, lit: bool, faded: f32, meta: Option<&Meta>, cap: f32, shell: &dyn Fn(&shell_icons::Kind, f32, f32, Option<u32>) -> bool) {
         let t = theme::t();
         let icon_h = ib.bottom - ib.top;
         let ink = |c: u32| if lit { gfx::rgba(t.on_accent, 1.0) } else { gfx::rgba(c, faded) };
@@ -1790,7 +1853,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let type_opacity = if lit { 1.0 } else { faded.max(0.8) };
         if is_text {
             // Windows' icon for the type, rather than a picture of the page.
-            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
+            drew = shell(&file_icon(r), type_dip, type_opacity, lit.then_some(t.on_accent));
             if !drew && is_audio {
                 g.text(&[0xF802], if icon_h >= 96.0 { &g.fonts.hero_icons } else if icon_h >= 32.0 { &g.fonts.large_icons } else { &g.fonts.body_icons }, ib, ink(t.icon), Align::Center);
                 drew = true;
@@ -1811,13 +1874,13 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         if !drew && matches!(r.kind, Kind::Image | Kind::Other) {
             // No thumbnail (yet, or ever), or a file Looker can't open: Windows' icon for it, not a grey glyph. A
             // thumbnail takes over when it arrives.
-            drew = shell_icon_at(g, &file_icon(r), ib, type_dip, type_opacity, lit.then_some(t.on_accent));
+            drew = shell(&file_icon(r), type_dip, type_opacity, lit.then_some(t.on_accent));
         }
         if !drew && r.is_folder() {
             // Windows' icon; on the solid accent recoloured white, as VEIL Transient does a picked folder. Big cells get it
             // big (the jumbo list goes to 256).
             let dip = if cap > 48.0 && icon_h >= 32.0 { icon_h.min(cap).floor() } else { SHELL_ICON };
-            drew = shell_icon_at(g, &row_icon(r), ib, dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
+            drew = shell(&row_icon(r), dip, if lit { 1.0 } else { faded }, lit.then_some(t.on_accent));
         }
         if !drew {
             let (glyph, tint) = match r.kind {
@@ -1896,6 +1959,9 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
     /// The floating bar under the list: the filter box (a search glyph, the text, a clear button) and the count.
     pub(super) fn draw_footer(&mut self, g: &Gfx, body: D2D_RECT_F, top: f32, wide_footer: bool) {
         let _ = (top, wide_footer);
+        if self.explorer.out_of_sight {
+            return;
+        }
         let status = self.explorer_status();
         let t = theme::t();
         // The counts in a bar floating over the rows' bottom right, as wide as they are (the filter went up to the

@@ -34,6 +34,7 @@ mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
 mod explorer_grid;
+mod explorer_morph;
 mod explorer_groups;
 mod explorer_tree;
 mod indexpage;
