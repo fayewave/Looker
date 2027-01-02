@@ -755,6 +755,13 @@ impl App {
         self.ask_window(req);
     }
 
+    /// A copy just taken out of the archive showing here: in a window of its own, never over the archive.
+    pub(super) fn open_from_archive(&mut self, file: PathBuf) {
+        let mut req = self.viewer_window_request(file);
+        req.reuse = self.archive_only || !self.view_only;
+        self.ask_window(req);
+    }
+
     /// A file (or a folder's photos) for this Looker View window, from `hand_to_viewer`. False if it can't take it now.
     fn take_file(&mut self, file: Option<&Path>, after: &After) -> bool {
         if self.edit.is_some() || self.dialog.is_some() {

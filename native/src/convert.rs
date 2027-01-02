@@ -109,7 +109,7 @@ impl Target {
 
 /// Where `src` converted to `t` goes: beside it, "name.ext", or "name (2).ext"... when that's taken.
 pub fn target_path(src: &Path, t: Target) -> PathBuf {
-    let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = crate::tempfiles::home(src).unwrap_or_default();
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "picture".into());
     let first = dir.join(format!("{stem}.{}", t.ext()));
     if !first.exists() {

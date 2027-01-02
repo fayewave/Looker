@@ -233,6 +233,7 @@ pub(super) fn problem(done: &Done) -> Option<(&'static str, String)> {
         Done::Compressed { result: Ok((_, left)), .. } if !left.is_empty() => Some(("Some files weren't compressed", failures(left))),
         Done::Compressed { dest, result: Err(e) } if e != "cancelled" => Some(("Couldn't compress", format!("{}: {e}", file_name(dest)))),
         Done::ArchiveAdded { archive, result: Err(e), .. } if e != "cancelled" => Some(("Couldn't add the files", format!("{}: {e}", file_name(archive)))),
+        Done::ArchiveOpened { name, result: Err(e) } if e != "cancelled" => Some(("Couldn't open the file", format!("{name}: {e}"))),
         Done::ArchiveCopied { result: Err(e) } if e != "cancelled" => Some(("Couldn't copy from the archive", e.clone())),
         Done::Converted { written, failed, cancelled: false, .. } if !failed.is_empty() => {
             Some((if written.is_empty() { "Couldn't convert" } else { "Some pictures weren't converted" }, failures(failed)))

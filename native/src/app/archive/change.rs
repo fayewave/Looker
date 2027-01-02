@@ -67,6 +67,9 @@ impl App {
     pub(super) fn archive_can_add(&mut self, wait: bool) -> Option<Result<(), String>> {
         let a = self.archive.as_mut()?;
         a.list()?;
+        if crate::tempfiles::is_opened(&a.path) {
+            return Some(Err("files can't be added to an archive inside another one".into()));
+        }
         if a.locks(None).0 > 0 {
             return Some(Err(LOCKED.into()));
         }
@@ -194,7 +197,7 @@ impl App {
 
     /// New archive: where and what it's called in Windows' Save dialog (starting in `dir`), then made empty and opened.
     pub(in crate::app) fn new_archive(&mut self, dir: Option<PathBuf>) {
-        let dir = dir.or_else(|| self.current_path().and_then(Path::parent).map(Path::to_path_buf));
+        let dir = dir.or_else(|| self.current_path().and_then(crate::tempfiles::home));
         let Some((to, kind)) = self.pick_new_archive(dir.as_deref()) else { return };
         crate::fileops::spawn(self.hwnd, false, move || Done::ArchiveMade { result: arc::create_empty(&to, kind).map(|()| to) });
     }

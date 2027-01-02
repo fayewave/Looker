@@ -12,6 +12,7 @@
 //! The column titles sort. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
 
 mod change;
+mod open;
 mod window;
 
 pub(super) use change::refusal;
@@ -1104,13 +1105,10 @@ impl App {
         self.invalidate();
     }
 
-    /// A double-click: a folder goes in. A file does nothing.
+    /// A double-click: into a folder; a file opens.
     pub(super) fn archive_double(&mut self, y: f32) {
-        let Some(r) = self.archive_row_at(y) else { return };
-        let Some(a) = self.archive.as_mut() else { return };
-        if let Some(e) = a.entry(r).filter(|e| e.dir).cloned() {
-            a.go(e.path);
-            self.invalidate();
+        if let Some(r) = self.archive_row_at(y) {
+            self.archive_open_row(r);
         }
     }
 
@@ -1356,15 +1354,16 @@ impl App {
     /// Extract all (or the selection): beside the archive, into a new folder named after it.
     pub(super) fn archive_extract_beside(&mut self) {
         let Some(a) = self.archive.as_ref() else { return };
-        let Some(parent) = a.path.parent() else { return };
-        let dest = unique_folder(parent, &base_name(&a.path));
+        // (An archive opened from another: beside that one.)
+        let Some(parent) = crate::tempfiles::home(&a.path) else { return };
+        let dest = unique_folder(&parent, &base_name(&a.path));
         let Some((pick, strip, total)) = self.archive_pick() else { return };
         self.archive_run(pick, strip, dest, total);
     }
 
     /// Extract to…: into a folder picked.
     pub(super) fn archive_extract_to(&mut self) {
-        let Some(start) = self.archive.as_ref().and_then(|a| a.path.parent().map(Path::to_path_buf)) else { return };
+        let Some(start) = self.archive.as_ref().and_then(|a| crate::tempfiles::home(&a.path)) else { return };
         let Some(dest) = (unsafe { self.pick_folder(&start) }) else { return };
         let Some((pick, strip, total)) = self.archive_pick() else { return };
         self.archive_run(pick, strip, dest, total);
@@ -1464,8 +1463,8 @@ impl App {
         let all = n == 0;
         let none = a.list().is_none_or(|l| l.is_empty());
         let mut e = Vec::new();
-        if folder {
-            e.push(menus::item(menus::Action::ArchiveOpen, 0xE8B7, "Open", Some("Enter"), true));
+        if n == 1 {
+            e.push(menus::item(menus::Action::ArchiveOpen, if folder { 0xE8B7 } else { 0xE8A7 }, "Open", Some("Enter"), folder || !busy));
         }
         if n == 1 && a.searching() {
             e.push(menus::item(menus::Action::ArchiveShowInFolder, 0xEC50, "Show in folder", None, true));
@@ -1495,10 +1494,8 @@ impl App {
     pub(super) fn archive_action(&mut self, action: menus::Action) {
         match action {
             menus::Action::ArchiveOpen => {
-                if let Some(a) = self.archive.as_mut() {
-                    if let Some(e) = a.selected.first().and_then(|&r| a.entry(r)).filter(|e| e.dir).cloned() {
-                        a.go(e.path);
-                    }
+                if let Some(r) = self.archive.as_ref().and_then(|a| a.selected.first().copied()) {
+                    self.archive_open_row(r);
                 }
             }
             menus::Action::ArchiveShowInFolder => {
@@ -1663,9 +1660,10 @@ impl App {
                 return true;
             }
             VK_RETURN => {
-                if let Some(e) = a.anchor.filter(|r| a.selected.contains(r)).and_then(|r| a.entry(r)).filter(|e| e.dir).cloned() {
-                    a.go(e.path);
+                if let Some(r) = a.anchor.filter(|r| a.selected.contains(r)) {
+                    self.archive_open_row(r);
                 }
+                return true;
             }
             _ if k.is(Cmd::Up) => {
                 self.archive_up();

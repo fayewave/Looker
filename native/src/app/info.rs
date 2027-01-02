@@ -534,7 +534,7 @@ impl App {
                 out.push(row("Accessed", format_time(i.accessed)));
             }
         }
-        out.push(Block::Row { label: "File Path", value: path.to_string_lossy().into_owned(), path: true, copy: None, dim: false });
+        out.push(Block::Row { label: "File Path", value: crate::tempfiles::shown(path).to_string_lossy().into_owned(), path: true, copy: None, dim: false });
         let stamp = self.viewer.current.as_ref().map(|(_, s)| *s);
         if let Some((p, s, Some(exif))) = &self.info_card.exif {
             if p == path && Some(*s) == stamp {

@@ -1857,7 +1857,7 @@ impl App {
     /// The bar itself can show the whole path (`draw_title`); the taskbar keeps the name, which it would cut off.
     pub(super) fn file_title(&mut self, path: &Path) {
         if self.view_only {
-            self.title_path = path.to_path_buf();
+            self.title_path = crate::tempfiles::shown(path);
             if self.archive_only {
                 multi::set_archiver(self.hwnd, path);
             }
@@ -2024,8 +2024,9 @@ impl App {
 
     /// Opens Explorer on the item's folder with the item selected.
     fn reveal_path(&self, path: &Path) {
-        let file = path.to_path_buf();
-        let path = HSTRING::from(path.as_os_str());
+        // (A file opened from an archive: the archive.)
+        let file = crate::tempfiles::outside(path);
+        let path = HSTRING::from(file.as_os_str());
         // (On a thread: a share that doesn't answer held the window for 20 s.)
         let show = move || unsafe {
             // (While Looker is the folder handler, Windows' own way comes back here.)
@@ -3019,6 +3020,7 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         }
         // Saves still with the settings writer reach the disk before anything ends (or a new process reads them).
         crate::settings::flush();
+        crate::tempfiles::forget_locked();
         // Settings asked for a restart: a new process (reopen.rs).
         reopen::reopen_if_asked();
         // Settings were saved on WM_CLOSE and the trace flushed on WM_DESTROY; nothing is left to tear down.

@@ -18,6 +18,8 @@ pub enum Then {
     Extract { pick: Option<Vec<String>>, strip: String, dest: PathBuf, total: u64 },
     /// Copy, from its card: the rows, the folder they're in, how big.
     Copy { entries: Vec<String>, strip: String, total: u64 },
+    /// A file opened from its card: it, and what it needs beside it, and how big.
+    Open { entries: Vec<String>, total: u64 },
     /// The explorer's Extract: each archive and the folder it goes into.
     Rows(Vec<(PathBuf, PathBuf)>),
 }
@@ -48,6 +50,7 @@ impl App {
             Then::Show => "Unlock",
             Then::Extract { .. } | Then::Rows(_) => "Extract",
             Then::Copy { .. } => "Copy",
+            Then::Open { .. } => "Open",
         };
         let mut buttons = vec![ui::DialogButton { enabled: false, ..ui::DialogButton::new(go, Choice::Confirm) }];
         if l.partly {
@@ -72,7 +75,7 @@ impl App {
             Choice::Discard => match l.then {
                 Then::Extract { pick, strip, dest, total } => self.archive_extract(l.archive, pick, strip, dest, total, true),
                 Then::Rows(jobs) => self.extract_jobs(jobs, true),
-                Then::Show | Then::Copy { .. } => {}
+                Then::Show | Then::Copy { .. } | Then::Open { .. } => {}
             },
             _ => {}
         }
@@ -93,6 +96,7 @@ impl App {
             Then::Show => {}
             Then::Extract { pick, strip, dest, total } => self.archive_extract(l.archive, pick, strip, dest, total, false),
             Then::Copy { entries, strip, total } => self.archive_copy_out(l.archive, entries, strip, total),
+            Then::Open { entries, total } => self.archive_open_out(l.archive, entries, total, true),
             Then::Rows(jobs) => self.extract_jobs(jobs, false),
         }
     }

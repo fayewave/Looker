@@ -99,7 +99,7 @@ impl App {
 
     /// A file was shown in a Looker View window: to the front of the recent list.
     pub(super) fn note_recent(&mut self, path: &Path) {
-        if self.view_only && self.settings.push_recent(path) {
+        if self.view_only && !crate::tempfiles::is_opened(path) && self.settings.push_recent(path) {
             settings::save(&self.settings);
             self.home.stale();
         }

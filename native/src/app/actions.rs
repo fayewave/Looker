@@ -124,7 +124,7 @@ impl App {
     pub(super) fn can_rotate(&self) -> bool {
         self.rotating.is_none()
             && self.placeholder.is_none()
-            && !self.current_path().is_some_and(crate::explorer::is_recycled)
+            && !self.current_path().is_some_and(|p| crate::explorer::is_recycled(p) || crate::tempfiles::is_opened(p))
             && self.viewer.current_entry().is_some_and(|e| {
                 use format::Format as F;
                 e.pages == 0 && !matches!(e.format, F::Model | F::Video | F::Audio | F::Text | F::Archive | F::Mtl | F::Pdf)
@@ -347,6 +347,10 @@ impl App {
             self.ask_delete_forever(vec![path]);
             return;
         }
+        if crate::tempfiles::is_opened(&path) {
+            self.show_toast("This file is in an archive, so it can't be deleted here", false);
+            return;
+        }
         // Settings > General's "Ask before moving files to the Recycle Bin" off: at once.
         if !self.settings.confirm_recycle {
             self.recycle_now(path);
@@ -371,6 +375,10 @@ impl App {
     pub(super) fn begin_rename_path(&mut self, path: PathBuf, from_keyboard: bool) {
         if crate::explorer::is_recycled(&path) {
             self.show_toast("Restore the file from the Recycle Bin to rename it", false);
+            return;
+        }
+        if crate::tempfiles::is_opened(&path) {
+            self.show_toast("This file is in an archive, so it can't be renamed here", false);
             return;
         }
         let name = file_name(&path);
@@ -982,6 +990,7 @@ impl App {
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
             Done::ArchiveAdded { archive, dir, result } => self.on_archive_added(archive, dir, result),
             Done::ArchiveMade { result } => self.on_archive_made(result),
+            Done::ArchiveOpened { name, result } => self.on_archive_opened(name, result),
             Done::ArchiveCopied { result } => self.on_archive_copied(result),
             Done::ArchiveLocked(l) => {
                 self.job_over(super::extract::Slot::Files);

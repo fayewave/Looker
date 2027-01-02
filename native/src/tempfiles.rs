@@ -8,6 +8,8 @@ use std::time::{Duration, SystemTime};
 pub const ARCHIVE: &str = "looker-archive-drag";
 pub const DROPPED: &str = "looker-drop";
 pub const DEVICE: &str = "looker-device";
+/// Files in archives being looked at (app/archive/open.rs).
+pub const OPENED: &str = "looker-archive-open";
 
 const KEEP: Duration = Duration::from_secs(2 * 24 * 3600);
 
@@ -19,13 +21,69 @@ pub fn fresh(kind: &str) -> PathBuf {
     std::env::temp_dir().join(kind).join(format!("{stamp}-{n}"))
 }
 
+/// A folder in `OPENED`: the archive its files are from, the folder in it they were in, and whether it has a password.
+struct From {
+    dir: PathBuf,
+    archive: PathBuf,
+    inside: String,
+    locked: bool,
+}
+
+static FROM: std::sync::Mutex<Vec<From>> = std::sync::Mutex::new(Vec::new());
+
+/// `dir` is for files of `archive`, from its folder `inside`.
+pub fn note_opened(dir: &Path, archive: &Path, inside: &str, locked: bool) {
+    let mut all = FROM.lock().unwrap();
+    // (An archive in a locked one.)
+    let locked = locked || all.iter().any(|f| f.locked && archive.starts_with(&f.dir));
+    all.push(From { dir: dir.to_path_buf(), archive: archive.to_path_buf(), inside: inside.to_string(), locked });
+}
+
+/// A file of an archive, opened from it: this copy is only looked at, as changes to it wouldn't be in the archive.
+pub fn is_opened(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == OPENED)
+}
+
+/// The file someone has: `p`, or the archive that a copy opened from one came from (the outermost).
+pub fn outside(p: &Path) -> PathBuf {
+    let all = FROM.lock().unwrap();
+    let mut p = p.to_path_buf();
+    while let Some(f) = all.iter().find(|f| p.starts_with(&f.dir)) {
+        p = f.archive.clone();
+    }
+    p
+}
+
+/// Where what is made from `p` goes: the folder it's in, or its archive is in.
+pub fn home(p: &Path) -> Option<PathBuf> {
+    outside(p).parent().map(Path::to_path_buf)
+}
+
+/// `p` as it's shown to someone: for a copy opened from an archive, its place in that.
+pub fn shown(p: &Path) -> PathBuf {
+    let all = FROM.lock().unwrap();
+    let mut p = p.to_path_buf();
+    while let Some((f, rest)) = all.iter().find_map(|f| p.strip_prefix(&f.dir).ok().map(|r| (f, r))) {
+        p = f.inside.split('/').filter(|s| !s.is_empty()).fold(f.archive.clone(), |d, s| d.join(s)).join(rest);
+    }
+    p
+}
+
+/// Looker is closing: what was opened from archives with a password doesn't stay behind. (One still in use does, until
+/// it's two days old.)
+pub fn forget_locked() {
+    for f in FROM.lock().unwrap().iter().filter(|f| f.locked) {
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+}
+
 /// Once, a minute after Looker starts: what's older than two days goes, but for what someone has worked on since.
 pub fn clean_later() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let _ = std::thread::Builder::new().name("temp-clean".into()).spawn(|| {
             std::thread::sleep(Duration::from_secs(60));
-            for kind in [ARCHIVE, DROPPED, DEVICE] {
+            for kind in [ARCHIVE, DROPPED, DEVICE, OPENED] {
                 clean(&std::env::temp_dir().join(kind), KEEP);
             }
         });
@@ -69,6 +127,21 @@ fn worked_on(dir: &Path, m: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_know_their_archive() {
+        let at = |s: &str| PathBuf::from(s);
+        let (one, two) = (at(r"T:\looker-archive-open\77-1"), at(r"T:\looker-archive-open\77-2"));
+        note_opened(&one, Path::new(r"D:\Docs\Garden.zip"), "Plans/Old", false);
+        note_opened(&two, &one.join("In.7z"), "", false);
+        let (note, deep) = (one.join("Notes.txt"), two.join("sub").join("a.jpg"));
+        assert!(is_opened(&note) && !is_opened(Path::new(r"D:\Docs\Garden.zip")));
+        assert_eq!((outside(&note), outside(&deep)), (at(r"D:\Docs\Garden.zip"), at(r"D:\Docs\Garden.zip")));
+        assert_eq!(home(&deep), Some(at(r"D:\Docs")));
+        assert_eq!(shown(&note), at(r"D:\Docs\Garden.zip\Plans\Old\Notes.txt"));
+        assert_eq!(shown(&deep), at(r"D:\Docs\Garden.zip\Plans\Old\In.7z\sub\a.jpg"));
+        assert_eq!((home(Path::new(r"D:\x\y.txt")), shown(Path::new(r"D:\x\y.txt"))), (Some(at(r"D:\x")), at(r"D:\x\y.txt")));
+    }
 
     #[test]
     fn old_folders_go() {

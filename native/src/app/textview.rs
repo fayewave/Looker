@@ -722,6 +722,8 @@ impl TextView {
             format!("{} couldn't be read, so it can't be saved", self.title())
         } else if crate::explorer::is_recycled(&self.path) {
             format!("{} is read only: it's in the Recycle Bin", self.title())
+        } else if crate::tempfiles::is_opened(&self.path) {
+            format!("{} is read only. Extract it from the archive to edit it.", self.title())
         } else {
             format!("{} is read only: too large to edit", self.title())
         }
@@ -744,7 +746,7 @@ impl TextView {
         edit.select(0, 0);
         edit.take_splices(); // edits from here on are followed (`TextView::follow`)
         let h = hash(edit.units());
-        let recycled = crate::explorer::is_recycled(&path);
+        let (recycled, in_archive) = (crate::explorer::is_recycled(&path), crate::tempfiles::is_opened(&path));
         TextView {
             path,
             id,
@@ -776,7 +778,7 @@ impl TextView {
             lossy_armed: false,
             raw,
             reloaded_at: None,
-            read_only: big || recycled,
+            read_only: big || recycled || in_archive,
             saved_hash: h,
             hash: h,
             meta_dirty: false,
@@ -2594,7 +2596,7 @@ impl App {
         let note = if let Some(e) = &tv.error {
             Some(e.clone())
         } else if tv.read_only {
-            Some(if crate::explorer::is_recycled(&tv.path) { "Read only: in the Recycle Bin" } else { "Read only: too large to edit" }.into())
+            Some(if crate::explorer::is_recycled(&tv.path) { "Read only: in the Recycle Bin" } else if crate::tempfiles::is_opened(&tv.path) { "Read only: in an archive" } else { "Read only: too large to edit" }.into())
         } else if tv.disk_changed {
             Some("Changed on disk".into())
         } else if tv.dirty() {
