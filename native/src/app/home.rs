@@ -147,7 +147,7 @@ impl App {
 
     pub(super) fn open_recent(&mut self, i: usize) {
         if let Some(p) = self.recent_path(i) {
-            self.open(p);
+            self.open_asked(p);
         }
     }
 

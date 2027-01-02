@@ -577,6 +577,20 @@ enum Hit {
     ArchiveExtractTo,
     /// "Enter password...", on a locked one.
     ArchiveUnlock,
+    /// "Open in archive window", in the viewer.
+    ArchiveWindow,
+    /// A column's title (`archive::Col`); a scrollbar (0 the list's, 1 the folders').
+    ArchiveCol(u8),
+    ArchiveScroll(u8),
+    /// An archive window's (app/archive/window.rs): a tool, the folders, one of them, its arrow, their edge, the search
+    /// and its clear button.
+    ArchiveTool(u8),
+    ArchiveTree,
+    ArchiveBranch(u32),
+    ArchiveChevron(u32),
+    ArchiveTreeGrip,
+    ArchiveFind,
+    ArchiveFindClear,
 
     /// An audio file's waveform (and ruler), its scrollbar while zoomed in, and the loop region's clear button.
     AudioWave,
@@ -1068,6 +1082,9 @@ pub struct App {
     hwnd: HWND,
     /// A Looker View window (multi.rs): only the viewer, with the explorer card beside the photo; no browse mode.
     view_only: bool,
+    /// An archive window (app/archive/window.rs): a viewer window for that one archive, with its own toolbar, folders and
+    /// list, and none of the viewer's panels.
+    archive_only: bool,
     /// The theme this window draws in (`window_theme` as `apply_theme` last put it in use): set as the process's
     /// whenever this window handles a message or draws, since windows can differ (a viewer window's own theme).
     theme_now: crate::theme::ThemeId,
@@ -1839,6 +1856,9 @@ impl App {
     pub(super) fn file_title(&mut self, path: &Path) {
         if self.view_only {
             self.title_path = path.to_path_buf();
+            if self.archive_only {
+                multi::set_archiver(self.hwnd, path);
+            }
             unsafe {
                 let _ = SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} - Looker", file_name(path))));
             }
@@ -1881,12 +1901,24 @@ impl App {
         if self.dialog.is_some() || self.welcome_covers() {
             return;
         }
+        // An archive window takes files into its list (`archive_drop_at`); dropped anywhere else they open.
+        if self.archive_only {
+            match paths.iter().find(|p| p.is_dir()) {
+                Some(folder) => self.open_folder_in_viewer_window(folder.clone()),
+                None => {
+                    if let Some(file) = paths.into_iter().find(|p| p.is_file() && format::is_supported(p)) {
+                        self.open_viewer_window(file);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
             self.make_way();
             self.open_folder(folder.clone());
         } else if let Some(file) = paths.iter().find(|p| p.is_file() && format::is_supported(p)) {
             self.make_way();
-            self.open(file.clone());
+            self.open_asked(file.clone());
         } else if let Some(file) = paths.into_iter().find(|p| p.is_file()) {
             let Some(folder) = file.parent().map(Path::to_path_buf) else { return };
             self.make_way();
@@ -1895,7 +1927,19 @@ impl App {
         }
     }
 
+    /// Opens a file asked for by name (a drop, the Open dialog, a recent one): here, or in a window of its own where an
+    /// archive window comes in.
+    pub(super) fn open_asked(&mut self, path: PathBuf) {
+        if self.archive_only || multi::for_archive_window(&self.settings, &path) {
+            return self.open_viewer_window(path);
+        }
+        self.open(path);
+    }
+
     fn open(&mut self, path: PathBuf) {
+        if self.archive_only {
+            return self.open_viewer_window(path);
+        }
         self.reopen_preview();
         self.viewer.close();
         if let Some(folder) = path.parent() {
@@ -1940,13 +1984,16 @@ impl App {
             let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else { return };
             let path = PathBuf::from(name.to_string().unwrap_or_default());
             CoTaskMemFree(Some(name.0 as _));
-            self.open(path);
+            self.open_asked(path);
         }
     }
 
     /// Ctrl+Shift+O / "Open a folder": pick a folder and show its first image.
     fn open_folder_dialog(&mut self) {
         if let Some(path) = self.choose_folder() {
+            if self.archive_only {
+                return self.open_folder_in_viewer_window(path);
+            }
             self.open_folder(path);
         }
     }
@@ -1995,6 +2042,9 @@ impl App {
     }
 
     fn toggle_fullscreen(&mut self) {
+        if self.archive_only {
+            return;
+        }
         unsafe {
             if let Some(wp) = self.fullscreen.take() {
                 self.fullscreen_left();
@@ -2489,6 +2539,8 @@ struct Opening {
     first: bool,
     /// A Looker View window (multi.rs).
     view_only: bool,
+    /// An archive window (app/archive/window.rs).
+    archive: bool,
     /// Made but not shown: a row's Looker View window, shown once its burst has played a moment (multi.rs).
     hidden: bool,
     /// A batch rename window: the explorer window it belongs to (its owner) and the items picked there.
@@ -2524,7 +2576,8 @@ pub fn submit_launch(pool: &Pool, settings: &Settings, placement: &Placement, p:
 
 /// Creates a Looker window, draws its first frame and shows it. Its `App` lives in the window's user data.
 fn open_window(o: Opening) -> Option<*mut App> {
-    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, hidden, rename, job } = o;
+    let Opening { path, launch, launch_keys, settings, placement, pool, gfx: gfx_source, place, first, view_only, archive, hidden, rename, job } = o;
+    let archive_only = archive && path.is_some();
     let rename_owner = rename.as_ref().map(|(o, _)| *o);
     // A window that's one page of its own, not an explorer or a viewer: no drops, no folder, no welcome.
     let page_only = rename.is_some() || job.is_some();
@@ -2588,7 +2641,10 @@ fn open_window(o: Opening) -> Option<*mut App> {
         if first && crate::store::packaged() {
             SetTimer(Some(hwnd), TIMER_UPDATES, 1500, None);
         }
-        multi::add(hwnd, view_only);
+        multi::add(hwnd, view_only && !archive_only);
+        if let Some(p) = path.as_deref().filter(|_| archive_only) {
+            multi::set_archiver(hwnd, p);
+        }
         if let Some(owner) = rename_owner {
             multi::add_renamer(hwnd, owner);
         }
@@ -2604,6 +2660,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
         let mut app = Box::new(App {
             hwnd,
             view_only,
+            archive_only,
             theme_now: own_theme,
             gfx: None,
             size_moving: false,
@@ -2846,7 +2903,8 @@ fn open_window(o: Opening) -> Option<*mut App> {
             let folder = p.parent().map(Path::to_path_buf);
             app.show_path(p);
             app.on_decoded();
-            if let Some(f) = folder {
+            // (An archive window is that archive's alone: no other files to go through.)
+            if let Some(f) = folder.filter(|_| !archive_only) {
                 app.list_folder_async(f);
             }
         }
@@ -2943,7 +3001,8 @@ pub fn run(path: Option<PathBuf>, launch: crate::instance::Launch, launch_keys: 
         RegisterClassExW(&WNDCLASSEXW { lpszClassName: w!("LookerJobWindow"), ..class });
         // A file opened from Windows opens in a Looker View window (multi.rs); main gave it the viewer's settings.
         let view_only = path.is_some();
-        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, hidden: false, rename: None, job: None });
+        let archive = path.as_deref().is_some_and(|p| multi::for_archive_window(&settings, p));
+        let opened = open_window(Opening { path, launch, launch_keys, settings, placement, pool, gfx: GfxSource::Thread(gfx_thread), place: None, first: true, view_only, archive, hidden: false, rename: None, job: None });
         if opened.is_none() {
             panic!("CreateWindowExW");
         }

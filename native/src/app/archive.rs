@@ -7,7 +7,11 @@
 //! files dragged in from the explorer are added (the archive written anew, for the formats libarchive writes). The work
 //! runs in a window of its own (app/jobwindow.rs), so it goes on, and can be stopped, whatever is shown here.
 //! Extract all unpacks beside the archive into a folder named after it, Extract to… into a folder picked; with rows
-//! selected, both take only those. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
+//! selected, both take only those. An archive's own window (archive/window.rs) has the same list, with a toolbar, the
+//! archive's folders and a search round it.
+//! The column titles sort. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
+
+mod window;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -27,9 +31,39 @@ const HEADER_H: f32 = 46.0;
 /// Its buttons' height.
 const BTN: f32 = 28.0;
 const FOOT_H: f32 = 44.0;
+const UNLOCK: &str = "Enter password\u{2026}";
 /// A press moved this far is a drag or a rectangle, not a click (the explorer's DRAG_START).
 const DRAG_START: f32 = 5.0;
 
+/// The list's columns. Type shows in the archive's own window; while searching, each row's folder is in its place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Col {
+    Name,
+    Type,
+    Folder,
+    Size,
+    Date,
+}
+
+impl Col {
+    const ALL: [Col; 5] = [Col::Name, Col::Type, Col::Folder, Col::Size, Col::Date];
+
+    fn label(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Type => "Type",
+            Col::Folder => "Folder",
+            Col::Size => "Size",
+            Col::Date => "Date modified",
+        }
+    }
+}
+
+/// A scrollbar held: the folders', else the list's, and where in its thumb.
+struct Held {
+    tree: bool,
+    grab: f32,
+}
 
 type Thumbs = Arc<Mutex<Vec<(String, u32, u32, Vec<u8>)>>>;
 
@@ -73,6 +107,11 @@ pub(super) struct ArchiveView {
     focused: bool,
     /// What was selected before it was read again with its password: selected again then.
     keep: Vec<String>,
+    /// The column the rows are sorted by, and whether the other way round. Folders stay first.
+    sort: (Col, bool),
+    held: Option<Held>,
+    /// What only its own window has: the search and the folders.
+    side: window::Side,
 }
 
 impl ArchiveView {
@@ -103,35 +142,67 @@ impl ArchiveView {
         self.list()?.get(*self.rows.get(row)?)
     }
 
-    /// The rows of folder `dir`: its direct children, folders first, then by name (as Explorer sorts).
+    /// The rows of folder `dir`. A search ends.
     fn show_dir(&mut self, dir: String) {
         self.dir = dir;
+        self.side.stop_search();
         self.selected.clear();
         self.anchor = None;
         self.pending = None;
         self.rubber = None;
         self.scroll = 0.0;
         self.glide = None;
-        let Some(list) = self.list() else { return };
-        let prefix = if self.dir.is_empty() { String::new() } else { format!("{}/", self.dir) };
-        let mut rows: Vec<usize> = list
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.path.strip_prefix(&prefix).is_some_and(|rest| !rest.is_empty() && !rest.contains('/')))
-            .map(|(i, _)| i)
-            .collect();
-        rows.sort_by(|&a, &b| {
-            let (a, b) = (&list[a], &list[b]);
-            b.dir.cmp(&a.dir).then_with(|| natural(a.name(), b.name()))
-        });
-        self.rows = rows;
+        self.fill();
         self.thumb_gen.fetch_add(1, Ordering::Relaxed);
         self.start_thumbs();
+    }
+
+    /// The rows: the folder's direct children, or everything in the archive the search finds; folders first, then as the
+    /// columns sort. What was selected stays selected where it's still listed.
+    fn fill(&mut self) {
+        let picked: std::collections::HashSet<usize> = self.selected.iter().filter_map(|&r| self.rows.get(r).copied()).collect();
+        let at = self.anchor.and_then(|r| self.rows.get(r).copied());
+        let Some(list) = self.list() else { return };
+        let find = self.side.query();
+        let prefix = if self.dir.is_empty() { String::new() } else { format!("{}/", self.dir) };
+        let here = |e: &Entry| match find {
+            "" => e.path.strip_prefix(&prefix).is_some_and(|rest| !rest.is_empty() && !rest.contains('/')),
+            q => e.name().to_lowercase().contains(q),
+        };
+        let mut rows: Vec<usize> = list.iter().enumerate().filter(|(_, e)| here(e)).map(|(i, _)| i).collect();
+        sort_rows(list, &mut rows, self.sort);
+        self.rows = rows;
+        self.selected = self.rows.iter().enumerate().filter(|(_, i)| picked.contains(i)).map(|(r, _)| r).collect();
+        self.anchor = at.and_then(|i| self.rows.iter().position(|&x| x == i));
+    }
+
+    fn searching(&self) -> bool {
+        !self.side.query().is_empty()
+    }
+
+    /// The entries selected, and the folder they're taken out of (what's above it isn't made again where they go): the one
+    /// showing, or for what a search found, the one they're all in. What's inside a folder that's selected too goes with it.
+    fn picked(&self) -> (Vec<String>, String) {
+        let mut all: Vec<&Entry> = self.selected.iter().filter_map(|&r| self.entry(r)).collect();
+        if !self.searching() {
+            return (all.into_iter().map(|e| e.path.clone()).collect(), self.dir.clone());
+        }
+        let folders: std::collections::HashSet<&str> = all.iter().filter(|e| e.dir).map(|e| e.path.as_str()).collect();
+        all.retain(|e| !above(&e.path).any(|d| folders.contains(d)));
+        let mut base = all.first().map_or("", |e| parent(&e.path));
+        while !base.is_empty() && !all.iter().all(|e| above(&e.path).any(|d| d == base)) {
+            base = parent(base);
+        }
+        (all.iter().map(|e| e.path.clone()).collect(), base.to_string())
     }
 
     /// Goes to folder `dir`, remembered for Back.
     fn go(&mut self, dir: String) {
         if dir == self.dir {
+            // (From what a search found, back to the folder it's over.)
+            if self.searching() {
+                self.show_dir(dir);
+            }
             return;
         }
         self.back.push(std::mem::take(&mut self.dir));
@@ -144,7 +215,7 @@ impl ArchiveView {
     fn start_thumbs(&mut self) {
         let Some(list) = self.list() else { return };
         let want: std::collections::HashSet<String> =
-            self.rows.iter().map(|&i| &list[i]).filter(|e| !e.dir && arc::is_picture(&e.path) && e.size <= 40 << 20).map(|e| e.path.clone()).collect();
+            self.rows.iter().map(|&i| &list[i]).filter(|e| !e.dir && arc::is_picture(&e.path) && e.size <= 40 << 20 && !self.thumbs.contains_key(&e.path)).map(|e| e.path.clone()).collect();
         if want.is_empty() {
             return;
         }
@@ -171,10 +242,11 @@ impl ArchiveView {
     /// Reads the listing again (after files were added), staying in folder `dir`.
     fn relist(&mut self, dir: String) {
         let listing = Arc::new(Mutex::new(None));
-        let (l, p) = (listing.clone(), self.path.clone());
+        let (l, p, stamp) = (listing.clone(), self.path.clone(), self.side.stamp.clone());
         std::thread::Builder::new()
             .name("archive-list".into())
             .spawn(move || {
+                stamp.store(crate::engine::stamp(&p), Ordering::Relaxed);
                 let r = crate::decodehost::list_archive(&p);
                 if let Ok(mut l) = l.lock() {
                     *l = Some(r);
@@ -187,6 +259,47 @@ impl ArchiveView {
         self.thumbs.clear();
         self.writable = None;
     }
+}
+
+/// The folder `path` is in ("" the archive's top).
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// Every folder above `path`, the nearest first.
+fn above(path: &str) -> impl Iterator<Item = &str> {
+    let mut at = path;
+    std::iter::from_fn(move || {
+        at = at.rsplit_once('/')?.0;
+        Some(at)
+    })
+}
+
+/// The Type column's key for an entry, as `explorer::type_key`'s.
+fn type_key(e: &Entry) -> String {
+    match Path::new(e.name()).extension() {
+        _ if e.dir => "folder".into(),
+        Some(x) => x.to_string_lossy().to_lowercase(),
+        None => "none".into(),
+    }
+}
+
+/// Folders first, then by column `sort`, then by name (as Explorer sorts).
+fn sort_rows(list: &[Entry], rows: &mut [usize], sort: (Col, bool)) {
+    let (col, down) = sort;
+    let types: HashMap<usize, String> = if col == Col::Type { rows.iter().map(|&i| (i, crate::shellverbs::type_name(&type_key(&list[i])).to_lowercase())).collect() } else { HashMap::new() };
+    rows.sort_by(|&x, &y| {
+        let (a, b) = (&list[x], &list[y]);
+        let names = || natural(a.name(), b.name()).then_with(|| natural(&a.path, &b.path));
+        let o = match col {
+            Col::Name => names(),
+            Col::Type => types.get(&x).cmp(&types.get(&y)),
+            Col::Folder => natural(parent(&a.path), parent(&b.path)),
+            Col::Size => a.size.cmp(&b.size),
+            Col::Date => a.mtime.cmp(&b.mtime),
+        };
+        b.dir.cmp(&a.dir).then(if down { o.reverse() } else { o }).then_with(names)
+    });
 }
 
 /// Names compared as Explorer does: case ignored, runs of digits by value ("2" before "10").
@@ -276,6 +389,44 @@ struct Geom {
     rh: f32,
     name: (f32, f32),
     icon: (f32, f32),
+    /// The columns, left to right, each with its two sides.
+    cols: Vec<(Col, f32, f32)>,
+}
+
+/// The columns across `list`: Size and, with room, Date at the right; in the archive's own window the type, or while
+/// searching the folder; the name takes the rest.
+fn columns(list: D2D_RECT_F, width: f32, own: bool, searching: bool) -> Vec<(Col, f32, f32)> {
+    let mut right = list.right;
+    let mut cols = Vec::new();
+    if width > 560.0 {
+        cols.push((Col::Date, right - 146.0, right));
+        right -= 154.0;
+    } else {
+        right -= 4.0;
+    }
+    cols.push((Col::Size, right - 100.0, right - 10.0));
+    right -= 100.0;
+    if own && searching && width > 400.0 {
+        let w = (width * 0.3).clamp(120.0, 260.0);
+        cols.push((Col::Folder, right - w, right - 8.0));
+        right -= w;
+    } else if own && width > 640.0 {
+        cols.push((Col::Type, right - 160.0, right - 8.0));
+        right -= 160.0;
+    }
+    cols.push((Col::Name, list.left, (right - 8.0).max(list.left + 80.0)));
+    cols.reverse();
+    cols
+}
+
+/// A scrollbar's thumb: its top, its height and how far what it scrolls can go. None when it all fits.
+fn thumb(top: f32, view: f32, total: f32, scroll: f32) -> Option<(f32, f32, f32)> {
+    let max = total - view;
+    if max <= 0.0 || view <= 0.0 {
+        return None;
+    }
+    let h = (view * view / total).max(28.0).min(view);
+    Some((top + (view - h) * scroll.clamp(0.0, max) / max, h, max))
 }
 
 impl App {
@@ -309,6 +460,7 @@ impl App {
         let want = self.current_path().filter(|_| !self.viewer.held()).filter(|p| format::of_path(p) == format::Format::Archive && self.placeholder.is_none()).map(Path::to_path_buf);
         if self.archive.as_ref().map(|a| &a.path) != want.as_ref() {
             let focused = !self.explorer_shown();
+            let own = self.archive_only;
             self.archive = want.map(|path| {
                 let mut a = ArchiveView {
                     path,
@@ -330,6 +482,9 @@ impl App {
                     writable: None,
                     focused,
                     keep: Vec::new(),
+                    sort: (Col::Name, false),
+                    held: None,
+                    side: window::Side::new(own),
                 };
                 a.relist(String::new());
                 a
@@ -338,12 +493,15 @@ impl App {
         let Some(a) = self.archive.as_mut() else { return };
         if a.entries.is_none() {
             if let Some(r) = a.listing.lock().ok().and_then(|mut l| l.take()) {
+                if let (true, Ok(l)) = (self.archive_only, &r) {
+                    a.side.load(&l.entries);
+                }
                 a.entries = Some(r);
                 let dir = std::mem::take(&mut a.dir);
                 // Still there after a relist? Else its top.
                 let keep = dir.is_empty() || a.list().is_some_and(|l| l.iter().any(|e| e.dir && e.path == dir));
                 a.show_dir(if keep { dir } else { String::new() });
-                let keep = std::mem::take(&mut a.keep);
+                let keep: std::collections::HashSet<String> = std::mem::take(&mut a.keep).into_iter().collect();
                 a.selected = (0..a.rows.len()).filter(|&r| a.entry(r).is_some_and(|e| keep.contains(&e.path))).collect();
                 a.anchor = a.selected.first().copied();
             }
@@ -364,6 +522,9 @@ impl App {
 
     /// The card: the photo area's width, the explorer card's top and bottom.
     fn archive_geom(&self) -> Geom {
+        if self.archive_only {
+            return self.archive_window_geom();
+        }
         // Under the toolbar, which sits over the photo's column.
         let card = self.sheet_area();
         // On the page, what it holds is in the window's status row; a partly locked one's button is in the header, or
@@ -371,16 +532,20 @@ impl App {
         let foot = !self.on_page_rows() || (card.right - card.left < 620.0 && self.archive.as_ref().is_some_and(|a| !a.shut() && a.locks(None).0 > 0));
         // The header's buttons, the rows and the scrollbar share two edges: the page's own, or a margin inside the card.
         let (inset, head) = if self.on_page() { (0.0, BTN + 8.0) } else { (12.0, HEADER_H) };
+        self.archive_list_geom(card, head, inset, foot)
+    }
+
+    /// The list under `card`'s header of `head`.
+    fn archive_list_geom(&self, card: D2D_RECT_F, head: f32, inset: f32, foot: bool) -> Geom {
         let height = self.explorer.look.height.max(1) as f32;
         let rh = crate::gfx::row(ROW_BASE) * height;
         let (top, bottom) = (card.top + head + COLS_H + 2.0, card.bottom - if foot { FOOT_H } else { 0.0 });
         let over = self.archive.as_ref().is_some_and(|a| a.rows.len() as f32 * rh > bottom - top);
         let list = D2D_RECT_F { left: card.left + inset, top, right: card.right - inset - if over { crate::ui::SCROLL_W + 4.0 } else { 0.0 }, bottom };
         let icon = if height <= 1.0 { (24.0, 18.0) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
-        let size_w = 100.0;
-        let date_w = if card.right - card.left > 560.0 { 150.0 } else { 0.0 };
-        let name_end = list.right - date_w - size_w - 8.0;
-        Geom { card, list, foot, head, inset, rh, name: (list.left, name_end.max(list.left + 80.0)), icon }
+        let cols = columns(list, card.right - card.left, self.archive_only, self.archive.as_ref().is_some_and(|a| a.searching()));
+        let name = (cols[0].1, cols[0].2);
+        Geom { card, list, foot, head, inset, rh, name, icon, cols }
     }
 
     /// The row at y on the list (None past the last).
@@ -406,106 +571,37 @@ impl App {
         // Never dimmed without the keyboard (2026-11-15; it was, 2026-11-12), as the explorer and the editor:
         // its selection turns grey and its cursor hides instead.
         let focused = self.archive.as_ref().is_some_and(|a| a.focused) && !self.explorer.focused && !self.text_focused();
-        let keys = self.fades.get(Hit::ArchiveCard, focused);
+        let keys = self.fades.get(Hit::ArchiveCard, focused && !self.archive_find_focused());
+        if self.archive_only {
+            self.draw_archive_window(g);
+        }
         self.draw_archive_content(g, keys);
     }
 
     fn draw_archive_content(&mut self, g: &Gfx, keys: f32) {
         let geo = self.archive_geom();
-        let (card, list, rh) = (geo.card, geo.list, geo.rh);
+        let (card, list, rh, pad) = (geo.card, geo.list, geo.rh, geo.inset);
         let t = theme::t();
-        let Some(a) = self.archive.as_ref() else { return };
-        let name = a.path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        let dir = a.dir.clone();
-        let nsel = a.selected.len();
-        let working = self.extracting.is_some();
-        let (can_back, can_fwd, can_up) = (!a.back.is_empty(), !a.forward.is_empty(), !a.dir.is_empty());
-        let ready = matches!(a.entries, Some(Ok(_))) && !working;
-
-        // The header: Back, Forward, Up; where in the archive (each part a step up); the actions.
         let on_page = self.on_page();
-        let pad = geo.inset;
-        let btn = BTN;
-        let by = card.top + if on_page { 0.0 } else { (HEADER_H - btn) / 2.0 };
-        let mut x = card.left + pad;
-        for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, can_back), (Hit::ArchiveForward, 0xE72A, can_fwd), (Hit::ArchiveUp, 0xE74A, can_up)] {
-            let r = rect(x, by, btn, btn);
-            if on {
-                self.hits.add(id, r);
-            }
-            let st = self.state(id, on);
-            let fg = ui::quiet_frame(g, r, ui::Kind::Standard, &st);
-            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
-            x += btn + 2.0;
-        }
-        x += 6.0;
-        let all_label = if nsel > 0 { format!("Extract {nsel} item{}", if nsel == 1 { "" } else { "s" }) } else { "Extract all".to_string() };
-        let to_label = "Extract to\u{2026}";
-        let w_all = g.measure(&wide(&all_label), &g.fonts.body).ceil() + 28.0;
-        let w_to = g.measure(&wide(to_label), &g.fonts.body).ceil() + 28.0;
-        let r_all = rect(card.right - pad - w_all, by, w_all, btn);
-        let r_to = rect(r_all.left - 8.0 - w_to, by, w_to, btn);
-        for (id, r, label, kind) in [(Hit::ArchiveExtractTo, r_to, to_label.to_string(), ui::Kind::Standard), (Hit::ArchiveExtractAll, r_all, all_label, ui::Kind::Accent)] {
-            if ready {
-                self.hits.add(id, r);
-            }
-            let st = self.state(id, ready);
-            let fg = ui::button_frame(g, r, kind, &st);
-            g.text(&wide(&label), &g.fonts.body, r, fg, Align::Center);
-        }
-        let mut parts = vec![name.clone()];
-        parts.extend(dir.split('/').filter(|s| !s.is_empty()).map(str::to_string));
-        let mut crumb_right = r_to.left - 12.0;
-        // A partly locked one's button, beside them.
         let (shut, locked) = self.archive.as_ref().map_or((false, false), |a| (a.shut(), a.locks(None).0 > 0));
-        let unlock = "Enter password\u{2026}";
-        let unlock_w = g.measure(&wide(unlock), &g.fonts.body).ceil() + 28.0;
-        let unlock_head = (locked && !shut && !geo.foot).then(|| rect(r_to.left - 8.0 - unlock_w, by, unlock_w, btn));
-        if let Some(r) = unlock_head {
-            crumb_right = r.left - 12.0;
-        }
-        let n = parts.len();
-        for (i, p) in parts.iter().enumerate() {
-            if x >= crumb_right {
-                break;
-            }
-            let last = i + 1 == n;
-            let w = (g.measure(&wide(p), &g.fonts.body).ceil() + 14.0).min(crumb_right - x);
-            let r = rect(x, by, w, btn);
-            if !last {
-                self.hits.add(Hit::ArchiveCrumb(i as u32), r);
-                let st = self.state(Hit::ArchiveCrumb(i as u32), true);
-                ui::quiet_frame(g, r, ui::Kind::Standard, &st);
-            }
-            g.text(&wide(p), &g.fonts.body, rect(x + 7.0, by, w - 14.0, btn), rgb(if last { t.text } else { t.label }), Align::Left);
-            x += w;
-            if !last {
-                g.text(&[0xE76C], &g.fonts.small_icons, rect(x, by, 14.0, btn), rgb(t.placeholder), Align::Center);
-                x += 14.0;
-            }
-        }
+        let unlock_w = self.archive_unlock_w(g);
+        // (Its own window's toolbar has the button of a partly locked one.)
+        let unlock_head = if self.archive_only { None } else { self.draw_archive_header(g, &geo, (locked && !shut && !geo.foot).then_some(unlock_w)) };
 
         // Column titles, the explorer's (its font and placeholder ink).
         let hy = card.top + geo.head;
         if !on_page {
             g.fill(rect(card.left + 1.0, hy - 0.5, card.right - card.left - 2.0, g.px()), rgb(t.divider));
         }
-        let date_w = if card.right - card.left > 560.0 { 150.0 } else { 0.0 };
-        let size_r = list.right - date_w - 4.0;
-        let size_w = 100.0;
         let name_x = list.left + 6.0 + geo.icon.0 + 8.0;
-        let col_y = rect(0.0, hy + 2.0, 0.0, COLS_H);
-        g.text(&wide("Name"), &g.fonts.body, D2D_RECT_F { left: list.left + 8.0, right: size_r - size_w, ..col_y }, rgb(t.placeholder), Align::Left);
-        g.text(&wide("Size"), &g.fonts.body, D2D_RECT_F { left: size_r - size_w, right: size_r - 10.0, ..col_y }, rgb(t.placeholder), Align::Right);
-        if date_w > 0.0 {
-            g.text(&wide("Date modified"), &g.fonts.body, D2D_RECT_F { left: size_r + 8.0, right: list.right, ..col_y }, rgb(t.placeholder), Align::Left);
-        }
+        self.draw_archive_titles(g, &geo, hy + 2.0);
 
         // The rows, as the explorer draws them, the wheel's glide a step on.
         if self.archive.as_mut().is_some_and(|a| crate::motion::glide_step(&mut a.glide, &mut a.scroll)) {
             self.invalidate();
         }
         let Some(a) = self.archive.as_ref() else { return };
+        let archive_name = file_name(&a.path);
         let total = a.rows.len();
         let view_h = (list.bottom - list.top).max(1.0);
         let max_scroll = (total as f32 * rh - view_h).max(0.0);
@@ -575,12 +671,20 @@ impl App {
             }
             let row_y = D2D_RECT_F { top: row_r.top, bottom: row_r.bottom, left: 0.0, right: 0.0 };
             let label = if e.encrypted { format!("{}  \u{1f512}", e.name()) } else { e.name().to_string() };
-            g.text(&wide(&label), &g.fonts.body, D2D_RECT_F { left: name_x, right: size_r - size_w - 8.0, ..row_y }, ink(t.text), Align::Left);
-            if !e.dir {
-                g.text_tabular(&wide(&format_bytes(e.size as u64)), &g.fonts.body, D2D_RECT_F { left: size_r - size_w, right: size_r - 10.0, ..row_y }, ink(t.placeholder), Align::Right);
-            }
-            if date_w > 0.0 {
-                g.text_tabular(&wide(&date_text(e.mtime)), &g.fonts.body, D2D_RECT_F { left: size_r + 8.0, right: list.right, ..row_y }, ink(t.placeholder), Align::Left);
+            for &(col, left, right) in &geo.cols {
+                let r = D2D_RECT_F { left, right, ..row_y };
+                let quiet = ink(t.placeholder);
+                match col {
+                    Col::Name => g.text(&wide(&label), &g.fonts.body, D2D_RECT_F { left: name_x, ..r }, ink(t.text), Align::Left),
+                    Col::Type => g.text(&wide(&crate::shellverbs::type_name(&type_key(&e))), &g.fonts.body, r, quiet, Align::Left),
+                    Col::Folder => {
+                        let at = parent(&e.path);
+                        g.text(&wide(&if at.is_empty() { archive_name.clone() } else { at.replace('/', "\\") }), &g.fonts.body, r, quiet, Align::Left);
+                    }
+                    Col::Size if e.dir => {}
+                    Col::Size => g.text_tabular(&wide(&format_bytes(e.size as u64)), &g.fonts.body, r, quiet, Align::Right),
+                    Col::Date => g.text_tabular(&wide(&date_text(e.mtime)), &g.fonts.body, r, quiet, Align::Left),
+                }
             }
         }
         // The selection rectangle, inside the list.
@@ -602,6 +706,7 @@ impl App {
             None => Some("Reading\u{2026}".to_string()),
             Some(Err(_)) if a.shut() => Some("This archive is locked with a password".to_string()),
             Some(Err(e)) => Some(format!("Can't read this archive: {e}")),
+            Some(Ok(_)) if a.rows.is_empty() && a.searching() => Some("Nothing in this archive has that in its name".to_string()),
             Some(Ok(_)) if a.rows.is_empty() => Some(if a.dir.is_empty() { "This archive is empty" } else { "This folder is empty" }.to_string()),
             _ => None,
         };
@@ -614,23 +719,16 @@ impl App {
         }
         // A locked one's button: under that when nothing of it shows, else in the header (on the page) or the footer.
         let mut foot_right = card.right - 16.0;
-        if locked {
-            let (label, w) = (unlock, unlock_w);
-            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { unlock_head.unwrap_or(rect(card.right - pad - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn)) };
+        if locked && (shut || !self.archive_only) {
+            let w = unlock_w;
+            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, BTN) } else { unlock_head.unwrap_or(rect(card.right - pad - w, card.bottom - (FOOT_H + BTN) / 2.0, w, BTN)) };
             if !shut {
                 foot_right = r.left - 12.0;
             }
-            self.hits.add(Hit::ArchiveUnlock, r);
-            let st = self.state(Hit::ArchiveUnlock, true);
-            let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
-            g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
+            self.draw_archive_unlock(g, r);
         }
         // The scrollbar, when the list overflows (the explorer's thumb).
-        if max_scroll > 0.0 {
-            let thumb_h = (view_h * view_h / (total as f32 * rh)).max(28.0);
-            let ty = list.top + (view_h - thumb_h) * scroll / max_scroll;
-            ui::scroll_thumb(g, rect(card.right - pad - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
-        }
+        self.draw_archive_scrollbar(g, false, D2D_RECT_F { left: card.right - pad - ui::SCROLL_W, right: card.right - pad, ..list }, total as f32 * rh, scroll);
 
         // The footer: what's here (the window's status row says it on the page).
         if self.on_page_rows() {
@@ -644,6 +742,165 @@ impl App {
         }
     }
 
+    /// A scrollbar down `track` for `total` of rows, when they don't all fit.
+    fn draw_archive_scrollbar(&mut self, g: &Gfx, tree: bool, track: D2D_RECT_F, total: f32, scroll: f32) {
+        let Some((ty, h, _)) = thumb(track.top, track.bottom - track.top, total, scroll) else { return };
+        let id = Hit::ArchiveScroll(tree as u8);
+        self.hits.add(id, D2D_RECT_F { left: track.left - 2.0, right: track.right + 2.0, ..track });
+        let held = self.archive.as_ref().is_some_and(|a| a.held.as_ref().is_some_and(|h| h.tree == tree));
+        let lit = self.fades.hover(id, held || self.hover == Some(id));
+        ui::scroll_thumb(g, rect(track.left, ty, track.right - track.left, h), lit);
+    }
+
+    fn archive_unlock_w(&self, g: &Gfx) -> f32 {
+        g.measure(&wide(UNLOCK), &g.fonts.body).ceil() + 28.0
+    }
+
+    fn draw_archive_unlock(&mut self, g: &Gfx, r: D2D_RECT_F) {
+        self.hits.add(Hit::ArchiveUnlock, r);
+        let st = self.state(Hit::ArchiveUnlock, true);
+        let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
+        g.text(&wide(UNLOCK), &g.fonts.body, r, fg, Align::Center);
+    }
+
+    /// The viewer's header: Back, Forward and Up, where in the archive, the actions. `unlock`: how wide a partly locked
+    /// one's button is, when it goes here; where it went.
+    fn draw_archive_header(&mut self, g: &Gfx, geo: &Geom, unlock: Option<f32>) -> Option<D2D_RECT_F> {
+        let a = self.archive.as_ref()?;
+        let card = geo.card;
+        let nsel = a.selected.len();
+        let working = self.extracting.is_some();
+        let (can_back, can_fwd, can_up) = (!a.back.is_empty(), !a.forward.is_empty(), !a.dir.is_empty());
+        let ready = matches!(a.entries, Some(Ok(_))) && !working;
+        let by = card.top + if self.on_page() { 0.0 } else { (HEADER_H - BTN) / 2.0 };
+        let mut x = card.left + geo.inset;
+        for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, can_back), (Hit::ArchiveForward, 0xE72A, can_fwd), (Hit::ArchiveUp, 0xE74A, can_up)] {
+            let r = rect(x, by, BTN, BTN);
+            if on {
+                self.hits.add(id, r);
+            }
+            let st = self.state(id, on);
+            let fg = ui::quiet_frame(g, r, ui::Kind::Standard, &st);
+            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+            x += BTN + 2.0;
+        }
+        x += 6.0;
+        let all_label = if nsel > 0 { format!("Extract {nsel} item{}", if nsel == 1 { "" } else { "s" }) } else { "Extract all".to_string() };
+        let to_label = "Extract to\u{2026}";
+        let w_all = g.measure(&wide(&all_label), &g.fonts.body).ceil() + 28.0;
+        let w_to = g.measure(&wide(to_label), &g.fonts.body).ceil() + 28.0;
+        let r_all = rect(card.right - geo.inset - w_all, by, w_all, BTN);
+        let r_to = rect(r_all.left - 8.0 - w_to, by, w_to, BTN);
+        for (id, r, label, kind) in [(Hit::ArchiveExtractTo, r_to, to_label.to_string(), ui::Kind::Standard), (Hit::ArchiveExtractAll, r_all, all_label, ui::Kind::Accent)] {
+            if ready {
+                self.hits.add(id, r);
+            }
+            let st = self.state(id, ready);
+            let fg = ui::button_frame(g, r, kind, &st);
+            g.text(&wide(&label), &g.fonts.body, r, fg, Align::Center);
+        }
+        let mut left = r_to.left;
+        // Over to its own window (the menu has it too, for where this is too narrow).
+        if card.right - card.left > 520.0 {
+            let r = rect(left - 8.0 - BTN, by, BTN, BTN);
+            self.hits.add(Hit::ArchiveWindow, r);
+            let st = self.state(Hit::ArchiveWindow, true);
+            let fg = ui::quiet_frame(g, r, ui::Kind::Standard, &st);
+            g.text(&[0xE8A7], &g.fonts.icons, r, fg, Align::Center);
+            left = r.left;
+        }
+        let unlock = unlock.map(|w| rect(left - 8.0 - w, by, w, BTN));
+        if let Some(r) = unlock {
+            left = r.left;
+        }
+        self.draw_archive_crumbs(g, x, left - 12.0, by, BTN);
+        unlock
+    }
+
+    /// Where in the archive, from `x` to `right`: its name and each folder down, a click going there. Too long for the
+    /// room, the first ones are an ellipsis, which goes to the folder above those showing.
+    fn draw_archive_crumbs(&mut self, g: &Gfx, mut x: f32, right: f32, y: f32, h: f32) {
+        let t = theme::t();
+        let Some(a) = self.archive.as_ref() else { return };
+        // (Over a search's rows, the folder showing before can be gone back to.)
+        let searching = a.searching();
+        let mut parts = vec![file_name(&a.path)];
+        parts.extend(a.dir.split('/').filter(|s| !s.is_empty()).map(str::to_string));
+        let widths: Vec<f32> = parts.iter().map(|p| g.measure(&wide(p), &g.fonts.body).ceil() + 14.0).collect();
+        let n = parts.len();
+        let mut first = 0;
+        while first + 1 < n && widths[first..].iter().sum::<f32>() + (n - 1 - first) as f32 * 14.0 + if first > 0 { 42.0 } else { 0.0 } > right - x {
+            first += 1;
+        }
+        let shown = (first > 0).then(|| (first - 1, "\u{2026}".to_string(), 28.0)).into_iter().chain((first..n).map(|i| (i, parts[i].clone(), widths[i])));
+        for (i, text, w) in shown.collect::<Vec<_>>() {
+            if x >= right {
+                break;
+            }
+            let last = i + 1 == n;
+            let w = w.min(right - x);
+            let r = rect(x, y, w, h);
+            if !last || searching {
+                self.hits.add(Hit::ArchiveCrumb(i as u32), r);
+                let st = self.state(Hit::ArchiveCrumb(i as u32), true);
+                ui::quiet_frame(g, D2D_RECT_F { top: y + (h - BTN) / 2.0, bottom: y + (h + BTN) / 2.0, ..r }, ui::Kind::Standard, &st);
+            }
+            g.text(&wide(&text), &g.fonts.body, rect(x + 7.0, y, (w - 14.0).max(0.0), h), rgb(if last { t.text } else { t.label }), Align::Left);
+            x += w;
+            if !last {
+                g.text(&[0xE76C], &g.fonts.small_icons, rect(x, y, 14.0, h), rgb(t.placeholder), Align::Center);
+                x += 14.0;
+            }
+        }
+    }
+
+    /// The column titles at `y`, as the explorer's: a click sorts by one, and again turns it round.
+    fn draw_archive_titles(&mut self, g: &Gfx, geo: &Geom, y: f32) {
+        let t = theme::t();
+        // (Nothing to head when it can't be read.)
+        let Some(a) = self.archive.as_ref().filter(|a| !matches!(a.entries, Some(Err(_)))) else { return };
+        let (sort, ready) = (a.sort, a.list().is_some());
+        for (i, &(col, left, right)) in geo.cols.iter().enumerate() {
+            // (Left of a name, the icons': the title starts where they do.)
+            let left = if i == 0 { left + 8.0 } else { left };
+            let id = Hit::ArchiveCol(col as u8);
+            let label = wide(col.label());
+            let sorted = ready && sort.0 == col;
+            let w = g.measure(&label, &g.fonts.body).ceil();
+            let arrow = if sorted { 16.0 } else { 0.0 };
+            let at = if col == Col::Size { right - w - arrow } else { left };
+            let pill = D2D_RECT_F { left: at - 6.0, right: (at + w + arrow + 6.0).min(right + 6.0), top: y + 2.0, bottom: y + COLS_H - 2.0 };
+            let mut ink = if sorted { t.label } else { t.placeholder };
+            if ready {
+                self.hits.add(id, pill);
+                let st = self.state(id, true);
+                if st.hover > 0.0 {
+                    g.fill_round(pill, ui::R_SMALL, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: st.hover, ..ui::hover_tint() });
+                }
+                if st.pressed {
+                    g.fill_round(pill, ui::R_SMALL, ui::pressed_fill());
+                }
+                if st.hover > 0.0 {
+                    ink = t.text;
+                }
+            }
+            g.text(&label, &g.fonts.body, D2D_RECT_F { left: at, right: (at + w + 1.0).min(right + 1.0), top: y, bottom: y + COLS_H }, rgb(ink), Align::Left);
+            if sorted {
+                g.text(&[if sort.1 { 0xE74B } else { 0xE74A }], &g.fonts.small_icons, rect(at + w + 3.0, y, 12.0, COLS_H), rgb(ink), Align::Center);
+            }
+        }
+    }
+
+    /// A column title clicked: sorted by it, or the other way round.
+    pub(super) fn archive_sort(&mut self, col: u8) {
+        let Some(a) = self.archive.as_mut() else { return };
+        let Some(&col) = Col::ALL.get(col as usize) else { return };
+        a.sort = if a.sort.0 == col { (col, !a.sort.1) } else { (col, matches!(col, Col::Size | Col::Date)) };
+        a.pending = None;
+        a.fill();
+        self.invalidate();
+    }
+
     /// What's selected and what it holds, each with how soon a narrow status row gives it up (the higher the sooner).
     pub(super) fn archive_status(&self) -> Vec<(u8, String)> {
         let Some(a) = self.archive.as_ref() else { return Vec::new() };
@@ -652,8 +909,14 @@ impl App {
         let bytes: i64 = all.iter().map(|e| e.size).sum();
         let enc = all.iter().filter(|e| e.encrypted).count();
         let mut out = Vec::new();
+        if a.searching() {
+            out.push((0, format!("{} found", a.rows.len())));
+        }
         if !a.selected.is_empty() {
-            out.push((0, format!("{} selected", a.selected.len())));
+            let picked: Vec<&Entry> = a.selected.iter().filter_map(|&r| a.entry(r)).collect();
+            // (A folder's size is what's inside it: only files' are added up.)
+            let size = if picked.iter().any(|e| e.dir) { String::new() } else { format!(" ({})", format_bytes(picked.iter().map(|e| e.size.max(0) as u64).sum())) };
+            out.push((0, format!("{} selected{size}", picked.len())));
         }
         out.push((1, format!("{files} file{}", if files == 1 { "" } else { "s" })));
         out.push((4, format!("{} unpacked", format_bytes(bytes as u64))));
@@ -717,6 +980,9 @@ impl App {
     /// The pointer moved with the button down: the rectangle selects what it crosses (scrolling past the list's
     /// top or bottom).
     pub(super) fn archive_pointer(&mut self, x: f32, y: f32) {
+        if self.archive_tree_grip_drag(x) || self.archive_scroll_drag(y) {
+            return;
+        }
         let geo = self.archive_geom();
         let Some(a) = self.archive.as_mut() else { return };
         let Some(m) = a.rubber.as_mut() else { return };
@@ -751,10 +1017,48 @@ impl App {
         self.invalidate();
     }
 
+    /// A press on a scrollbar: on the thumb it's held where it was taken; elsewhere its middle jumps there.
+    pub(super) fn archive_scroll_press(&mut self, tree: bool, y: f32) {
+        let Some((view, total)) = self.archive_scroll_range(tree) else { return };
+        let Some(a) = self.archive.as_mut() else { return };
+        let scroll = if tree { a.side.tree_scroll } else { a.scroll };
+        let Some((top, h, _)) = thumb(view.0, view.1 - view.0, total, scroll) else { return };
+        a.held = Some(Held { tree, grab: if y >= top && y <= top + h { y - top } else { h / 2.0 } });
+        self.archive_scroll_drag(y);
+    }
+
+    /// Where a scrollbar's rows show (top and bottom), and how tall they all are.
+    fn archive_scroll_range(&self, tree: bool) -> Option<((f32, f32), f32)> {
+        let a = self.archive.as_ref()?;
+        if tree {
+            let (r, rh) = self.archive_tree_rect()?;
+            return Some(((r.top, r.bottom), a.side.rows() as f32 * rh));
+        }
+        let geo = self.archive_geom();
+        Some(((geo.list.top, geo.list.bottom), a.rows.len() as f32 * geo.rh))
+    }
+
+    fn archive_scroll_drag(&mut self, y: f32) -> bool {
+        let Some((tree, grab)) = self.archive.as_ref().and_then(|a| a.held.as_ref()).map(|h| (h.tree, h.grab)) else { return false };
+        let Some((view, total)) = self.archive_scroll_range(tree) else { return true };
+        let Some((_, h, max)) = thumb(view.0, view.1 - view.0, total, 0.0) else { return true };
+        let to = ((y - grab - view.0) / (view.1 - view.0 - h).max(1.0)).clamp(0.0, 1.0) * max;
+        let Some(a) = self.archive.as_mut() else { return true };
+        if tree {
+            (a.side.tree_scroll, a.side.tree_glide) = (to, None);
+        } else {
+            (a.scroll, a.glide) = (to, None);
+        }
+        self.invalidate();
+        true
+    }
+
     /// The button came up: a rectangle ends; a press on a selected row that didn't drag picks it alone; a click
     /// on empty space (no rectangle) clears the selection.
     pub(super) fn archive_release(&mut self, dragged: bool) {
+        self.archive_tree_grip_release();
         let Some(a) = self.archive.as_mut() else { return };
+        a.held = None;
         if let Some(m) = a.rubber.take() {
             if !m.active && !m.add {
                 a.selected.clear();
@@ -784,7 +1088,7 @@ impl App {
         if a.dir.is_empty() {
             return;
         }
-        let up = a.dir.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+        let up = parent(&a.dir).to_string();
         a.go(up);
         self.invalidate();
     }
@@ -793,6 +1097,15 @@ impl App {
     /// button falls through to the files viewed.
     pub(super) fn archive_history(&mut self, back: bool) -> bool {
         let Some(a) = self.archive.as_mut() else { return false };
+        // (Back from what a search found is the folder it was over.)
+        if a.searching() {
+            if back {
+                let dir = a.dir.clone();
+                a.show_dir(dir);
+                self.invalidate();
+            }
+            return true;
+        }
         let to = if back { a.back.pop() } else { a.forward.pop() };
         let Some(to) = to else { return false };
         let cur = std::mem::take(&mut a.dir);
@@ -821,12 +1134,12 @@ impl App {
     /// name and count) and the entries themselves.
     fn archive_drag_start(&mut self, x: f32, y: f32) {
         let Some(a) = self.archive.as_ref() else { return };
-        let entries: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
+        let (entries, strip) = a.picked();
         if entries.is_empty() {
             return;
         }
         let paths = entries.iter().map(|p| a.path.join(p.replace('/', "\\"))).collect();
-        let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip: a.dir.clone() };
+        let src = super::explorer::ArchiveSource { archive: a.path.clone(), entries, strip };
         self.explorer.row_drag = Some(super::explorer::RowDrag {
             right: false,
             side: None,
@@ -853,7 +1166,7 @@ impl App {
             return None;
         }
         let hit = self.hit(x, y)?;
-        if !matches!(hit, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)) {
+        if !matches!(hit, Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::ArchiveTree | Hit::ArchiveBranch(_)) {
             return None;
         }
         let geo = self.archive_geom();
@@ -880,6 +1193,9 @@ impl App {
             if let Some(e) = a.entry(i as usize).filter(|e| e.dir) {
                 return Some((e.path.clone(), Some(self.hits.rect_of(hit)?)));
             }
+        }
+        if let Hit::ArchiveBranch(i) = hit {
+            return Some((a.side.branch(i as usize)?, Some(self.hits.rect_of(hit)?)));
         }
         let _ = geo;
         Some((a.dir.clone(), None))
@@ -932,6 +1248,9 @@ impl App {
         let own_window = self.job_over(Slot::Files);
         if let Some(a) = self.archive.as_mut().filter(|a| a.path == archive) {
             a.relist(dir);
+            if self.archive_only {
+                self.read_file_info();
+            }
         }
         match result {
             Ok((n, links)) => {
@@ -964,6 +1283,10 @@ impl App {
         let mut paths: Vec<PathBuf> = Vec::new();
         for e in &src.entries {
             let Some(p) = arc::safe_target(&dest, e, &src.strip).filter(|p| !p.exists()) else { continue };
+            // (What a search found can be folders down.)
+            if let Some(up) = p.parent() {
+                let _ = std::fs::create_dir_all(up);
+            }
             let made = if dirs.contains(e.as_str()) { std::fs::create_dir_all(&p) } else { std::fs::File::create(&p).map(|_| ()) };
             if made.is_ok() {
                 paths.push(p);
@@ -1030,9 +1353,8 @@ impl App {
             let total = list.iter().filter(|e| !e.dir).map(|e| e.size.max(0) as u64).sum();
             return Some((None, String::new(), total));
         }
-        let chosen: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
+        let (chosen, strip) = a.picked();
         let total = self.archive_size(&chosen);
-        let strip = a.dir.clone();
         Some((Some(chosen), strip, total))
     }
 
@@ -1120,6 +1442,7 @@ impl App {
     /// the whole archive's.
     pub(super) fn archive_menu(&mut self, x: f32, y: f32, hit: Hit) {
         self.explorer.focused = false;
+        self.archive_find_focus(false);
         let row = if matches!(hit, Hit::ArchiveRow(_)) { self.archive_row_at(y) } else { None };
         let Some(a) = self.archive.as_mut() else { return };
         if a.list().is_none() {
@@ -1147,6 +1470,11 @@ impl App {
         let mut e = Vec::new();
         if folder {
             e.push(menus::item(menus::Action::ArchiveOpen, 0xE8B7, "Open", Some("Enter"), true));
+        }
+        if n == 1 && a.searching() {
+            e.push(menus::item(menus::Action::ArchiveShowInFolder, 0xEC50, "Show in folder", None, true));
+        }
+        if !e.is_empty() {
             e.push(ui::Entry::Separator);
         }
         let to_here = if all { format!("Extract all to \u{201c}{here}\u{201d}") } else { format!("Extract to \u{201c}{here}\u{201d}") };
@@ -1170,6 +1498,14 @@ impl App {
                     }
                 }
             }
+            menus::Action::ArchiveShowInFolder => {
+                let Some(a) = self.archive.as_mut() else { return };
+                let Some(path) = a.selected.first().and_then(|&r| a.entry(r)).map(|e| e.path.clone()) else { return };
+                a.go(parent(&path).to_string());
+                if let Some(r) = (0..a.rows.len()).find(|&r| a.entry(r).is_some_and(|e| e.path == path)) {
+                    self.archive_step_to(r, false);
+                }
+            }
             menus::Action::ArchiveExtractHere => self.archive_extract_beside(),
             menus::Action::ArchiveExtractTo => self.archive_extract_to(),
             menus::Action::ArchiveCopy => self.archive_copy(),
@@ -1185,9 +1521,9 @@ impl App {
 
     /// Copy (Ctrl+C): the rows selected, extracted to a temporary folder (each time a new one: the clipboard may still
     /// have the last), then on the clipboard as files (Explorer's Paste takes them, and so does the explorer's).
-    fn archive_copy(&mut self) {
+    pub(super) fn archive_copy(&mut self) {
         let Some(a) = self.archive.as_ref() else { return };
-        let entries: Vec<String> = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
+        let (entries, strip) = a.picked();
         if entries.is_empty() {
             return;
         }
@@ -1195,7 +1531,7 @@ impl App {
             self.show_toast("Another archive is still being worked on", false);
             return;
         }
-        let (archive, strip, total) = (a.path.clone(), a.dir.clone(), self.archive_size(&entries));
+        let (archive, total) = (a.path.clone(), self.archive_size(&entries));
         if a.locks(Some(&entries)).0 > 0 {
             return self.ask_password(Locked { archive, then: Then::Copy { entries, strip, total }, wrong: false, partly: false });
         }
@@ -1252,6 +1588,26 @@ impl App {
         self.invalidate();
     }
 
+    /// The cursor to row `next`, selected (`add`: with what's selected already), scrolled into sight.
+    fn archive_step_to(&mut self, next: usize, add: bool) {
+        let geo = self.archive_geom();
+        let Some(a) = self.archive.as_mut() else { return };
+        if !add {
+            a.selected.clear();
+        }
+        a.selected.insert(next);
+        a.anchor = Some(next);
+        let y = next as f32 * geo.rh;
+        let h = geo.list.bottom - geo.list.top;
+        a.glide = None;
+        if y < a.scroll {
+            a.scroll = y;
+        } else if y + geo.rh > a.scroll + h {
+            a.scroll = y + geo.rh - h;
+        }
+        self.invalidate();
+    }
+
     /// Keys while an archive shows: ↑/↓ move (Shift extends), Enter goes into a folder, Backspace goes up,
     /// Alt+←/→ back and forward, Ctrl+A selects all.
     pub(super) fn archive_key(&mut self, vk: VIRTUAL_KEY, shift: bool) -> bool {
@@ -1259,11 +1615,15 @@ impl App {
             return false;
         }
         let k = Chord::now(vk);
+        if self.archive_only && self.archive_window_key(k, vk) {
+            return true;
+        }
         // With Alt, only what was given such a key.
         if k.alt && ![Cmd::SelectAll, Cmd::Up, Cmd::Copy].iter().any(|c| k.is(*c)) {
             return false;
         }
         let geo = self.archive_geom();
+        let own = self.archive_only;
         let Some(a) = self.archive.as_mut() else { return false };
         let n = a.rows.len();
         match vk {
@@ -1277,19 +1637,24 @@ impl App {
             VK_UP | VK_DOWN if n > 0 => {
                 let cur = a.anchor.unwrap_or(if vk == VK_DOWN { usize::MAX } else { n });
                 let next = if vk == VK_DOWN { cur.wrapping_add(1).min(n - 1) } else { cur.saturating_sub(1) };
-                if !shift {
-                    a.selected.clear();
+                self.archive_step_to(next, shift);
+                return true;
+            }
+            // (In the viewer these go through the files.)
+            VK_HOME | VK_END | VK_PRIOR | VK_NEXT if own && n > 0 => {
+                let page = ((geo.list.bottom - geo.list.top) / geo.rh).floor().max(1.0) as usize;
+                let cur = a.anchor.unwrap_or(0);
+                let next = match vk {
+                    VK_HOME => 0,
+                    VK_END => n - 1,
+                    VK_PRIOR => cur.saturating_sub(page),
+                    _ => (cur + page).min(n - 1),
+                };
+                if shift {
+                    a.selected.extend(cur.min(next)..=cur.max(next));
                 }
-                a.selected.insert(next);
-                a.anchor = Some(next);
-                let y = next as f32 * geo.rh;
-                let h = geo.list.bottom - geo.list.top;
-                a.glide = None;
-                if y < a.scroll {
-                    a.scroll = y;
-                } else if y + geo.rh > a.scroll + h {
-                    a.scroll = y + geo.rh - h;
-                }
+                self.archive_step_to(next, shift);
+                return true;
             }
             VK_RETURN => {
                 if let Some(e) = a.anchor.filter(|r| a.selected.contains(r)).and_then(|r| a.entry(r)).filter(|e| e.dir).cloned() {
@@ -1321,3 +1686,123 @@ impl App {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, size: i64, mtime: i64, dir: bool) -> Entry {
+        Entry { path: path.into(), size, mtime, dir, encrypted: false }
+    }
+
+    fn view(own: bool) -> ArchiveView {
+        let entries = vec![
+            entry("b.txt", 30, 1, false),
+            entry("Photos", 0, 5, true),
+            entry("Photos/After", 0, 5, true),
+            entry("Photos/After/garden 10.jpg", 10, 9, false),
+            entry("Photos/After/garden 2.jpg", 20, 8, false),
+            entry("Photos/garden.txt", 5, 7, false),
+            entry("a.zip", 40, 3, false),
+            entry("Garden", 0, 2, true),
+        ];
+        let mut side = window::Side::new(own);
+        side.load(&entries);
+        ArchiveView {
+            path: PathBuf::from(r"C:\x\t.zip"),
+            listing: Arc::new(Mutex::new(None)),
+            entries: Some(Ok(Listing { entries, damaged: None })),
+            dir: String::new(),
+            rows: Vec::new(),
+            selected: BTreeSet::new(),
+            anchor: None,
+            scroll: 0.0,
+            glide: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            rubber: None,
+            pending: None,
+            thumbs: HashMap::new(),
+            thumb_px: Arc::new(Mutex::new(Vec::new())),
+            thumb_gen: Arc::new(AtomicU64::new(0)),
+            writable: None,
+            focused: true,
+            keep: Vec::new(),
+            sort: (Col::Name, false),
+            held: None,
+            side,
+        }
+    }
+
+    fn names(a: &ArchiveView) -> Vec<String> {
+        (0..a.rows.len()).map(|r| a.entry(r).unwrap().path.clone()).collect()
+    }
+
+    #[test]
+    fn sorts_with_folders_first_and_keeps_the_selection() {
+        let mut a = view(true);
+        a.fill();
+        assert_eq!(names(&a), ["Garden", "Photos", "a.zip", "b.txt"]);
+        a.selected = [3].into();
+        a.anchor = Some(3);
+        a.sort = (Col::Size, false);
+        a.fill();
+        assert_eq!(names(&a), ["Garden", "Photos", "b.txt", "a.zip"]);
+        assert_eq!((a.selected.iter().copied().collect::<Vec<_>>(), a.anchor), (vec![2], Some(2)));
+        a.sort = (Col::Date, true);
+        a.fill();
+        assert_eq!(names(&a), ["Photos", "Garden", "a.zip", "b.txt"]);
+    }
+
+    /// A search looks through the whole archive; what it found is taken out of the folder all of it is in, and what's in a
+    /// folder that was picked too isn't taken twice.
+    #[test]
+    fn searches_and_picks() {
+        let mut a = view(true);
+        a.side.search(" GARDEN ");
+        a.fill();
+        assert_eq!(names(&a), ["Garden", "Photos/After/garden 2.jpg", "Photos/After/garden 10.jpg", "Photos/garden.txt"]);
+        a.selected = [1, 2].into();
+        assert_eq!(a.picked().1, "Photos/After");
+        a.selected = [2, 3].into();
+        assert_eq!(a.picked(), (vec!["Photos/After/garden 10.jpg".to_string(), "Photos/garden.txt".to_string()], "Photos".to_string()));
+        a.selected = [0, 3].into();
+        assert_eq!(a.picked().1, "");
+        a.side.search("o"); // Photos, and nothing in it
+        a.fill();
+        assert_eq!(names(&a), ["Photos"]);
+        a.side.search("after");
+        a.fill();
+        a.go("Photos/After".into());
+        assert!(!a.searching());
+        assert_eq!(names(&a), ["Photos/After/garden 2.jpg", "Photos/After/garden 10.jpg"]);
+        // (Everything a folder holds goes with it.)
+        a.side.search("t");
+        a.fill();
+        a.selected = (0..a.rows.len()).collect();
+        let (picked, strip) = a.picked();
+        assert!(picked.contains(&"Photos".to_string()) && !picked.iter().any(|p| p.starts_with("Photos/")) && strip.is_empty(), "{picked:?}");
+    }
+
+    #[test]
+    fn folders_open_down_to_the_one_showing() {
+        let mut a = view(true);
+        assert_eq!(a.side.paths(), ["", "Garden", "Photos"]);
+        a.go("Photos/After".into());
+        a.side.show(&a.dir.clone());
+        assert_eq!(a.side.paths(), ["", "Garden", "Photos", "Photos/After"]);
+        a.side.toggle(2);
+        assert_eq!(a.side.paths(), ["", "Garden", "Photos"]);
+        a.side.toggle(0);
+        assert_eq!(a.side.paths(), [""]);
+    }
+
+    #[test]
+    fn thumbs_reach_both_ends() {
+        assert_eq!(thumb(10.0, 100.0, 90.0, 0.0), None);
+        let (top, h, max) = thumb(10.0, 100.0, 400.0, 0.0).unwrap();
+        assert_eq!((top, h, max), (10.0, 28.0, 300.0));
+        let (top, h, _) = thumb(10.0, 100.0, 400.0, 999.0).unwrap();
+        assert_eq!(top + h, 110.0);
+    }
+}

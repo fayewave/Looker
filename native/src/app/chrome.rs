@@ -56,7 +56,7 @@ impl App {
     /// a page, during a slideshow (that is the photos alone), or for a video in fullscreen (the video alone, like a
     /// cinema).
     pub(super) fn panels_allowed(&self) -> bool {
-        self.viewer.current.is_some() && !self.slideshow.running && !(self.fullscreen.is_some() && self.video_shown())
+        self.viewer.current.is_some() && !self.archive_only && !self.slideshow.running && !(self.fullscreen.is_some() && self.video_shown())
     }
 
     /// The panels slide to where their toggles say (a toggle, a slideshow starting or ending). A panel toggled
@@ -328,6 +328,10 @@ impl App {
     }
 
     pub(super) fn tool_rects(&self) -> Vec<(Tool, u16, D2D_RECT_F)> {
+        // (An archive window has tools of its own: app/archive/window.rs.)
+        if self.archive_only {
+            return Vec::new();
+        }
         // A narrow window gives up room in this order (each has a key, the wheel, a double-click or the ⋯ menu):
         // zoom's − and +, Fullscreen, Rotate, Sort's label, the zoom level, Delete.
         #[derive(Clone, Copy)]
@@ -561,6 +565,11 @@ impl App {
             | Hit::Tab(_)
             | Hit::RailIcon(_)
             | Hit::SideRow(_) => self.explorer_tooltip(h),
+            Hit::ArchiveTool(0) => Some(format!("{} to a new folder beside the archive", self.archive_tool_name(0))),
+            Hit::ArchiveTool(i) => Some(self.archive_tool_name(i).to_string()).filter(|_| self.archive_tools_bare()),
+            Hit::ArchiveBack if self.archive_only => Some(crate::keys::tip("Back", Cmd::Back)),
+            Hit::ArchiveForward if self.archive_only => Some(crate::keys::tip("Forward", Cmd::Forward)),
+            Hit::ArchiveUp if self.archive_only => Some(crate::keys::tip("Up a folder", Cmd::Up)),
             Hit::PresetAct(list, a) => Self::preset_tooltip(list, a).map(String::from),
             Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
             Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_) => Self::keybind_tooltip(h),
@@ -624,6 +633,7 @@ impl App {
             Hit::Tool(Tool::PagePrevious) => "Previous page (Page Up)",
             Hit::Tool(Tool::PageNext) => "Next page (Page Down)",
             Hit::Tool(Tool::Page) => "Go to page: click and type its number",
+            Hit::ArchiveWindow => "Open in archive window",
             Hit::DocFindButton(0) => "Previous match (Shift+Enter)",
             Hit::DocFindButton(1) => "Next match (Enter)",
             Hit::DocFindButton(_) => "Close (Esc)",
@@ -694,6 +704,9 @@ impl App {
         let cached = self.viewer.current_entry();
         // An archive on the page: what its card's foot says.
         if self.on_page() && self.archive_shown() {
+            if let Some(name) = format::display_name(format::Format::Archive, Some(path)).filter(|_| self.archive_only) {
+                parts.push(StatusPart::main(0, name));
+            }
             if let Some(i) = self.info.as_ref().filter(|i| i.size > 0) {
                 parts.push(StatusPart::main(3, format_bytes(i.size)));
             }
@@ -808,7 +821,8 @@ impl App {
         let (span_l, span_r) = self.status_span();
         let parts = self.status_parts();
         let rank = self.status_rank();
-        let can_link = self.viewer.current.is_some();
+        // (An archive window's tools have it.)
+        let can_link = self.viewer.current.is_some() && !self.archive_only;
         // As last frame's, the same fit (it measured up to ~40 strings a frame to find it).
         let key = StatusKey { parts, rank, span: (span_r - span_l).to_bits(), text: gfx::ts().to_bits(), dpi: g.dpi.to_bits(), can_link };
         if let Some((k, row)) = self.status_fit.borrow().as_ref() {

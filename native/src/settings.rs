@@ -159,6 +159,24 @@ impl Default for ViewerSide {
     }
 }
 
+/// What the archive windows keep of their own (app/archive/window.rs), as `ViewerSide` does the viewer windows'.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ArchiveSide {
+    pub window: Option<SavedWindow>,
+    /// The folders beside the list, and how wide.
+    pub tree: bool,
+    pub tree_width: f32,
+}
+
+pub const TREE_WIDTH: f32 = 220.0;
+pub const TREE_WIDTHS: (f32, f32) = (140.0, 600.0);
+
+impl Default for ArchiveSide {
+    fn default() -> Self {
+        ArchiveSide { window: None, tree: true, tree_width: TREE_WIDTH }
+    }
+}
+
 /// Looker View windows' own theme (Settings > Appearance, 2026-12-18; always theirs since 2026-12-19, Pro or not):
 /// viewer windows draw in it and explorer windows in `Settings::theme`. Shared by every window (saved as `viewer_theme*` lines), the same three
 /// as the main theme: one theme, or with `follow` the dark or light one as Windows is.
@@ -486,6 +504,10 @@ pub struct Settings {
     pub open_with: crate::filetypes::Choices,
     /// Looker View windows' placement and panels (their own; every other setting is shared).
     pub viewer: ViewerSide,
+    /// Archives open in a window of their own kind (app/archive/window.rs), not in a viewer window. On by default.
+    pub archive_own_window: bool,
+    /// Archive windows' placement and folders (their own, as the viewer windows').
+    pub archive: ArchiveSide,
 }
 
 /// The text size stepper's smallest, largest and step in px, and the size a new Looker has.
@@ -615,6 +637,24 @@ impl Settings {
         out.window_fields_from(disk);
         out.sidebar_width = disk.sidebar_width;
         out.sidebar_rail = disk.sidebar_rail;
+        out
+    }
+
+    /// An archive window's settings: a viewer window's with nothing beside the archive, and its own placement.
+    pub fn as_archive(&self) -> Settings {
+        let mut s = self.as_viewer();
+        s.window = self.archive.window;
+        s.info_visible = false;
+        s.explorer_visible = false;
+        s.strip_visible = false;
+        s
+    }
+
+    /// What an archive window writes: its own placement and folders, the other kinds' as they were on disk.
+    fn saved_from_archive(&self, disk: &Settings) -> Settings {
+        let mut out = self.saved_from_viewer(disk);
+        out.viewer = disk.viewer;
+        out.archive = ArchiveSide { window: self.window, ..self.archive };
         out
     }
 
@@ -797,7 +837,7 @@ impl Backdrop {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, explorer_stripes: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, taskbar_icon: TaskbarIcon::Windows, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, index_kinds: crate::index::Kinds::DEFAULT, index_drives: Vec::new(), explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default() }
+        Settings { window: None, remember_window: true, sort: Sort { field: crate::folder::SortField::Date, descending: true }, info_visible: false, info_width: INFO_WIDTH, explorer_visible: false, explorer_width: 0.0, wheel_navigates: false, zoom_center: false, dblclick_photo_fullscreen: false, dblclick_video_zoom: false, theme: crate::theme::ThemeId::Black, theme_follow: false, theme_dark: crate::theme::ThemeId::Black, theme_light: crate::theme::ThemeId::Light, viewer_theme: ViewerTheme::default(), bars_opaque: false, title_wordmark: false, title_bar: false, accent: crate::theme::Accent::DEFAULT, accent_custom: crate::theme::DEFAULT_CUSTOM, checkerboard: true, checkerboard_video: false, backdrop: Backdrop::Acrylic, cache_mb: CACHE_MB, recents_enabled: true, recents: Vec::new(), strip_visible: false, strip_height: STRIP_HEIGHT, strip_fill: false, page_map: true, explorer_other_files: true, slideshow_seconds: SLIDESHOW_SECONDS, default_hint_dismissed: false, bookmarks: Vec::new(), visited: Vec::new(), history_len: HISTORY_LEN, explorer_group: crate::explorer::Group::Mixed, browse_share: 0.0, preview_closed: false, preview_closed2: true, preview_h: PREVIEW_H, preview_w: PREVIEW_W, inspector_side: InspectorSide::Auto, panels2: Panels { side: InspectorSide::Auto, preview_h: PREVIEW_H, preview_w: PREVIEW_W, info_visible: false, info_width: INFO_WIDTH, strip_visible: false, strip_height: STRIP_HEIGHT }, explorer_columns: crate::explorer::ColKind::defaults(), sidebar_width: SIDEBAR_WIDTH, sidebar_rail: false, fly_width: FLY_WIDTH, explorer_subfolders: false, explorer_hidden: false, explorer_status_bar: true, explorer_folder_sizes: true, explorer_stripes: true, cloud_icons: true, sidebar_stripes: false, sidebar_drive_space: true, histogram_folded: false, status_open: false, palette_width: 0.0, palette_height: 0.0, menu_height: 0.0, popup_height: 0.0, taskbar_folder_icon: true, taskbar_icon: TaskbarIcon::Windows, shell_menu_items: true, spring_folders: true, enter_searches: true, space_previews: true, welcome_seen: 0, search_index: true, index_kinds: crate::index::Kinds::DEFAULT, index_drives: Vec::new(), explorer_height: 1, explorer_xsort: None, explorer_group_by: None, explorer_layout: crate::explorer::Layout::List, explorer_column_w: crate::explorer::COLUMN_W, explorer_view_layout: crate::explorer::Layout::List, views: Vec::new(), sidebar_order: crate::explorer::SideSection::DEFAULT.to_vec(), sidebar_closed: Vec::new(), tag_orders: Default::default(), cloud_order: Vec::new(), places_order: Vec::new(), storage_order: Vec::new(), network_order: Vec::new(), sidebar_hidden: Vec::new(), sidebar_added: Vec::new(), tabs: Vec::new(), tab_active: 0, tab_layouts: Vec::new(), tabs2: Vec::new(), tab_active2: 0, tab_layouts2: Vec::new(), split: 0, split_share: 0.5, pane_focus: 0, tabs_more: Vec::new(), pane_tree: String::new(), pane_previews: Vec::new(), date_show_date: true, date_show_time: true, date_two_digit_year: true, date_pad: true, date_align: true, date_24h: false, video_volume: 0.8, video_muted: false, video_autoplay: true, video_frames: false, video_passthrough: false, video_loop_secs: 10, video_start_muted: false, video_resume: true, wheel_volume: WHEEL_VOLUME, scroll_mouse: 100, scroll_touchpad: 100, audio_graph: false, audio_spectrum: false, text_wrap: true, text_font: "Consolas".into(), text_font_weight: 400, text_font_italic: false, text_font_pt: 10.5, text_status: true, text_numbers: true, text_spell: true, text_autocorrect: true, text_markdown: true, text_margins: [750, 1000, 750, 1000], subtitle_styles: crate::substyle::presets(), subtitle_style: 0, subtitle_style_default: 0, rename_presets: crate::renamer::presets(), rename_preset: 0, rename_last: None, rename_window: None, text_size: TEXT_SIZE, ui_scale: 1.0, spacing: 1.0, click_hides_ui: true, click_hides_inspector: false, viewer_path_title: false, viewer_one_window: false, clean_hides_captions: false, start_at: StartAt::Last, start_folder: None, restore_tabs: true, confirm_recycle: true, keybinds: Vec::new(), open_with: crate::filetypes::Choices::default(), viewer: ViewerSide::default(), archive_own_window: true, archive: ArchiveSide::default() }
     }
 }
 
@@ -1200,6 +1240,15 @@ pub fn parse(text: &str) -> Settings {
                     s.viewer.window = Some(SavedWindow { left: n[0], top: n[1], right: n[2], bottom: n[3], maximized: n[4] != 0 });
                 }
             }
+            "archive_own_window" => s.archive_own_window = v != "0",
+            "archive_window" => {
+                let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                if n.len() == 5 && n[2] > n[0] && n[3] > n[1] {
+                    s.archive.window = Some(SavedWindow { left: n[0], top: n[1], right: n[2], bottom: n[3], maximized: n[4] != 0 });
+                }
+            }
+            "archive_tree" => s.archive.tree = v != "0",
+            "archive_tree_width" => s.archive.tree_width = num(v).map_or(TREE_WIDTH, |w| w.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1)),
             "viewer_info_visible" => s.viewer.info_visible = v == "1",
             "viewer_info_width" => s.viewer.info_width = num(v).map_or(INFO_WIDTH, |w| w.clamp(INFO_MIN, INFO_MAX)),
             "viewer_explorer_visible" => s.viewer.explorer_visible = v == "1",
@@ -1542,6 +1591,12 @@ pub fn format(s: &Settings) -> String {
     if let Some(w) = v.window {
         out.push_str(&format!("viewer_window={} {} {} {} {}\n", w.left, w.top, w.right, w.bottom, w.maximized as i32));
     }
+    out.push_str(&format!("archive_own_window={}\n", s.archive_own_window as u8));
+    if let Some(w) = s.archive.window {
+        out.push_str(&format!("archive_window={} {} {} {} {}\n", w.left, w.top, w.right, w.bottom, w.maximized as i32));
+    }
+    out.push_str(&format!("archive_tree={}\n", s.archive.tree as u8));
+    out.push_str(&format!("archive_tree_width={}\n", s.archive.tree_width.round()));
     out.push_str(&format!("viewer_info_visible={}\n", v.info_visible as i32));
     out.push_str(&format!("viewer_info_width={}\n", v.info_width.round()));
     out.push_str(&format!("viewer_explorer_visible={}\n", v.explorer_visible as i32));
@@ -1824,11 +1879,18 @@ pub fn save(s: &Settings) {
         out.rename_from(s);
         out
     } else {
-        let mut out = match (crate::app::multi::saving_from_viewer(), &last) {
-            (true, Some(disk)) => s.saved_from_viewer(disk),
-            (true, None) => s.saved_from_viewer(&Settings::default()),
-            (false, Some(disk)) => Settings { viewer: disk.viewer, ..s.clone() },
-            (false, None) => s.clone(),
+        let fresh = Settings::default();
+        let disk = last.as_ref();
+        let mut out = if crate::app::multi::saving_from_archive() {
+            s.saved_from_archive(disk.unwrap_or(&fresh))
+        } else if crate::app::multi::saving_from_viewer() {
+            let disk = disk.unwrap_or(&fresh);
+            Settings { archive: disk.archive, ..s.saved_from_viewer(disk) }
+        } else {
+            match disk {
+                Some(disk) => Settings { viewer: disk.viewer, archive: disk.archive, ..s.clone() },
+                None => s.clone(),
+            }
         };
         if let Some(disk) = &last {
             out.rename_from(disk);
@@ -2124,6 +2186,26 @@ mod tests {
         assert!(again.info_visible);
     }
 
+    /// An archive window's save changes only its own lines: the viewer windows' and the explorer windows' stay.
+    #[test]
+    fn archive_windows_keep_their_own_placement() {
+        let at = |n: i32| Some(SavedWindow { left: n, top: n, right: n + 900, bottom: n + 700, maximized: false });
+        let mut disk = Settings { window: at(10), ..Settings::default() };
+        disk.viewer = ViewerSide { window: at(20), info_visible: true, ..ViewerSide::default() };
+        let mut a = disk.as_archive();
+        assert_eq!(a.window, None);
+        assert!(!a.info_visible && !a.explorer_visible && !a.strip_visible);
+        a.window = at(30);
+        a.archive.tree = false;
+        a.archive.tree_width = 260.0;
+        let out = a.saved_from_archive(&disk);
+        assert_eq!((out.window, out.viewer), (disk.window, disk.viewer));
+        assert_eq!(out.archive, ArchiveSide { window: at(30), tree: false, tree_width: 260.0 });
+        let back = parse(&format(&out));
+        assert_eq!((back.archive, back.viewer), (out.archive, out.viewer));
+        assert_eq!(back.as_archive().window, at(30));
+    }
+
     /// No accent choice in Looker Explorer: any saved accent reads as Blue.
     #[test]
     fn accent_is_always_blue() {
@@ -2365,6 +2447,8 @@ accent_custom=123456
                 c
             },
             viewer: ViewerSide { window: Some(SavedWindow { left: 5, top: 6, right: 805, bottom: 606, maximized: false }), info_visible: true, info_width: 300.0, explorer_visible: true, explorer_width: 520.0, strip_visible: true, strip_height: 120.0, sidebar_width: 260.0, sidebar_rail: true },
+            archive_own_window: false,
+            archive: ArchiveSide { window: Some(SavedWindow { left: 7, top: 8, right: 907, bottom: 708, maximized: true }), tree: false, tree_width: 300.0 },
         };
         assert_eq!(parse(&format(&s)), s);
         assert_eq!(parse(&format(&Settings::default())), Settings::default());

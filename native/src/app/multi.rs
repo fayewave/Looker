@@ -69,6 +69,8 @@ pub(super) enum PathNews {
 static WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The ones of them that are Looker View windows, oldest first.
 static VIEWERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// The archive windows (app/archive/window.rs) and the archive each shows, oldest first.
+static ARCHIVERS: Mutex<Vec<(isize, PathBuf)>> = Mutex::new(Vec::new());
 /// The batch rename windows and the explorer window each belongs to (app/batchrename.rs).
 static RENAMERS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 /// The progress windows of file work (app/jobwindow.rs).
@@ -161,6 +163,49 @@ pub(super) fn add(hwnd: HWND, view_only: bool) {
     }
 }
 
+/// Whether `path` opens in an archive window.
+pub(crate) fn for_archive_window(s: &Settings, path: &Path) -> bool {
+    s.archive_own_window && format::of_path(path) == format::Format::Archive
+}
+
+/// `hwnd` is an archive window on `path` (again when the archive was renamed).
+pub(super) fn set_archiver(hwnd: HWND, path: &Path) {
+    let mut a = ARCHIVERS.lock().unwrap();
+    match a.iter_mut().find(|(h, _)| *h == hwnd.0 as isize) {
+        Some(e) => e.1 = path.to_path_buf(),
+        None => a.push((hwnd.0 as isize, path.to_path_buf())),
+    }
+}
+
+fn is_archiver(h: isize) -> bool {
+    ARCHIVERS.lock().unwrap().iter().any(|(a, _)| *a == h)
+}
+
+/// The archive window already open on `path`.
+fn archiver_on(path: &Path) -> Option<HWND> {
+    let gone = LEAVING.load(Ordering::Relaxed);
+    ARCHIVERS.lock().unwrap().iter().find(|(h, p)| *h != gone && crate::explorer::same_path(p, path)).map(|(h, _)| HWND(*h as _))
+}
+
+/// The settings being saved are an archive window's.
+pub(crate) fn saving_from_archive() -> bool {
+    let h = HANDLING.get();
+    h != 0 && is_archiver(h)
+}
+
+/// `hwnd` comes to the front, as it was left (not in a test run).
+fn bring_forward(hwnd: HWND) {
+    if test_run() {
+        return;
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 /// `hwnd` is `owner`'s batch rename window.
 pub(super) fn add_renamer(hwnd: HWND, owner: HWND) {
     RENAMERS.lock().unwrap().push((hwnd.0 as isize, owner.0 as isize));
@@ -222,6 +267,7 @@ pub(super) fn close_renamer_of(owner: HWND) {
 pub(super) fn remove(hwnd: HWND) -> usize {
     RENAMERS.lock().unwrap().retain(|&(h, o)| h != hwnd.0 as isize && o != hwnd.0 as isize);
     VIEWERS.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
+    ARCHIVERS.lock().unwrap().retain(|(h, _)| *h != hwnd.0 as isize);
     JOBS.lock().unwrap().retain(|&h| h != hwnd.0 as isize);
     let mut w = WINDOWS.lock().unwrap();
     w.retain(|&h| h != hwnd.0 as isize);
@@ -238,10 +284,10 @@ pub(crate) fn post_all(msg: u32) {
     }
 }
 
-/// The explorer windows (every window but the Looker View, batch rename and zip or unzip ones).
+/// The explorer windows (every window but the Looker View, archive, batch rename and zip or unzip ones).
 pub(super) fn explorer_windows() -> Vec<isize> {
     let viewers = VIEWERS.lock().unwrap().clone();
-    WINDOWS.lock().unwrap().iter().copied().filter(|h| !viewers.contains(h) && !is_renamer(*h) && !is_job(*h)).collect()
+    WINDOWS.lock().unwrap().iter().copied().filter(|h| !viewers.contains(h) && !is_archiver(*h) && !is_renamer(*h) && !is_job(*h)).collect()
 }
 
 pub(super) fn count() -> usize {
@@ -302,6 +348,8 @@ pub(super) struct NewWindow {
     reuse: bool,
     /// A Looker View window even with no file.
     viewer: bool,
+    /// An archive window (app/archive/window.rs), for `file`.
+    archive: bool,
     /// What it does once made (an explorer window handing it the viewer's work).
     after: After,
     /// A batch rename window for the explorer window that asked, with the items picked there.
@@ -436,13 +484,8 @@ fn hand_to_viewer(file: Option<&Path>, after: &After) -> bool {
     let before = enter(hwnd);
     let taken = unsafe { (*app).take_file(file, after) };
     leave(before);
-    if taken && !test_run() {
-        unsafe {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
-        }
+    if taken {
+        bring_forward(hwnd);
     }
     taken
 }
@@ -450,7 +493,7 @@ fn hand_to_viewer(file: Option<&Path>, after: &After) -> bool {
 /// Opens the window `asker` asked for (`wndproc`, with no App borrowed). True when it was a row's window, made hidden
 /// and waiting to show (the asker's burst then starts its clock again: `restart_launch_clock`).
 pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
-    let NewWindow { settings, placement, place, file, reuse, viewer, after, rename, job } = *req;
+    let NewWindow { settings, placement, place, file, reuse, viewer, archive, after, rename, job } = *req;
     if let Some(job) = job {
         open_job(settings, placement, job, asker);
         return false;
@@ -460,7 +503,12 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
     let for_file = file.clone();
     let mine = move |p: &Prepared| p.hwnd.is_none() && for_file.as_deref().is_some_and(|f| crate::explorer::same_path(f, &p.file));
     let hidden = PREPARED.with(|p| p.borrow().iter().any(&mine));
-    if reuse && !hidden && settings.viewer_one_window && hand_to_viewer(file.as_deref(), &after) {
+    // The same archive opened again: its window comes forward.
+    if let Some(h) = file.as_deref().filter(|_| archive && !hidden).and_then(archiver_on) {
+        bring_forward(h);
+        return false;
+    }
+    if reuse && !archive && !hidden && settings.viewer_one_window && hand_to_viewer(file.as_deref(), &after) {
         return false;
     }
     // (A batch rename window decodes nothing: one worker.)
@@ -469,6 +517,7 @@ pub(super) fn open(req: Box<NewWindow>, asker: HWND) -> bool {
     let launch_keys = file.as_deref().map(|p| super::submit_launch(&pool, &settings, &placement, p)).unwrap_or_default();
     let opening = super::Opening {
         view_only: file.is_some() || viewer,
+        archive,
         path: file.clone(),
         launch: crate::instance::Launch::File(file),
         launch_keys,
@@ -539,6 +588,7 @@ fn open_job(settings: Settings, placement: Placement, job: super::jobwindow::Job
         place: None,
         first: false,
         view_only: false,
+        archive: false,
         hidden: true,
         rename: None,
         job: Some((asker, job.ex.clone())),
@@ -598,7 +648,7 @@ impl App {
                 let placement = self.cascade();
                 let r = placement.rect;
                 settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-                return self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, after: After::Nothing, rename: None, job: None });
+                return self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, archive: false, after: After::Nothing, rename: None, job: None });
             }
         }
         let place = place
@@ -615,7 +665,7 @@ impl App {
         settings.split = 0;
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, reuse: false, viewer: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None, job: None });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, reuse: false, viewer: false, archive: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None, job: None });
     }
 
     /// A new explorer window at `place` with its top left at screen point `at` (a tab dragged out to there), this
@@ -642,7 +692,7 @@ impl App {
         settings.split = 0;
         settings.window = Some(SavedWindow { left, top, right: left + w, bottom: top + h, maximized: false });
         settings.preview_closed = inspected.is_none();
-        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, reuse: false, viewer: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None, job: None });
+        self.ask_window(NewWindow { settings, placement, place: Some(place), file: None, reuse: false, viewer: false, archive: false, after: inspected.map_or(After::Nothing, After::Inspect), rename: None, job: None });
     }
 
     /// The settings an explorer window opened from this one starts with: a viewer window's own placement and panels
@@ -669,7 +719,7 @@ impl App {
         let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: true, after: After::Nothing, rename: None, job: None });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: true, archive: false, after: After::Nothing, rename: None, job: None });
     }
 
     /// A Looker View window showing `file`, a new one each time: where viewer windows were last
@@ -691,6 +741,13 @@ impl App {
         self.ask_window(req);
     }
 
+    /// The archive on screen in a window of its own, whatever the setting says (the viewer's button).
+    pub(super) fn open_in_archive_window(&mut self) {
+        let Some(file) = self.archive_path().map(Path::to_path_buf) else { return };
+        let req = self.file_window_request(file, true);
+        self.ask_window(req);
+    }
+
     /// A file (or a folder's photos) for this Looker View window, from `hand_to_viewer`. False if it can't take it now.
     fn take_file(&mut self, file: Option<&Path>, after: &After) -> bool {
         if self.edit.is_some() || self.dialog.is_some() {
@@ -708,23 +765,31 @@ impl App {
     }
 
     fn viewer_window_request(&self, file: PathBuf) -> NewWindow {
+        let archive = for_archive_window(&self.settings, &file);
+        self.file_window_request(file, archive)
+    }
+
+    fn file_window_request(&self, file: PathBuf, archive: bool) -> NewWindow {
         let mut base = self.settings.clone();
         if let Some(disk) = settings::last_saved() {
             base.viewer = disk.viewer;
+            base.archive = disk.archive;
         }
-        let mut settings = base.as_viewer();
+        let mut settings = if archive { base.as_archive() } else { base.as_viewer() };
         let placement = super::initial_placement(&settings);
-        let placement = cascaded(placement, viewer_count() as i32);
+        let steps = if archive { ARCHIVERS.lock().unwrap().len() } else { viewer_count() };
+        let placement = cascaded(placement, steps as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        NewWindow { settings, placement, place: None, file: Some(file), reuse: true, viewer: true, after: After::Nothing, rename: None, job: None }
+        NewWindow { settings, placement, place: None, file: Some(file), reuse: true, viewer: true, archive, after: After::Nothing, rename: None, job: None }
     }
 
     /// A row's double-click will open `file` in a Looker View window once its burst has shown a moment: its decodes
     /// and its device start now, off the UI thread, so the window opens without holding the burst up.
     pub(super) fn prepare_viewer_window(&mut self, file: &Path) {
         // Going to the one already open: nothing to make.
-        if self.settings.viewer_one_window && viewer_to_reuse().is_some() {
+        let archive = for_archive_window(&self.settings, file);
+        if if archive { archiver_on(file).is_some() } else { self.settings.viewer_one_window && viewer_to_reuse().is_some() } {
             return;
         }
         let req = self.viewer_window_request(file.to_path_buf());
@@ -752,7 +817,7 @@ impl App {
         let placement = cascaded(super::initial_placement(&settings), viewer_count() as i32);
         let r = placement.rect;
         settings.window = Some(SavedWindow { left: r.left, top: r.top, right: r.right, bottom: r.bottom, maximized: placement.maximized });
-        self.ask_window(NewWindow { settings, placement, place: Some(Place::Folder(folder.clone())), file: None, reuse: true, viewer: true, after: After::OpenFolder(folder), rename: None, job: None });
+        self.ask_window(NewWindow { settings, placement, place: Some(Place::Folder(folder.clone())), file: None, reuse: true, viewer: true, archive: false, after: After::OpenFolder(folder), rename: None, job: None });
     }
 
     /// This explorer window's batch rename window, with `items` to start with: where it was last left (on a monitor
@@ -780,7 +845,7 @@ impl App {
         let placement = Placement { rect, maximized: false, ..base };
         let mut settings = self.settings.clone();
         settings.window = Some(SavedWindow { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, maximized: false });
-        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, after: After::Nothing, rename: Some((self.hwnd, items)), job: None });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, archive: false, after: After::Nothing, rename: Some((self.hwnd, items)), job: None });
     }
 
     /// A window for a zip or unzip, centred over this one, each already open moving it a title bar's height down and
@@ -798,7 +863,7 @@ impl App {
         let steps = JOBS.lock().unwrap().len() as i32;
         let placement = cascaded(Placement { rect: RECT { left, top, right: left + w, bottom: top + h }, maximized: false, ..base }, steps);
         let settings = self.settings.clone();
-        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, after: After::Nothing, rename: None, job: Some(job) });
+        self.ask_window(NewWindow { settings, placement, place: None, file: None, reuse: false, viewer: false, archive: false, after: After::Nothing, rename: None, job: Some(job) });
     }
 
     fn ask_window(&self, req: NewWindow) {
@@ -934,6 +999,10 @@ impl App {
         self.presets_synced(&old, style_dirty, rename_dirty);
         if self.view_only {
             self.settings.viewer_sidebar();
+        }
+        // Each archive window's folders stay as they are in it.
+        if self.archive_only {
+            self.settings.archive = old.archive;
         }
         if self.settings == old {
             return;

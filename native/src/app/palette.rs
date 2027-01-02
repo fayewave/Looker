@@ -686,8 +686,13 @@ impl App {
         let explorer_first = explorer && (self.explorer.focused || !file);
         let viewer = |out: &mut Vec<Command>| {
             if file {
+                if self.archive_only {
+                    flatten(out, self.archive_commands(), &MenuKind::Archive, "Archive");
+                }
                 flatten(out, self.context_entries(), &MenuKind::Context, "File");
-                flatten(out, self.sort_entries(), &MenuKind::Sort, "Sort");
+                if !self.archive_only {
+                    flatten(out, self.sort_entries(), &MenuKind::Sort, "Sort");
+                }
             }
         };
         if !explorer_first {
@@ -712,7 +717,7 @@ impl App {
         if explorer_first {
             viewer(&mut out);
         }
-        self.palette_extras(&mut out, file, explorer);
+        self.palette_extras(&mut out, file && !self.archive_only, explorer);
         let logo: Vec<Entry<Action>> = self.logo_entries();
         flatten(&mut out, logo, &MenuKind::Logo, "Looker");
         // The palette itself, and the same command twice (Copy path in File and Selection is kept: they differ).
@@ -942,7 +947,7 @@ impl App {
                     self.explorer_double_click(vi);
                 }
             }
-            Run::Recent(path) => self.open(path),
+            Run::Recent(path) => self.open_asked(path),
             Run::Search(q) => {
                 self.explorer.focused = true;
                 self.explorer.filter.edit = TextEdit::new(&q);
@@ -990,7 +995,7 @@ impl App {
                 },
             }
         } else if self.view_only {
-            self.open(path);
+            self.open_asked(path);
         } else if self.explorer_shown() {
             self.open_viewer_window(path);
         } else {

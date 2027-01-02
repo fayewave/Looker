@@ -101,6 +101,7 @@ pub(super) enum Setting {
     CleanInspector,
     ViewerPathTitle,
     ViewerOneWindow,
+    ArchiveWindow,
     CleanCaptions,
     Passthrough,
     /// Video and audio's Default subtitle style (`Settings::subtitle_style_default`).
@@ -1301,6 +1302,7 @@ impl App {
             Setting::CleanInspector => s.click_hides_inspector = !s.click_hides_inspector,
             Setting::ViewerPathTitle => s.viewer_path_title = !s.viewer_path_title,
             Setting::ViewerOneWindow => s.viewer_one_window = !s.viewer_one_window,
+            Setting::ArchiveWindow => s.archive_own_window = !s.archive_own_window,
             Setting::CleanCaptions => s.clean_hides_captions = !s.clean_hides_captions,
             Setting::Passthrough => {
                 self.toggle_passthrough();
@@ -1962,6 +1964,9 @@ impl App {
         rows.keys("new window single one reuse replace open files");
         let on = self.settings.viewer_one_window;
         self.switch_setting(g, rows, "Open files in the same Viewer window", "Files open in the Viewer window you already have open, instead of a new one each time", Setting::ViewerOneWindow, on, open);
+        rows.keys("archive window zip rar 7z compressed own separate default");
+        let on = self.settings.archive_own_window;
+        self.switch_setting(g, rows, "Open archives in an archive window", "A window with the archive's folders, a search and extract buttons. When off, archives open in a Viewer window.", Setting::ArchiveWindow, on, open);
         rows.keys("title bar full file path folder location name");
         let on = self.settings.viewer_path_title;
         self.switch_setting(g, rows, "Show the file path in the title bar", "", Setting::ViewerPathTitle, on, open);

@@ -444,6 +444,9 @@ impl App {
             | Hit::VideoVolumeHeld
             | Hit::ArchiveCard
             | Hit::ArchiveList
+            | Hit::ArchiveScroll(_)
+            | Hit::ArchiveTree
+            | Hit::ArchiveTreeGrip
             | Hit::AudioScroll
             | Hit::TextScroll
             | Hit::TextHScroll
@@ -474,6 +477,12 @@ impl App {
                 Info::edit(&says.unwrap_or_default(), self.filter_menu_text())
             }
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
+            Hit::ArchiveFind => Info::edit("Search this archive", self.archive_find_text()),
+            Hit::ArchiveTool(i) => Info::button(self.archive_tool_name(i)),
+            Hit::ArchiveWindow => Info::button("Open in archive window"),
+            Hit::ArchiveBranch(_) => Info::item(UIA_TreeItemControlTypeId, inside(), false),
+            Hit::ArchiveChevron(_) => Info::button("Show or hide the folders in here"),
+            Hit::ArchiveCol(_) => Info::new(UIA_HeaderItemControlTypeId, inside()),
             Hit::DocFindButton(_) => named(self, "Button"),
             Hit::SheetTab(_) => named(self, "Button"),
             Hit::PaletteRow(i) => Info::item(UIA_ListItemControlTypeId, self.palette_a11y(h)?, self.palette_picked() == Some(i as usize)),
@@ -570,14 +579,14 @@ impl App {
             Hit::FindOpen(_) | Hit::NoteFold(_) => Info::button(inside()),
             Hit::FilterPopForget(_) => Info::button("Remove from search history"),
             Hit::PageMapPage(i) => Info::button(format!("Page {}", i + 1)),
-            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => {
+            Hit::PageLink(_) | Hit::PickerDone | Hit::PickerCancel | Hit::HomeFile | Hit::HomeFolder | Hit::RecentClear | Hit::DefaultHint | Hit::GetExtension | Hit::ArchiveBack | Hit::ArchiveForward | Hit::ArchiveUp | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock | Hit::AudioClear | Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::PathClear | Hit::ExplorerFilterClear | Hit::ArchiveFindClear | Hit::DialogFieldClear => {
                 let fallback = match h {
                     Hit::ArchiveBack => "Back",
                     Hit::ArchiveForward => "Forward",
                     Hit::ArchiveUp | Hit::CrumbPopupUp => "Up",
                     Hit::AudioClear => "Clear the loop",
                     Hit::CrumbPopupClose => "Close",
-                    Hit::PathClear | Hit::ExplorerFilterClear | Hit::DialogFieldClear => "Clear",
+                    Hit::PathClear | Hit::ExplorerFilterClear | Hit::ArchiveFindClear | Hit::DialogFieldClear => "Clear",
                     Hit::RipCancel | Hit::ExtractCancel | Hit::PasteCancel | Hit::PickerCancel => "Cancel",
                     _ => "Button",
                 };

@@ -194,6 +194,10 @@ pub(super) enum Action {
     /// An archive's rows (app/archive.rs): go into the folder, extract beside the archive or to a folder picked,
     /// copy as files, select all.
     ArchiveOpen,
+    /// What a search found: its folder, with it selected.
+    ArchiveShowInFolder,
+    /// The viewer's archive in a window of its own (app/archive/window.rs).
+    ArchiveWindow,
     ArchiveExtractHere,
     ArchiveExtractTo,
     /// The explorer's row menu: Compress to ▸ ZIP file / 7z file (app/extract.rs).
@@ -231,6 +235,9 @@ fn toggle(action: Action, glyph: u16, label: &str, accel: Option<&'static str>, 
 
 impl App {
     pub(super) fn context_entries(&self) -> Vec<Entry<Action>> {
+        if self.archive_only {
+            return self.archive_file_entries();
+        }
         let has = self.viewer.current.is_some();
         // A file Looker can't open covers the photo: the file actions are for it, the image ones are off.
         let image = has && self.placeholder.is_none();
@@ -266,6 +273,9 @@ impl App {
         }
         if !e.is_empty() {
             e.push(Entry::Separator);
+        }
+        if self.archive_shown() {
+            e.push(item(Action::ArchiveWindow, 0xE8A7, "Open in archive window", None, true));
         }
         if self.text_doc().is_some() {
             e.push(item(Action::FindInDocument, 0xE721, "Find in document", accel(Cmd::Find), true));
@@ -880,6 +890,7 @@ impl App {
                 self.copy_doc_text();
             }
             Action::FindInDocument => self.open_doc_find(),
+            Action::ArchiveWindow => self.open_in_archive_window(),
             Action::TogglePageMap => self.toggle_page_map(),
             Action::RotateRight => self.rotate_preview(true),
             Action::RotateLeft => self.rotate_preview(false),

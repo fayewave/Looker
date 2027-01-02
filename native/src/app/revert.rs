@@ -54,6 +54,7 @@ fn switch_on(s: &Settings, which: Setting) -> Option<bool> {
         Setting::CleanInspector => s.click_hides_inspector,
         Setting::ViewerPathTitle => s.viewer_path_title,
         Setting::ViewerOneWindow => s.viewer_one_window,
+        Setting::ArchiveWindow => s.archive_own_window,
         Setting::CleanCaptions => s.clean_hides_captions,
         Setting::Passthrough => s.video_passthrough,
         Setting::SearchIndex => s.search_index,

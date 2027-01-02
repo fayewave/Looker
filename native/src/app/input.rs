@@ -113,6 +113,7 @@ impl App {
             || self.page_entry.is_some()
             || self.explorer.field.is_some()
             || self.doc_find_focused()
+            || self.archive_find_focused()
             || self.info_editing()
             || self.text_focused()
     }
@@ -253,6 +254,10 @@ impl App {
             self.doc_find_key(vk, shift, ctrl);
             return Some(LRESULT(0));
         }
+        if self.archive_find_focused() && self.menu.is_none() && !sys {
+            self.archive_find_key(vk, shift, ctrl);
+            return Some(LRESULT(0));
+        }
         // The command palette, over whatever menu is open (not over Settings).
         if k.is(Cmd::Palette) && !self.page_open() {
             self.open_palette();
@@ -326,6 +331,15 @@ impl App {
         if sys {
             return None;
         }
+        if self.archive_only {
+            if vk == VK_ESCAPE {
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                return Some(LRESULT(0));
+            }
+            return None;
+        }
         match vk {
             // Page Up / Down: a PDF's pages while there is one that way, else the top / bottom
             // of the explorer's list, else the folder's first / last photo.
@@ -362,6 +376,11 @@ impl App {
 
     /// The viewer's commands, and the window's that nothing before them took. False for a key that's none of them.
     fn viewer_key(&mut self, k: Chord) -> bool {
+        // An archive window has one file and no viewer: what acts on a photo has nothing to act on, and Delete and Rename
+        // are for what's picked in the archive, never the archive itself.
+        if self.archive_only && ![Cmd::Settings, Cmd::OpenFolder, Cmd::OpenFile, Cmd::Reveal, Cmd::CopyPath].iter().any(|c| k.is(*c)) {
+            return false;
+        }
         // Up and Down on their own go through the file list while there is one.
         if matches!(VIRTUAL_KEY(k.vk), VK_UP | VK_DOWN) && !k.ctrl && !k.alt && self.explorer_shown() {
             return false;
@@ -656,7 +675,7 @@ impl App {
                     if self.explorer.row_drag.is_some() && matches!(self.pressed, Some(Hit::ExplorerRow(_) | Hit::ArchiveRow(_))) {
                         self.explorer_row_drag(x, y);
                     }
-                    if matches!(self.pressed, Some(Hit::ArchiveRow(_) | Hit::ArchiveList)) {
+                    if matches!(self.pressed, Some(Hit::ArchiveRow(_) | Hit::ArchiveList | Hit::ArchiveScroll(_) | Hit::ArchiveTreeGrip)) {
                         self.archive_pointer(x, y);
                     }
                     if self.explorer.header_drag.is_some() {
@@ -856,9 +875,9 @@ impl App {
                         Some(Hit::PaletteEdge(_)) => IDC_SIZEWE,
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
-                        Some(Hit::DocFindField) => IDC_IBEAM,
+                        Some(Hit::DocFindField | Hit::ArchiveFind) => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
-                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
+                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip | Hit::ArchiveTreeGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::PreviewGrip) => if self.grip_across(None) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::OtherPreviewGrip(i)) => if self.grip_across(Some(i)) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -1020,6 +1039,8 @@ impl App {
                         Some(Hit::Tab(i)) => self.tab_press(i as usize, x, y),
                         Some(Hit::PaneSplitter(i)) => self.splitter_press(i, x, y),
                         Some(Hit::ArchiveRow(_) | Hit::ArchiveList) => self.archive_press(x, y),
+                        Some(Hit::ArchiveScroll(w)) => self.archive_scroll_press(w == 1, y),
+                        Some(Hit::ArchiveTreeGrip) => self.archive_tree_grip_press(x),
                         _ => {}
                     }
                     match h {
@@ -1071,6 +1092,9 @@ impl App {
                         self.sheet_blur();
                     }
                     self.doc_find_press(h, x);
+                    if self.archive_only {
+                        self.archive_find_press(h, x, false);
+                    }
                     // The page number box: a press in it places the caret, anywhere else leaves it.
                     if self.page_entry.is_some() {
                         if h == Some(Hit::Tool(Tool::Page)) {
@@ -1190,6 +1214,12 @@ impl App {
                             Some(Hit::ArchiveExtractAll) => self.archive_extract_beside(),
                             Some(Hit::ArchiveExtractTo) => self.archive_extract_to(),
                             Some(Hit::ArchiveUnlock) => self.archive_unlock(),
+                            Some(Hit::ArchiveWindow) => self.open_in_archive_window(),
+                            Some(Hit::ArchiveCol(c)) => self.archive_sort(c),
+                            Some(Hit::ArchiveTool(i)) => self.archive_tool(i),
+                            Some(Hit::ArchiveBranch(i)) => self.archive_branch_click(i as usize),
+                            Some(Hit::ArchiveChevron(i)) => self.archive_branch_toggle(i as usize),
+                            Some(Hit::ArchiveFindClear) => self.archive_find_clear(),
 
                             Some(Hit::AudioClear) => {
                                 self.audio_clear_region();
@@ -1615,6 +1645,16 @@ impl App {
                         self.archive_double(y);
                         return Some(LRESULT(0));
                     }
+                    if self.hit(x, y) == Some(Hit::ArchiveTreeGrip) {
+                        self.archive_tree_grip_reset();
+                        return Some(LRESULT(0));
+                    }
+                    if self.archive_only && self.menu.is_none() && self.dialog.is_none() && self.hit(x, y) == Some(Hit::ArchiveFind) {
+                        self.pressed = Some(Hit::ArchiveFind);
+                        SetCapture(self.hwnd);
+                        self.archive_find_press(Some(Hit::ArchiveFind), x, true);
+                        return Some(LRESULT(0));
+                    }
                     if self.hit(x, y) == Some(Hit::ExplorerGrip) {
                         self.explorer_grip_reset();
                         return Some(LRESULT(0));
@@ -1911,7 +1951,11 @@ impl App {
                         self.volume_wheel(delta as f32);
                         return Some(LRESULT(0));
                     }
-                    if matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_))) {
+                    if matches!(self.hit(x, y), Some(Hit::ArchiveTree | Hit::ArchiveBranch(_) | Hit::ArchiveChevron(_) | Hit::ArchiveScroll(1))) {
+                        self.archive_tree_wheel(roll);
+                        return Some(LRESULT(0));
+                    }
+                    if self.archive_only || matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::ArchiveScroll(_) | Hit::ArchiveCol(_))) {
                         self.archive_wheel(roll);
                         return Some(LRESULT(0));
                     }
@@ -2176,6 +2220,8 @@ impl App {
                         // The filter menu's search box took it.
                     } else if self.doc_find_focused() && self.menu.is_none() {
                         self.doc_find_char(wp.0 as u16);
+                    } else if self.archive_find_focused() && self.menu.is_none() {
+                        self.archive_find_char(wp.0 as u16);
                     } else if self.page_entry.is_some() && self.menu.is_none() {
                         self.page_entry_char(wp.0 as u16);
                     } else if self.info_editing() && self.menu.is_none() && !self.page_open() {
@@ -2314,8 +2360,8 @@ impl App {
                     let explorer = self.explorer_shown() && (!viewing || x < self.explorer_rect().right);
                     let back = (wp.0 >> 16) & 0xFFFF == 1;
                     // Over an archive: its folders first, then (with nowhere left to go) the files viewed.
-                    let over_archive = self.archive_shown() && matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)));
-                    if over_archive && self.archive_history(back) {
+                    let over_archive = self.archive_only || self.archive_shown() && matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_)));
+                    if over_archive && (self.archive_history(back) || self.archive_only) {
                     } else if explorer {
                         if back { self.explorer_back() } else { self.explorer_forward() }
                     } else if viewing {
@@ -2539,6 +2585,7 @@ impl App {
                         crate::shell_icons::bin_changed();
                         // The caret fades again (it held still while away, and its timer stopped).
                         crate::ui::caret_wake();
+                        self.archive_came_back();
                     }
                     self.invalidate();
                     None
@@ -2846,6 +2893,8 @@ impl Hit {
             | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop
             | Hit::VideoSpeed | Hit::VideoSubs | Hit::MotionBadge | Hit::ArchiveBack | Hit::ArchiveForward
             | Hit::ArchiveUp | Hit::ArchiveCrumb(_) | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
+            | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveBranch(_)
+            | Hit::ArchiveChevron(_) | Hit::ArchiveFindClear
             | Hit::AudioClear | Hit::PageMapPage(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_)
             | Hit::ModelCube | Hit::DocFindButton(_) | Hit::SheetTab(_) | Hit::BatchToggle(_) | Hit::BatchButton(_)
             | Hit::DialogFieldClear | Hit::DialogChoice(..) | Hit::RipCancel | Hit::ExtractCancel | Hit::JobPause
@@ -2868,6 +2917,7 @@ impl Hit {
             | Hit::StickyGuide | Hit::FilterOpen | Hit::FilterFocus | Hit::FilterActive | Hit::FilterFunnel | Hit::Tab(_)
             | Hit::SideHeader(_) | Hit::InfoCard | Hit::InfoGrip | Hit::InfoField | Hit::VideoBar | Hit::VideoSeekHeld
             | Hit::VideoVolumeHeld | Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::AudioWave
+            | Hit::ArchiveScroll(_) | Hit::ArchiveTree | Hit::ArchiveTreeGrip | Hit::ArchiveFind
             | Hit::AudioScroll | Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::DocScroll | Hit::PageMap
             | Hit::PageMapScroll | Hit::TextBar | Hit::TextField(_) | Hit::DocFind | Hit::DocFindField | Hit::SheetCard
             | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll

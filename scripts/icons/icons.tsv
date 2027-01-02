@@ -160,6 +160,7 @@ F825	play	f	A video's Play
 F826	pause	f	A video's Pause
 F827	skip-back	f	Previous chapter
 F828	skip-forward	f	Next chapter
+F829	archive	l	Extract all an archive holds
 svg	image	l	The welcome's
 svg	film	l
 svg	sun	l

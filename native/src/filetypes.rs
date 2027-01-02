@@ -118,7 +118,7 @@ pub struct Choices {
 /// Someone new to Looker: files open in Looker, except the ones people mostly edit or unpack.
 impl Default for Choices {
     fn default() -> Self {
-        let kinds = Kind::ALL.map(|k| if matches!(k, Kind::Office | Kind::Text | Kind::Archives) { Opener::Windows } else { Opener::Looker });
+        let kinds = Kind::ALL.map(|k| if matches!(k, Kind::Office | Kind::Text) { Opener::Windows } else { Opener::Looker });
         Choices { kinds, types: Vec::new(), extras: Vec::new() }
     }
 }
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn starts() {
         let new = Choices::default();
-        for (e, looker) in [("jpg", true), ("cr2", true), ("mp4", true), ("wav", true), ("pdf", true), ("stl", true), ("docx", false), ("txt", false), ("zip", false), ("py", false), ("blend", false)] {
+        for (e, looker) in [("jpg", true), ("cr2", true), ("mp4", true), ("wav", true), ("pdf", true), ("stl", true), ("docx", false), ("txt", false), ("zip", true), ("py", false), ("blend", false)] {
             assert_eq!(*new.of(e) == Opener::Looker, looker, "{e}");
         }
         assert!(EXTENSIONS.iter().all(|e| *Choices::existing().of(e) == Opener::Windows));

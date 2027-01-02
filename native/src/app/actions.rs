@@ -435,7 +435,7 @@ impl App {
     /// What was over the window has gone (a dialog, the palette): the keys are the box's or the text's under it again, its
     /// caret and IME with them, or nobody's.
     pub(super) fn keys_back(&mut self) {
-        let typing = self.dialog.is_some() || self.palette.is_some() || self.batch.is_some() || self.page_entry.is_some() || self.find_focused() || self.explorer.field.is_some() || self.doc_find_focused() || self.info_editing() || self.text_focused();
+        let typing = self.dialog.is_some() || self.palette.is_some() || self.batch.is_some() || self.page_entry.is_some() || self.find_focused() || self.explorer.field.is_some() || self.doc_find_focused() || self.archive_find_focused() || self.info_editing() || self.text_focused();
         self.set_ime(typing);
         if typing {
             self.restart_caret();
@@ -491,6 +491,9 @@ impl App {
         if self.doc_find_focused() {
             return self.doc_find.as_mut().map(|f| &mut f.field);
         }
+        if self.archive_find_focused() {
+            return self.archive_find_field();
+        }
         if self.page_entry.is_some() {
             return self.page_entry.as_mut().map(|p| &mut p.field);
         }
@@ -522,6 +525,9 @@ impl App {
         }
         if let Some(f) = self.doc_find.as_ref().filter(|f| f.focused) {
             return Some(f.rect);
+        }
+        if self.archive_find_focused() {
+            return self.archive_find_rect();
         }
         if let Some(p) = &self.page_entry {
             return Some(p.rect);
@@ -588,6 +594,8 @@ impl App {
             self.info_field_mut()
         } else if self.doc_find_focused() {
             self.doc_find.as_mut().map(|f| &mut f.field)
+        } else if self.archive_find_focused() {
+            self.archive_find_field()
         } else if self.page_entry.is_some() {
             self.page_entry.as_mut().map(|p| &mut p.field)
         } else {
@@ -618,6 +626,9 @@ impl App {
             self.palette_changed();
             if self.doc_find_focused() {
                 self.doc_find_changed();
+            }
+            if self.archive_find_focused() {
+                self.archive_find_changed();
             }
             if self.find_focused() {
                 self.find_changed();
@@ -696,6 +707,7 @@ impl App {
         let Some(g) = self.gfx.take() else { return };
         let filter_menu = self.filter_menu_open();
         let find = self.find_focused();
+        let archive_find = self.archive_find_focused();
         let with_clear = match &mut self.dialog {
             None if find => false,
             None if self.batch.is_some() || self.palette.is_some() || filter_menu => false,
@@ -704,6 +716,7 @@ impl App {
                 d.focus = Focus::Field;
                 wc
             }
+            None if archive_find => self.archive_find_filled(),
             None => self.explorer.field == Some(super::explorer::EField::Filter) && !self.explorer.filter.edit.units().is_empty(),
         };
         let Some(f) = self.active_field() else {

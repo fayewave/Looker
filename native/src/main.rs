@@ -161,7 +161,12 @@ fn main() {
     // The sidebar's drives, known folders and cloud folders, read while the window is made (explorer.rs).
     explorer::prefetch_places();
     // A file opened from Windows opens in a Looker View window: the viewer windows' placement and panels.
-    let mut settings = if path.is_some() { loaded.as_viewer() } else { loaded };
+    // (An archive's window is a kind of its own.)
+    let mut settings = match &path {
+        Some(p) if app::multi::for_archive_window(&loaded, p) => loaded.as_archive(),
+        Some(_) => loaded.as_viewer(),
+        None => loaded,
+    };
     if path.is_none() {
         app::first_panes(&mut settings);
     }
