@@ -457,6 +457,7 @@ impl App {
             right: a.right - (12.0 - self.right_inset()).max(0.0),
             bottom: a.bottom + self.preview_pad() - 12.0,
         };
+        let card = self.on_page_rect(card);
         if card.right - card.left < 200.0 || card.bottom - card.top < 150.0 {
             return None;
         }
@@ -466,20 +467,22 @@ impl App {
         let z = s.zoom;
         let rh_w = (12.0 + digits * 7.5 * z.max(0.75)).max(36.0);
         let head_h = (HEAD_H * z.clamp(0.8, 1.6)).round();
-        let top = card.top + BAR_H;
+        let on_page = self.on_page();
+        let top = card.top + BAR_H + if on_page { 6.0 } else { 0.0 };
         let foot = card.bottom - TABS_H;
         let track = ui::SCROLL_W + 6.0;
         let grid = D2D_RECT_F { left: card.left + rh_w, top: top + head_h, right: card.right - track, bottom: foot - track };
         Some(Rects {
             card,
-            bar: D2D_RECT_F { left: card.left, top: card.top, right: card.right, bottom: top },
+            // On the page, a box of its own over the cells.
+            bar: if on_page { D2D_RECT_F { left: grid.left, top: card.top, right: grid.right, bottom: card.top + BAR_H } } else { D2D_RECT_F { left: card.left, top: card.top, right: card.right, bottom: top } },
             corner: D2D_RECT_F { left: card.left, top, right: grid.left, bottom: grid.top },
             colhead: D2D_RECT_F { left: grid.left, top, right: grid.right, bottom: grid.top },
             rowhead: D2D_RECT_F { left: card.left, top: grid.top, right: grid.left, bottom: grid.bottom },
             grid,
             vtrack: D2D_RECT_F { left: card.right - 4.0 - ui::SCROLL_W, top: grid.top + 2.0, right: card.right - 4.0, bottom: grid.bottom - 2.0 },
             htrack: D2D_RECT_F { left: grid.left + 2.0, top: foot - 4.0 - ui::SCROLL_W, right: grid.right - 2.0, bottom: foot - 4.0 },
-            tabs: D2D_RECT_F { left: card.left, top: foot, right: card.right, bottom: card.bottom },
+            tabs: D2D_RECT_F { left: if on_page { grid.left - 10.0 } else { card.left }, top: foot, right: card.right, bottom: card.bottom },
         })
     }
 
@@ -489,9 +492,14 @@ impl App {
         }
         let Some(r) = self.sheet_rects() else { return };
         let t = theme::t();
-        ui::shadow(g, r.card, 9.0);
-        g.fill_round(r.card, 9.0, rgb(t.sidebar));
-        ui::stroke(g, r.card, 9.0, rgb(t.divider));
+        // On the page the cells are the picture, rounded like a sheet of paper; the letters, the numbers, the formula and
+        // the tabs are round it, with no card.
+        let on_page = self.on_page();
+        if !on_page {
+            ui::shadow(g, r.card, 9.0);
+            g.fill_round(r.card, 9.0, rgb(t.sidebar));
+            ui::stroke(g, r.card, 9.0, rgb(t.divider));
+        }
         self.hits.add(Hit::SheetCard, r.card);
         let sv = self.sheet.as_mut().unwrap();
         sv.rects = Some(r);
@@ -543,6 +551,7 @@ impl App {
 
         // The cells: white, then per region (frozen and scrolled rows by frozen and scrolled columns) their fills,
         // gridlines and borders, then their text.
+        let rounded = on_page && g.push_round_clip(r.grid, 10.0);
         g.fill(r.grid, rgb(0xFFFFFF));
         let regions = [(true, true), (true, false), (false, true), (false, false)];
         for (frow, fcol) in regions {
@@ -608,13 +617,19 @@ impl App {
             g.outline_round(o, 0.0, edge, 2.0);
         }
         g.pop_clip();
+        if rounded {
+            g.pop_layer();
+        }
 
         // Column letters and row numbers, the picked ones lit.
-        let head_bg = rgb(t.sidebar);
-        g.fill(r.colhead, head_bg);
-        g.fill(r.rowhead, head_bg);
-        g.fill(r.corner, head_bg);
-        let lit = rgba(SELECT, 0.16);
+        if !on_page {
+            let head_bg = rgb(t.sidebar);
+            g.fill(r.colhead, head_bg);
+            g.fill(r.rowhead, head_bg);
+            g.fill(r.corner, head_bg);
+        }
+        let lit = rgba(SELECT, if on_page { 0.0 } else { 0.16 });
+        let head_line = rgba(t.divider, if on_page { 0.0 } else { 1.0 });
         for frozen in [true, false] {
             let (ca, cb) = col_span(frozen);
             let clip = D2D_RECT_F { left: if frozen { r.colhead.left } else { r.colhead.left + fw }, right: if frozen { r.colhead.left + fw } else { r.colhead.right }, ..r.colhead };
@@ -628,7 +643,7 @@ impl App {
                 if c >= c0 && c <= c1 {
                     g.fill(cell, lit);
                 }
-                g.fill(rect(b - 0.5, cell.top + 4.0, 1.0, cell.bottom - cell.top - 8.0), rgb(t.divider));
+                g.fill(rect(b - 0.5, cell.top + 4.0, 1.0, cell.bottom - cell.top - 8.0), head_line);
                 g.text(&wide(&xlsx::col_name(c)), &g.fonts.caption, cell, rgb(if c >= c0 && c <= c1 { t.text } else { t.label }), Align::Center);
             }
             g.pop_clip();
@@ -644,13 +659,13 @@ impl App {
                 if row >= r0 && row <= r1 {
                     g.fill(cell, lit);
                 }
-                g.fill(rect(cell.left + 4.0, b - 0.5, cell.right - cell.left - 8.0, 1.0), rgb(t.divider));
+                g.fill(rect(cell.left + 4.0, b - 0.5, cell.right - cell.left - 8.0, 1.0), head_line);
                 g.text(&wide(&(row + 1).to_string()), &g.fonts.caption, cell, rgb(if row >= r0 && row <= r1 { t.text } else { t.label }), Align::Center);
             }
             g.pop_clip();
         }
-        g.fill(rect(r.colhead.left, r.colhead.bottom - 0.5, r.colhead.right - r.colhead.left, 1.0), rgb(t.divider));
-        g.fill(rect(r.rowhead.right - 0.5, r.colhead.top, 1.0, r.rowhead.bottom - r.colhead.top), rgb(t.divider));
+        g.fill(rect(r.colhead.left, r.colhead.bottom - 0.5, r.colhead.right - r.colhead.left, 1.0), head_line);
+        g.fill(rect(r.rowhead.right - 0.5, r.colhead.top, 1.0, r.rowhead.bottom - r.colhead.top), head_line);
         self.hits.add(Hit::SheetCorner, r.corner);
         self.hits.add(Hit::SheetColHeader, r.colhead);
         self.hits.add(Hit::SheetRowHeader, r.rowhead);
@@ -668,12 +683,17 @@ impl App {
             None => c.text.clone(),
         });
         let name_r = rect(r.bar.left + 10.0, r.bar.top + 5.0, 88.0, BAR_H - 10.0);
-        g.fill_round(name_r, ui::R_SMALL, rgb(t.field));
-        g.text_tabular(&wide(&name), &g.fonts.body, name_r, rgb(t.text), Align::Center);
+        if on_page {
+            g.fill_round(r.bar, ui::CONTROL_R, ui::field_fill(&t, 0.0));
+        } else {
+            g.fill_round(name_r, ui::R_SMALL, rgb(t.field));
+        }
+        let (name_at, align) = if on_page { (D2D_RECT_F { left: name_r.left + 4.0, ..name_r }, Align::Left) } else { (name_r, Align::Center) };
+        g.text_tabular(&wide(&name), &g.fonts.body, name_at, rgb(t.text), align);
         g.text(&wide("fx"), &g.fonts.body, rect(name_r.right + 8.0, r.bar.top, 20.0, BAR_H), rgb(t.label), Align::Center);
         let content_r = D2D_RECT_F { left: name_r.right + 36.0, right: r.bar.right - 12.0, ..r.bar };
         g.text(&wide(&content.replace('\n', " ")), &g.fonts.body, content_r, rgb(t.text), Align::Left);
-        g.fill(rect(r.bar.left, r.bar.bottom - 0.5, r.bar.right - r.bar.left, 1.0), rgb(t.divider));
+        g.fill(rect(r.bar.left, r.bar.bottom - 0.5, r.bar.right - r.bar.left, 1.0), head_line);
 
         // Scrollbars.
         let sv = self.sheet.as_mut().unwrap();
@@ -696,7 +716,7 @@ impl App {
         }
 
         // The sheets' tabs (hidden sheets left out).
-        g.fill(rect(r.tabs.left + 8.0, r.tabs.top, r.tabs.right - r.tabs.left - 16.0, 1.0), rgb(t.divider));
+        g.fill(rect(r.tabs.left + 8.0, r.tabs.top, r.tabs.right - r.tabs.left - 16.0, 1.0), head_line);
         let sv = self.sheet.as_ref().unwrap();
         let tabs_scroll = sv.tabs_scroll;
         g.push_clip(D2D_RECT_F { left: r.tabs.left + 6.0, right: r.tabs.right - 6.0, ..r.tabs });
@@ -717,7 +737,7 @@ impl App {
             let on = i == active;
             let fg = ui::button_frame(g, tab, ui::Kind::Toggle(on), &st);
             g.text(&label, &g.fonts.body, tab, fg, Align::Center);
-            if on {
+            if on && !on_page {
                 g.fill(rect(tab.left + 10.0, tab.bottom - 2.5, w - 20.0, 2.0), rgb(SELECT));
             }
             x += w + 4.0;

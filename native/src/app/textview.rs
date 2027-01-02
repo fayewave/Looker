@@ -35,6 +35,9 @@ const FOOT_H: f32 = 28.0;
 /// The foot's whole height: the explorer's footer (its 28 row with 8 above and below).
 const FOOT_BOX: f32 = FOOT_H + 16.0;
 const BAR_ROW: f32 = 40.0;
+/// On the page, how far the text takes to fade out at its top and bottom.
+pub(super) const FADE_TOP: f32 = 20.0;
+pub(super) const FADE_BOTTOM: f32 = 32.0;
 const SIZE_MIN: f32 = 8.0;
 /// (The largest font on the menu, 72 pt, is 96 before any zoom.)
 const SIZE_MAX: f32 = 144.0;
@@ -2009,6 +2012,11 @@ impl App {
         self.text.cur().is_some_and(|t| t.focus != Focus::None) && self.text_shown()
     }
 
+    /// The editor's status bar is in the window's status row: a Looker View window's, but in fullscreen.
+    pub(super) fn text_foot_in_row(&self) -> bool {
+        self.settings.text_status && self.on_page_rows() && self.text_shown()
+    }
+
     fn text_rects(&self) -> Option<Rects> {
         let tv = self.text.cur()?;
         let a = self.image_area();
@@ -2018,6 +2026,7 @@ impl App {
         // at the end of the animation.
         let (ml, mr) = ((12.0 - self.left_inset()).max(0.0), (12.0 - self.right_inset()).max(0.0));
         let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: a.bottom + self.preview_pad() - 12.0 };
+        let card = self.on_page_rect(card);
         if card.right - card.left < 160.0 || card.bottom - card.top < 120.0 {
             return None;
         }
@@ -2026,10 +2035,12 @@ impl App {
             Some(_) => BAR_ROW + 4.0,
             None => 0.0,
         };
-        let rows = App::text_rows_height();
+        let rows = self.text_rows_height();
+        // On the page, its foot is the window's status row.
+        let in_row = self.text_foot_in_row();
         let bar = (bar_h > 0.0).then(|| rect(card.left, card.top + rows, card.right - card.left, bar_h));
         let top = card.top + rows + bar_h + PAD / 2.0;
-        let body_bottom = card.bottom - if self.settings.text_status { FOOT_BOX } else { 4.0 };
+        let body_bottom = card.bottom - if self.settings.text_status && !in_row { FOOT_BOX } else { 4.0 };
         let lines = tv.starts.len().max(1);
         let digits = lines.to_string().len().max(3) as f32;
         let gutter_w = if self.settings.text_numbers { digits * tv.size * 0.55 + 22.0 } else { 6.0 };
@@ -2037,7 +2048,13 @@ impl App {
         let text = D2D_RECT_F { left: gutter.right + 8.0, top, right: card.right - 8.0 - ui::SCROLL_W - 4.0, bottom: body_bottom - 6.0 };
         let track = rect(card.right - 4.0 - ui::SCROLL_W, top, ui::SCROLL_W, text.bottom - top);
         let htrack = rect(text.left, body_bottom - 4.0 - ui::SCROLL_W, text.right - text.left, ui::SCROLL_W);
-        let foot = D2D_RECT_F { left: card.left, top: body_bottom, right: card.right, bottom: card.bottom };
+        let foot = if in_row {
+            let (left, right) = self.status_span();
+            let bottom = self.viewport().bottom;
+            D2D_RECT_F { left, top: bottom - status_h(), right, bottom }
+        } else {
+            D2D_RECT_F { left: card.left, top: body_bottom, right: card.right, bottom: card.bottom }
+        };
         Some(Rects { card, bar, gutter, text, track, htrack, foot })
     }
 
@@ -2088,6 +2105,7 @@ impl App {
             }
         }
         let md = self.settings.text_markdown;
+        let on_page = self.on_page();
         let Some(tv) = self.text.cur_mut() else { return };
         let md_view = md && tv.is_markdown();
         if md_view != tv.md_view {
@@ -2099,15 +2117,16 @@ impl App {
         }
         tv.update_matches();
         let mut tops = tv.tops(g, width, wrap, Some((tv.scroll, tv.scroll + view_h)));
-        // The caret into view after a key or an edit.
+        // The caret into view after a key or an edit, clear of where the text fades.
         if tv.reveal {
             tv.reveal = false;
             tv.glide = None;
             let (x, top, h) = tv.caret_xy(g, &tops, tv.edit.caret(), width, wrap);
-            if top < tv.scroll {
-                tv.scroll = top;
-            } else if top + h > tv.scroll + view_h {
-                tv.scroll = top + h - view_h;
+            let (above, below) = if on_page && view_h > 4.0 * h + FADE_TOP + FADE_BOTTOM { (FADE_TOP, FADE_BOTTOM) } else { (0.0, 0.0) };
+            if top - above < tv.scroll {
+                tv.scroll = (top - above).max(0.0);
+            } else if top + h + below > tv.scroll + view_h {
+                tv.scroll = top + h + below - view_h;
             }
             if !wrap {
                 let vw = r.text.right - r.text.left;
@@ -2138,11 +2157,13 @@ impl App {
         self.text_spell_lines(spell_lines.0, spell_lines.1);
         self.text_check();
 
-        // The card, as the explorer's and the info card's, with their shadow.
-        ui::shadow(g, r.card, 9.0);
-        g.fill_round(r.card, 9.0, rgb(t.sidebar));
-        ui::stroke(g, r.card, 9.0, rgb(t.divider));
-        self.hits.add(Hit::TextView, D2D_RECT_F { left: r.card.left, right: r.track.left - 2.0, top: r.gutter.top - PAD / 2.0, bottom: r.foot.top });
+        // The card, as the explorer's and the info card's, with their shadow; none on the page.
+        if !on_page {
+            ui::shadow(g, r.card, 9.0);
+            g.fill_round(r.card, 9.0, rgb(t.sidebar));
+            ui::stroke(g, r.card, 9.0, rgb(t.divider));
+        }
+        self.hits.add(Hit::TextView, D2D_RECT_F { left: r.card.left, right: r.track.left - 2.0, top: r.gutter.top - PAD / 2.0, bottom: r.text.bottom + 6.0 });
         // Not dimmed without the keyboard (2026-11-15; it was from 2026-11-12): only the selection goes grey
         // (below).
         g.push_fade(1.0, 1.0, 0.0, 0.0);
@@ -2160,6 +2181,11 @@ impl App {
         let caret_on = tv.caret_on;
         let ch_w = tv.metrics.1;
         let mut caret_rect = None;
+        // On the page it fades out where there's more above and below, with no edge to stop at.
+        if on_page {
+            let more = (tops.last().copied().unwrap_or(0.0) - scroll - view_h).clamp(0.0, FADE_BOTTOM);
+            g.push_vfade_layer(D2D_RECT_F { left: r.gutter.left, right: r.text.right + 2.0, ..r.text }, scroll.min(FADE_TOP), more);
+        }
         g.push_clip(D2D_RECT_F { left: r.text.left - 2.0, right: r.text.right + 2.0, top: r.text.top, bottom: r.text.bottom });
         // VEIL's launcher's typing streak, drawn first so the lines go over it, and the caret's fade (`ui::caret_fx`).
         let caret_alpha = if focused_text && sa == sb {
@@ -2344,6 +2370,9 @@ impl App {
             }
             g.pop_clip();
         }
+        if on_page {
+            g.pop_layer();
+        }
 
         // The scrollbars, when it overflows.
         let held = matches!(tv.drag, Some(Drag::Thumb));
@@ -2376,7 +2405,7 @@ impl App {
         }
 
         self.draw_text_bar(g, &r);
-        if self.settings.text_status {
+        if self.settings.text_status && !self.text_foot_in_row() {
             self.draw_text_foot(g, &r);
         }
         g.pop_fade();
@@ -2400,7 +2429,9 @@ impl App {
         let (sa, sb) = tv.edit.selection();
         let current = tv.matches.iter().position(|&m| m == (sa, sb));
         let has_query = !bar.find.edit.units().is_empty();
-        g.hline(br.left + 1.0, br.bottom, br.right - br.left - 2.0, rgb(t.divider));
+        if !self.on_page() {
+            g.hline(br.left + 1.0, br.bottom, br.right - br.left - 2.0, rgb(t.divider));
+        }
         self.hits.add(Hit::TextBar, br);
         let btn = 28.0;
         let row1 = rect(br.left + 10.0, br.top + 6.0, br.right - br.left - 20.0, btn);
@@ -2505,13 +2536,30 @@ impl App {
         }
     }
 
+    /// The foot in the window's status row (drawn with the row: the strip over it dimmed it).
+    pub(super) fn draw_text_foot_row(&mut self, g: &Gfx) {
+        if let Some(r) = self.text_rects() {
+            self.draw_text_foot(g, &r);
+        }
+    }
+
     /// The foot: where the caret is and what's selected on the left; on the right whether it's edited, then the
     /// encoding, the line endings and Word wrap (each a button) and the size.
     fn draw_text_foot(&mut self, g: &Gfx, r: &Rects) {
         let t = theme::t();
         let wrap = self.settings.text_wrap;
+        let in_row = self.text_foot_in_row();
+        let on_page = self.on_page();
+        // In the status row: the counter keeps its place at the right, and the row's own facts come before the encoding.
+        let counter = self.status_rank().filter(|_| in_row).map_or(0.0, |s| g.measure_tabular(&wide(&s), &g.fonts.caption) + 16.0);
+        let facts = if in_row { self.text_facts().map(|(lines, _)| lines) } else { None }.map(|lines| {
+            let size = self.info.as_ref().map_or(String::new(), |i| format!("{STATUS_SEP}{}", format_bytes(i.size)));
+            format!("{lines} line{}{size}", if lines == 1 { "" } else { "s" })
+        });
         let Some(tv) = self.text.cur_mut() else { return };
-        g.hline(r.foot.left + 1.0, r.foot.top, r.foot.right - r.foot.left - 2.0, rgb(t.divider));
+        if !on_page {
+            g.hline(r.foot.left + 1.0, r.foot.top, r.foot.right - r.foot.left - 2.0, rgb(t.divider));
+        }
         let caret = tv.edit.caret();
         let line = tv.line_of(caret);
         let col = caret - tv.starts[line];
@@ -2521,8 +2569,13 @@ impl App {
             let chars = tv.selected_chars();
             left.push_str(&format!("   {chars} selected"));
         }
-        let ft = r.foot.top + 8.0;
-        let fr = D2D_RECT_F { left: r.foot.left + 12.0, right: r.foot.right - 8.0, top: ft, bottom: ft + FOOT_H };
+        let (ft, fr) = if in_row {
+            let ft = r.foot.top + (r.foot.bottom - r.foot.top - FOOT_H) / 2.0;
+            (ft, D2D_RECT_F { right: r.foot.right - counter, top: ft, bottom: ft + FOOT_H, ..r.foot })
+        } else {
+            let ft = r.foot.top + 8.0;
+            (ft, D2D_RECT_F { left: r.foot.left + 12.0, right: r.foot.right - 8.0, top: ft, bottom: ft + FOOT_H })
+        };
         g.text_tabular(&wide(&left), &g.fonts.caption, fr, rgb(t.label), Align::Left);
         let note = if let Some(e) = &tv.error {
             Some(e.clone())
@@ -2562,6 +2615,14 @@ impl App {
                 ui::quiet_frame(g, cr, ui::Kind::Standard, &st)
             };
             g.text(&wide(&label), &g.fonts.caption, cr, fg, Align::Center);
+        }
+        // (Where there's room for the check's line as well.)
+        if let Some(s) = facts {
+            let w = g.measure_tabular(&wide(&s), &g.fonts.caption).ceil() + 16.0;
+            if x - w > left_end + 200.0 {
+                x -= w + 2.0;
+                g.text_tabular(&wide(&s), &g.fonts.caption, rect(x, ft, w, FOOT_H), rgb(t.label), Align::Center);
+            }
         }
         let mut note_left = x;
         if let Some(note) = note.filter(|_| x - left_end > 40.0) {

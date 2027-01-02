@@ -15,6 +15,9 @@ use super::actions::{Choice, DialogKind};
 use crate::ui::{Entry, MenuItem};
 
 const MENUBAR_H: f32 = 30.0;
+/// A menu's room beside its name, both sides together, and the gap between two.
+pub(super) const MENU_PAD: f32 = 22.0;
+pub(super) const MENU_GAP: f32 = 2.0;
 
 /// The stash's writes in order: each takes a number, and one that finds a later one already written skips.
 static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
@@ -675,30 +678,35 @@ impl App {
 
     // --- The menu bar -------------------------------------------------------------------------------
 
-    /// The menu bar's height, above the text.
-    pub(super) fn text_rows_height() -> f32 {
-        MENUBAR_H
+    /// The menu bar's height, above the text: none while it's in the toolbar.
+    pub(super) fn text_rows_height(&self) -> f32 {
+        if self.text_menus_at().is_some() { 0.0 } else { MENUBAR_H }
     }
 
     pub(super) fn draw_text_rows(&mut self, g: &Gfx, card: D2D_RECT_F) {
         let t = theme::t();
-        let bar = rect(card.left, card.top, card.right - card.left, MENUBAR_H);
-        g.hline(card.left + 1.0, bar.bottom, card.right - card.left - 2.0, rgb(t.divider));
+        let tools = self.text_menus_at();
+        let bar = tools.unwrap_or(rect(card.left, card.top, card.right - card.left, MENUBAR_H));
+        if !self.on_page() {
+            g.hline(card.left + 1.0, bar.bottom, card.right - card.left - 2.0, rgb(t.divider));
+        }
+        // (The toolbar's height there, as its buttons are.)
+        let inset = if tools.is_some() { 0.0 } else { 3.0 };
 
-        let mut x = bar.left + 8.0;
+        let mut x = bar.left + if tools.is_some() { 0.0 } else { 8.0 };
         let open = match self.menu {
             Some((menus::MenuKind::TextBar(k), _)) => Some(k),
             _ => None,
         };
         for (k, label) in ["File", "Edit", "View"].iter().enumerate() {
-            let w = g.measure(&wide(label), &g.fonts.body).ceil() + 22.0;
-            let r = rect(x, bar.top + 3.0, w, MENUBAR_H - 6.0);
+            let w = self.text_menu_w[k];
+            let r = rect(x, bar.top + inset, w, bar.bottom - bar.top - 2.0 * inset);
             let hit = Hit::TextMenuBar(k as u8);
             self.hits.add(hit, r);
             let st = self.state(hit, true);
             let fg = ui::quiet_frame(g, r, ui::Kind::Toggle(open == Some(k as u8)), &st);
             g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
-            x += w + 2.0;
+            x += w + MENU_GAP;
         }
         // An untitled document's name, at the right: the window and the strip name the viewer's file.
         if let Some(name) = self.text.cur().filter(|d| d.untitled > 0).map(|d| d.title()) {

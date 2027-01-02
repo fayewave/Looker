@@ -3172,12 +3172,19 @@ impl Gfx {
 
     /// What `draw` paints, inside `r` with its corners rounded by `radius`.
     pub fn with_round_clip(&self, r: D2D_RECT_F, radius: f32, draw: impl FnOnce()) {
-        let Ok(mask) = self.shape(r, radius).geometry(&self.dev.dc) else {
-            draw();
-            return;
-        };
+        let clipped = self.push_round_clip(r, radius);
+        draw();
+        if clipped {
+            self.pop_layer();
+        }
+    }
+
+    /// Starts a layer that keeps what follows inside `r` with its corners rounded by `radius`. Ends with `pop_layer`
+    /// when true.
+    pub fn push_round_clip(&self, r: D2D_RECT_F, radius: f32) -> bool {
+        let Ok(mask) = self.shape(r, radius).geometry(&self.dev.dc) else { return false };
         unsafe {
-            let params = D2D1_LAYER_PARAMETERS1 {
+            let mut params = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: r,
                 geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -3188,11 +3195,9 @@ impl Gfx {
             };
             self.dev.dc.PushLayer(&params, None);
             self.layers.set(self.layers.get() + 1);
-            draw();
-            self.dev.dc.PopLayer();
-            self.layers.set(self.layers.get().saturating_sub(1));
-            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
         }
+        true
     }
 
     /// A filled polygon with its corners rounded: each corner starts and ends `radius` along its edges, curved

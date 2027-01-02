@@ -266,6 +266,8 @@ pub(super) fn unique_folder(parent: &Path, name: &str) -> PathBuf {
 struct Geom {
     card: D2D_RECT_F,
     list: D2D_RECT_F,
+    /// Whether its own foot shows under the list.
+    foot: bool,
     rh: f32,
     name: (f32, f32),
     icon: (f32, f32),
@@ -363,14 +365,18 @@ impl App {
         let (ml, mr) = ((m - self.left_inset()).max(0.0), (m - self.right_inset()).max(0.0));
         // Under the toolbar, which sits over the photo's column.
         let card = D2D_RECT_F { left: a.left + ml, top: a.top, right: a.right - mr, bottom: a.bottom.min(v.bottom - m) };
-        let list = D2D_RECT_F { left: card.left + 6.0, top: card.top + HEADER_H + COLS_H + 2.0, right: card.right - 16.0, bottom: card.bottom - FOOT_H };
+        let card = self.on_page_rect(card);
+        // On the page, what it holds is in the window's status row; a partly locked one's button is in the header, or
+        // still at the foot where that's too narrow.
+        let foot = !self.on_page_rows() || (card.right - card.left < 620.0 && self.archive.as_ref().is_some_and(|a| !a.shut() && a.locks(None).0 > 0));
+        let list = D2D_RECT_F { left: card.left + 6.0, top: card.top + HEADER_H + COLS_H + 2.0, right: card.right - 16.0, bottom: card.bottom - if foot { FOOT_H } else { 0.0 } };
         let height = self.explorer.look.height.max(1) as f32;
         let rh = crate::gfx::row(ROW_BASE) * height;
         let icon = if height <= 1.0 { (24.0, 18.0) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         let size_w = 100.0;
         let date_w = if card.right - card.left > 560.0 { 150.0 } else { 0.0 };
         let name_end = list.right - date_w - size_w - 8.0;
-        Geom { card, list, rh, name: (list.left, name_end.max(list.left + 80.0)), icon }
+        Geom { card, list, foot, rh, name: (list.left, name_end.max(list.left + 80.0)), icon }
     }
 
     /// The row at y on the list (None past the last).
@@ -389,7 +395,9 @@ impl App {
         if card.right - card.left < 240.0 || card.bottom - card.top < 160.0 {
             return;
         }
-        ui::card(g, card);
+        if !self.on_page() {
+            ui::card(g, card);
+        }
         self.hits.add(Hit::ArchiveCard, card);
         // Never dimmed without the keyboard (2026-11-15; it was, 2026-11-12), as the explorer and the editor:
         // its selection turns grey and its cursor hides instead.
@@ -411,7 +419,9 @@ impl App {
         let ready = matches!(a.entries, Some(Ok(_))) && !working;
 
         // The header: Back, Forward, Up; where in the archive (each part a step up); the actions.
-        let pad = 12.0;
+        let on_page = self.on_page();
+        // On the page its ends line up with the rows'.
+        let (pad, pad_r) = if on_page { (list.left - card.left, card.right - list.right) } else { (12.0, 12.0) };
         let btn = 28.0;
         let by = card.top + (HEADER_H - btn) / 2.0;
         let mut x = card.left + pad;
@@ -430,7 +440,7 @@ impl App {
         let to_label = "Extract to\u{2026}";
         let w_all = g.measure(&wide(&all_label), &g.fonts.body).ceil() + 28.0;
         let w_to = g.measure(&wide(to_label), &g.fonts.body).ceil() + 28.0;
-        let r_all = rect(card.right - pad - w_all, by, w_all, btn);
+        let r_all = rect(card.right - pad_r - w_all, by, w_all, btn);
         let r_to = rect(r_all.left - 8.0 - w_to, by, w_to, btn);
         for (id, r, label, kind) in [(Hit::ArchiveExtractTo, r_to, to_label.to_string(), ui::Kind::Standard), (Hit::ArchiveExtractAll, r_all, all_label, ui::Kind::Accent)] {
             if ready {
@@ -442,7 +452,15 @@ impl App {
         }
         let mut parts = vec![name.clone()];
         parts.extend(dir.split('/').filter(|s| !s.is_empty()).map(str::to_string));
-        let crumb_right = r_to.left - 12.0;
+        let mut crumb_right = r_to.left - 12.0;
+        // A partly locked one's button, beside them.
+        let (shut, locked) = self.archive.as_ref().map_or((false, false), |a| (a.shut(), a.locks(None).0 > 0));
+        let unlock = "Enter password\u{2026}";
+        let unlock_w = g.measure(&wide(unlock), &g.fonts.body).ceil() + 28.0;
+        let unlock_head = (locked && !shut && !geo.foot).then(|| rect(r_to.left - 8.0 - unlock_w, by, unlock_w, btn));
+        if let Some(r) = unlock_head {
+            crumb_right = r.left - 12.0;
+        }
         let n = parts.len();
         for (i, p) in parts.iter().enumerate() {
             if x >= crumb_right {
@@ -466,7 +484,9 @@ impl App {
 
         // Column titles, the explorer's (its font and placeholder ink).
         let hy = card.top + HEADER_H;
-        g.fill(rect(card.left + 1.0, hy - 0.5, card.right - card.left - 2.0, g.px()), rgb(t.divider));
+        if !on_page {
+            g.fill(rect(card.left + 1.0, hy - 0.5, card.right - card.left - 2.0, g.px()), rgb(t.divider));
+        }
         let date_w = if card.right - card.left > 560.0 { 150.0 } else { 0.0 };
         let size_r = list.right - date_w - 4.0;
         let size_w = 100.0;
@@ -488,6 +508,11 @@ impl App {
         let max_scroll = (total as f32 * rh - view_h).max(0.0);
         let scroll = a.scroll.clamp(0.0, max_scroll);
         self.hits.add(Hit::ArchiveList, D2D_RECT_F { left: card.left, right: card.right, ..list });
+        // On the page the rows fade out where there are more, with no edge to stop at.
+        if on_page {
+            let more = (max_scroll - scroll).clamp(0.0, super::textview::FADE_BOTTOM);
+            g.push_vfade_layer(list, scroll.min(super::textview::FADE_TOP), more);
+        }
         g.push_clip(D2D_RECT_F { left: card.left, right: card.right, ..list });
         let first = (scroll / rh).floor() as usize;
         let last = (((scroll + view_h) / rh).ceil() as usize + 1).min(total);
@@ -578,16 +603,17 @@ impl App {
             _ => None,
         };
         g.pop_clip();
+        if on_page {
+            g.pop_layer();
+        }
         if let Some(n) = note {
             g.text(&wide(&n), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
         }
-        // A locked one's button: under that when nothing of it shows, else in the footer.
-        let (shut, locked) = (a.shut(), a.locks(None).0 > 0);
+        // A locked one's button: under that when nothing of it shows, else in the header (on the page) or the footer.
         let mut foot_right = card.right - 16.0;
         if locked {
-            let label = "Enter password\u{2026}";
-            let w = g.measure(&wide(label), &g.fonts.body).ceil() + 28.0;
-            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { rect(card.right - pad - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn) };
+            let (label, w) = (unlock, unlock_w);
+            let r = if shut { rect(g.snap((list.left + list.right - w) / 2.0), list.top + 46.0, w, btn) } else { unlock_head.unwrap_or(rect(card.right - pad_r - w, card.bottom - (FOOT_H + btn) / 2.0, w, btn)) };
             if !shut {
                 foot_right = r.left - 12.0;
             }
@@ -596,7 +622,6 @@ impl App {
             let fg = ui::button_frame(g, r, ui::Kind::Standard, &st);
             g.text(&wide(label), &g.fonts.body, r, fg, Align::Center);
         }
-        let a = self.archive.as_ref().unwrap();
         // The scrollbar, when the list overflows (the explorer's thumb).
         if max_scroll > 0.0 {
             let thumb_h = (view_h * view_h / (total as f32 * rh)).max(28.0);
@@ -604,25 +629,38 @@ impl App {
             ui::scroll_thumb(g, rect(card.right - 4.0 - ui::SCROLL_W, ty, ui::SCROLL_W, thumb_h), 0.0);
         }
 
-        // The footer: what's here.
+        // The footer: what's here (the window's status row says it on the page).
+        if self.on_page_rows() {
+            return;
+        }
         let foot = D2D_RECT_F { top: card.bottom - FOOT_H, ..card };
         let text_r = D2D_RECT_F { left: card.left + 16.0, right: foot_right, ..foot };
-        if let Some(all) = a.list() {
-            let files = all.iter().filter(|e| !e.dir).count();
-            let bytes: i64 = all.iter().map(|e| e.size).sum();
-            let enc = all.iter().filter(|e| e.encrypted).count();
-            let mut s = format!("{files} file{} \u{b7} {} unpacked", if files == 1 { "" } else { "s" }, format_bytes(bytes as u64));
-            if enc > 0 {
-                s.push_str(&format!(" \u{b7} {enc} locked with a password"));
-            }
-            if matches!(&a.entries, Some(Ok(l)) if l.damaged.is_some()) {
-                s.push_str(" \u{b7} the archive is damaged, so some files are missing");
-            }
-            if nsel > 0 {
-                s = format!("{nsel} selected \u{b7} {s}");
-            }
-            g.text(&wide(&s), &g.fonts.body, text_r, rgb(t.label), Align::Left);
+        let parts: Vec<String> = self.archive_status().into_iter().map(|p| p.1).collect();
+        if !parts.is_empty() {
+            g.text(&wide(&parts.join(" \u{b7} ")), &g.fonts.body, text_r, rgb(t.label), Align::Left);
         }
+    }
+
+    /// What's selected and what it holds, each with how soon a narrow status row gives it up (the higher the sooner).
+    pub(super) fn archive_status(&self) -> Vec<(u8, String)> {
+        let Some(a) = self.archive.as_ref() else { return Vec::new() };
+        let Some(all) = a.list() else { return Vec::new() };
+        let files = all.iter().filter(|e| !e.dir).count();
+        let bytes: i64 = all.iter().map(|e| e.size).sum();
+        let enc = all.iter().filter(|e| e.encrypted).count();
+        let mut out = Vec::new();
+        if !a.selected.is_empty() {
+            out.push((0, format!("{} selected", a.selected.len())));
+        }
+        out.push((1, format!("{files} file{}", if files == 1 { "" } else { "s" })));
+        out.push((4, format!("{} unpacked", format_bytes(bytes as u64))));
+        if enc > 0 {
+            out.push((2, format!("{enc} locked with a password")));
+        }
+        if matches!(&a.entries, Some(Ok(l)) if l.damaged.is_some()) {
+            out.push((2, "the archive is damaged, so some files are missing".to_string()));
+        }
+        out
     }
 
     // --- Pointer -----------------------------------------------------------------------------------------------

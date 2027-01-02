@@ -141,6 +141,26 @@ impl App {
         self.view_only && self.placeholder.is_none() && self.current_path().is_some_and(|p| format::of_path(p) == format::Format::Video)
     }
 
+    /// Text, a workbook and an archive sit straight on the page in a Looker View window, as a photo does, with no card
+    /// round them. In an explorer's Inspector they keep their card.
+    pub(super) fn on_page(&self) -> bool {
+        self.view_only
+    }
+
+    /// Their own lines (the text's caret and encoding, what an archive holds) go in the window's status row then, and
+    /// the text's menus in the toolbar. Fullscreen has neither.
+    pub(super) fn on_page_rows(&self) -> bool {
+        self.on_page() && self.chrome()
+    }
+
+    /// Where they go in `card`'s place. Fullscreen keeps them off the screen's edges and clear of its exit button.
+    pub(super) fn on_page_rect(&self, card: D2D_RECT_F) -> D2D_RECT_F {
+        if !self.on_page() || self.chrome() || card.right - card.left < 600.0 {
+            return card;
+        }
+        D2D_RECT_F { left: card.left + 48.0, top: card.top + 16.0, right: card.right - 48.0, bottom: card.bottom }
+    }
+
     pub(super) fn image_area_full(&self) -> D2D_RECT_F {
         let v = self.viewport();
         let left = v.left + self.left_inset();
@@ -369,8 +389,13 @@ impl App {
         };
         let (span_l, span_r) = self.toolbar_span();
         let room = span_r - span_l - 16.0 + self.band_to_come();
+        let total = |n: usize| run(&left_of(&GIVE[..n]), &GIVE[..n]) + run(&right_of(&GIVE[..n]), &GIVE[..n]);
+        // The text editor's menus between the two sides, while that costs no more than Sort's label (else they're a row
+        // of their own over the text).
+        let menus = if self.on_page_rows() && self.text_shown() { self.text_menus_w() + 2.0 * BAR_APART } else { 0.0 };
+        let room = if total(5) + menus <= room { room - menus } else { room };
         let mut n = 0;
-        while n < GIVE.len() && run(&left_of(&GIVE[..n]), &GIVE[..n]) + run(&right_of(&GIVE[..n]), &GIVE[..n]) > room {
+        while n < GIVE.len() && total(n) > room {
             n += 1;
         }
         let given = &GIVE[..n];
@@ -400,6 +425,28 @@ impl App {
             prev = Some(t);
         }
         out
+    }
+
+    fn text_menus_w(&self) -> f32 {
+        self.text_menu_w.iter().sum::<f32>() + 2.0 * super::texttabs::MENU_GAP
+    }
+
+    /// The room between the toolbar's two sides, where the text editor's menus go in a Looker View window. None when
+    /// they don't fit, or aren't there.
+    pub(super) fn text_menus_at(&self) -> Option<D2D_RECT_F> {
+        if !self.on_page_rows() || !self.text_shown() {
+            return None;
+        }
+        let (mut left, mut right) = (self.toolbar_span().0, self.toolbar_span().1);
+        for (t, _, r) in self.tool_rects() {
+            if LEFT_TOOLS.iter().any(|&(l, _)| l == t) || t == Tool::SaveRotation {
+                left = left.max(r.right + CAPSULE_PAD);
+            } else {
+                right = right.min(r.left - CAPSULE_PAD);
+            }
+        }
+        let at = D2D_RECT_F { left: left + BAR_APART, top: self.toolbar_y(), right: right - BAR_APART, bottom: self.toolbar_y() + BUTTON_H };
+        (at.right - at.left >= self.text_menus_w() - 0.5).then_some(at)
     }
 
     /// Whether a toolbar button means anything for the file showing: one that doesn't is left off the bar, not
@@ -626,6 +673,17 @@ impl App {
         let Some(path) = self.current_path() else { return Vec::new() };
         let mut parts = Vec::new();
         let cached = self.viewer.current_entry();
+        // An archive on the page: what its card's foot says.
+        if self.on_page() && self.archive_shown() {
+            if let Some(i) = self.info.as_ref().filter(|i| i.size > 0) {
+                parts.push(StatusPart::main(3, format_bytes(i.size)));
+            }
+            parts.extend(self.archive_status().into_iter().map(|(give, s)| StatusPart::main(give, s)));
+            if let Some(i) = &self.info {
+                parts.push(StatusPart::more(6, format!("Modified {}", format_time(i.modified))));
+            }
+            return parts;
+        }
         if let Some(c) = cached {
             if let Some(name) = format::display_name(c.format, Some(path)) {
                 parts.push(StatusPart::main(0, name));
@@ -712,7 +770,7 @@ impl App {
     }
 
     /// The "3 / 61" at the right of the status row.
-    fn status_rank(&self) -> Option<String> {
+    pub(super) fn status_rank(&self) -> Option<String> {
         if let Some((r, n)) = self.strip_filtered_rank() {
             return Some(format!("{} / {}", r + 1, n));
         }
@@ -833,6 +891,7 @@ impl App {
         // Every kind of window has the fonts of the text size set, whichever window it was set in.
         let (text_moving, text_changed) = self.step_text_scale(&mut g);
         // Sort's and Filter's words measured for the toolbar's layout, which runs while `g` is out of `self`.
+        self.text_menu_w = ["File", "Edit", "View"].map(|s| g.measure(&wide(s), &g.fonts.body).ceil() + super::texttabs::MENU_PAD);
         self.drop_text_w = [g.measure(&wide(self.drop_label(Tool::Sort)), &g.fonts.body), g.measure(&wide("Filter"), &g.fonts.body)];
         if text_changed {
             self.layout_changed();
@@ -1716,6 +1775,14 @@ impl App {
         let label = if self.active { rgb(theme::t().text) } else { rgb(theme::t().placeholder) };
         let counter_w = rank.as_ref().map_or(0.0, |s| g.measure_tabular(&wide(s), &g.fonts.caption) + 24.0);
         let (span_l, span_r) = self.status_span();
+        // The text editor's own line has the row (`draw_text_foot`), but for the counter.
+        if self.text_foot_in_row() {
+            self.draw_text_foot_row(g);
+            if let Some(text) = rank {
+                g.text_tabular(&wide(&text), &g.fonts.caption, rect(span_l, y, (span_r - span_l).max(0.0), row_h), label, Align::Right);
+            }
+            return;
+        }
         let main_r = span_l + if row.more.is_empty() { (span_r - span_l - counter_w).max(0.0) } else { row.main_w + 4.0 };
         g.text_tabular(&wide(&row.main), &g.fonts.caption, D2D_RECT_F { left: span_l, top: y, right: main_r, bottom: y + row_h }, label, Align::Left);
         let open = self.slides.status.value();
@@ -1797,6 +1864,8 @@ impl App {
         let fading = fades && g.push_top_fade(bg, super::explorer_view::EDGE_FADE);
         if self.audio_shown() {
             // An audio file sits on the page itself (its cover is a picture of its own, not a photo on a canvas).
+            g.fill(bg, g.photo_rgb(self.theme().content));
+        } else if self.on_page() && (self.text_shown() || self.sheet_shown() || self.archive_shown()) {
             g.fill(bg, g.photo_rgb(self.theme().content));
         } else if self.fullscreen.is_some() && self.video_shown() {
             // A video in fullscreen: pure black around it, no checkerboard, like a cinema.

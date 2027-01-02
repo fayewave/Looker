@@ -1381,6 +1381,8 @@ pub struct App {
     spacing_drag: Option<(f32, f32)>,
     /// Sort's and Filter's words' widths, measured at the start of each frame (`drop_w`).
     drop_text_w: [f32; 2],
+    /// File, Edit and View's widths, as the last frame measured them.
+    text_menu_w: [f32; 3],
     /// The slideshow stepper's number held: where, and the seconds then.
     slide_drag: Option<(f32, u32)>,
     /// The same for the wheel's volume step (`Hit::VolumeStep(2)`).
@@ -2774,6 +2776,7 @@ fn open_window(o: Opening) -> Option<*mut App> {
             scroll_step_drag: None,
             pad_scrolled: None,
             drop_text_w: [30.0, 34.0],
+            text_menu_w: [44.0, 46.0, 50.0],
             cap_hover: None,
             cap_pressed: None,
         });
