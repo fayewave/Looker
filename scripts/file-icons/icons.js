@@ -137,6 +137,44 @@ function sceneL(x, y, w, h) {
   const X = f => (x + f * w).toFixed(1), Y = f => (y + f * h).toFixed(1);
   return circle(X(.72), Y(.28), (Math.min(w, h) * .11).toFixed(1)) + path(`M${X(.1)} ${Y(.86)} L${X(.4)} ${Y(.44)} L${X(.6)} ${Y(.68)} L${X(.72)} ${Y(.54)} L${X(.9)} ${Y(.86)} Z`, INK, 8);
 }
+// A folder with a zipper across it, for archives. The folder's parts and the strip under the teeth have a hairline; the
+// light parts (the slider, and the pull hanging from it) a dark edge round them, as the tag has. A corner inside another
+// is that one's less the distance between them, and an edge round a part is the part's plus its width.
+const lit = (e, x, y, w, h, r) => rect(x - e, y - e, w + 2 * e, h + 2 * e, BACK, r + e) + rect(x, y, w, h, INK, r);
+// The back and the front: left, right, top, bottom; the tab's width and the step down from it; the front's top and the step
+// up along it; the corners, and the steps' corners. The back's foot is behind the front, so only one draws the bottom corners.
+const folder = (x0, x1, t, b, tab, down, f, up, r, c) => {
+  const m = x0 + tab + down / 2;
+  return [[shape(line([[x0, t, r], [x0 + tab, t, c], [x0 + tab + down, t + down, c], [x1, t + down, r], [x1, (f + b) / 2], [x0, (f + b) / 2]]), FOLD)],
+    shape(line([[x0, f, r], ...(up ? [[m - up / 2, f, c], [m + up / 2, f - up, c]] : []), [x1, f - up, r], [x1, b, r], [x0, b, r]]))];
+};
+function archiveL(n) {
+  const u = 256 / n, big = n === 256, w = whole(n), q = v => big ? v : Math.round(v / u) * u, e = big ? 5 : u, r = 12;
+  const x0 = w(8), x1 = w(248), sy = q(120), sh = q(152) - sy, sx = q(20), sw = q(40), i = q(7), py = q(140), pw = sw - 2 * i, pb = q(204), k = q(8), hy = q(176);
+  const pull = lit(e, sx, q(116), sw, q(156) - q(116), r) + lit(e, sx + i, py, pw, pb - py, r) + rect(sx + i + k, hy, pw - 2 * k, pb - k - hy, BACK, r - k);
+  // The teeth, from the slider to the folder's edge, where the last is a tooth's gap from its outline. At 256 they're spaced
+  // to fit; at 48 and 64, where they stay on whole pixels, the first can start under the slider.
+  const tw = n === 48 ? u : 8, th = q(big ? 13 : 12), d = big ? 7 : u, a = sx + sw + e, gap = 4 * (n === 48 ? 4 / 3 : 1), last = x1 - hair(n) - gap - tw;
+  const count = big ? Math.round((last - a - gap) / 12) : Math.floor((last - a + tw - u) / (tw + gap)), step = big ? (last - a - gap) / count : tw + gap;
+  let teeth = ""; for (let j = 0; j <= count; j++) teeth += rect(last - j * step, j % 2 ? sy + sh - d - th : sy + d, tw, th, INK, big ? 3 : 0);
+  const [back, front] = folder(x0, x1, w(32), w(224), q(80), q(24), w(88), q(16), 20, r);
+  return outlined(hair(n), [back, [front], [card(x0, sy, x1 - x0, sh, BACK), teeth]], "", pull);
+}
+// 16 to 40 px: the folder; the strip's top and height; the teeth's width, step and height, and the two rows they're in; the
+// slider and the pull; the hole in it. 16 and 20 px have no room for lines along the strip or edges round the pull.
+const ZIPPED = {
+  16: [[0, 16, 1, 15, 5, 2, 5, 0, 1.5, 1], [7, 4], [1, 1, 1, 8, 9], [2, 7, 4, 3], [3, 10, 2, 3]],
+  20: [[0, 20, 2, 18, 6, 2, 6, 0, 2, 1], [8, 5], [1, 2, 2, 9, 10], [2, 8, 5, 4], [3, 12, 3, 4]],
+  24: [[1, 23, 3, 21, 7, 2, 8, 1, 2, 1], [10, 5], [1, 2, 2, 11, 12], [3, 9, 5, 6, 1.2], [4, 13, 3, 6, 1.2], [5, 16, 1, 1]],
+  32: [[1, 31, 4, 28, 9, 3, 11, 2, 2.5, 1.5], [14, 6], [1, 2, 2, 15, 17], [3, 13, 6, 8, 1.5], [4, 18, 4, 8, 1.5], [5, 22, 2, 2]],
+  40: [[1, 39, 5, 35, 12, 4, 14, 3, 3, 2], [18, 7], [2, 3, 3, 19, 21], [4, 17, 8, 9, 2], [5, 23, 6, 10, 2], [7, 28, 2, 3]],
+};
+function archiveS(n) {
+  const [at, [sy, sh], [tw, step, th, ...rows], slider, pull, hole] = ZIPPED[n], [back, front] = folder(...at), [x0, x1] = at, [sx, , sw] = slider;
+  let teeth = ""; for (let x = x1 - 2 - tw, j = 0; x >= sx + sw + 1; x -= step, j++) teeth += rect(x, rows[j % 2], tw, th);
+  if (hole) return outlined(1, [back, [front], [card(x0, sy, x1 - x0, sh, BACK), teeth]], "", lit(1, ...slider) + lit(1, ...pull) + rect(...hole, BACK));
+  return outlined(1, [back, [front, rect(x0, sy, x1 - x0, sh, BACK) + teeth]], "", rect(...slider) + rect(sx, pull[1], sw, 1, BACK) + rect(...pull));
+}
 const LARGE = {
   doc: n => pageL(n, [[82, 108], [116, 108], [150, 72]].map(([y, w]) => rect(80, y, w, 16, INK, 8)).join("")),
   code: n => pageL(n, stroke("M104 98 L78 128 L104 158 M164 98 L190 128 L164 158", 15) + stroke("M144 88 L124 168", 12)),
@@ -175,12 +213,7 @@ const LARGE = {
       + stroke(`M${T} L${R1} L${R2} L${B} L${L2} L${L1} Z M${L1} L${M} L${R1} M${M} L${B}`, Math.max(5, 256 / n), LINE);
   },
   material: n => `<ellipse cx="128" cy="230" rx="84" ry="12" fill="#000" opacity=".35"/>` + outlined(hair(n), [[`<radialGradient id="ball" cx="38%" cy="32%" r="72%">${BALL}</radialGradient>`, disc(128, 120, 104, "url(#ball)")]]),
-  // A box with a zipper down the middle and its pull.
-  archive: n => {
-    let s = "";
-    for (let i = 0; i < 10; i++) s += rect(i % 2 ? 128 : 110, 12 + i * 12, 18, 12);
-    return outlined(hair(n), [[cardL(n, 24, 12, 208, 232, PAGE, 28), s + rect(106, 134, 44, 64, INK, 10) + rect(117, 162.8, 22, 19.2, PAGE, 5)]]);
-  },
+  archive: archiveL,
 };
 
 // ---- 16, 20, 24 and 32 px: each on its own pixel grid, so edges land on whole pixels ----
@@ -227,11 +260,6 @@ const SOLID = {
     const [x, w, p, hs, mid] = by(n, [1, 2, 3, [2, 4, 6, 4, 2], 8], [3, 2, 3, [2, 5, 7, 5, 2], 10], [3, 2, 4, [3, 6, 8, 6, 3], 12], [4, 3, 5, [4, 8, 11, 8, 4], 15.5]);
     return [n === 32 ? card(0, 0, 31, 31, PAGE, 4.5) : tile(n), hs.map((h, i) => rect(x + i * p, mid - h, w, h * 2, INK, w / 4)).join("")];
   },
-  archive: n => {
-    const [bx, y0, w, h, tw, th, rows, px, pw, ph, hole] = by(n, [2, 0, 12, 16, 2, 2, 3, 6, 4, 7, [7, 10, 2, 2]], [2, 0, 16, 20, 2, 2, 4, 7, 6, 8, [9, 13, 2, 2]], [2, 1, 20, 22, 3, 2, 5, 9, 6, 8, [11, 16, 2, 2]], [3, 1, 26, 30, 4, 3, 5, 12, 8, 10, [14, 22, 4, 3]]);
-    let s = ""; for (let i = 0; i < rows; i++) s += rect(i % 2 ? n / 2 : n / 2 - tw, y0 + i * th, tw, th);
-    return [card(bx, y0, w, h, PAGE, n / 7), s + rect(px, y0 + rows * th + 1, pw, ph, INK, n / 16) + rect(...hole, PAGE)];
-  },
   icon: n => {
     const c = by(n, 3, 4, 5, 6), o = (n - 4 * c) / 2; let s = "";
     for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) if ((x + y) % 2 === 0) s += rect(o + x * c, o + y * c, c, c);
@@ -266,6 +294,7 @@ const SMALL = {
   },
   layers: n => by(n, layersS(8, 0, 4, 4), layersS(10, 0, 5, 5), layersS(12, 1, 5, 6), layersS(16, 1, 7, 8)),
   model: n => cubeS(n, by(n, 4, 5, 6, 7)),
+  archive: archiveS,
 };
 for (const [k, d] of Object.entries(SOLID)) SMALL[k] = n => outlined(1, [d(n)]);
 
@@ -282,6 +311,7 @@ const FORTY = {
   vector: () => outlined(1, [twiceOf([tile(20)])], "", stroke("M10.5 29.5 C10.5 13.5 29.5 26.5 29.5 10.5", 3.6) + rect(6, 25, 9, 9, INK, 1) + rect(25, 6, 9, 9, INK, 1)),
   layers: () => layersS(20, 1, 9, 10),
   model: () => cubeS(40, 9),
+  archive: () => archiveS(40),
 };
 for (const [k, d] of Object.entries(SOLID)) FORTY[k] = () => outlined(1, [twiceOf(d(20))]);
 
