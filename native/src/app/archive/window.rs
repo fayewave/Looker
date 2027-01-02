@@ -187,10 +187,14 @@ impl Side {
     }
 }
 
+/// How far the folders' rows are inside their panel: its corners less theirs, so the two curves run together.
+const PANEL_PAD: f32 = ui::R_SURFACE - ui::R_SMALL;
+
 /// Where the window's parts are.
 struct Parts {
     tools: D2D_RECT_F,
     nav: D2D_RECT_F,
+    /// The folders' panel: their rows are `PANEL_PAD` inside it.
     tree: Option<D2D_RECT_F>,
     list: D2D_RECT_F,
     /// Too narrow for the tools' names.
@@ -226,6 +230,7 @@ impl App {
     /// The folders' rows, and how tall each is.
     pub(super) fn archive_tree_rect(&self) -> Option<(D2D_RECT_F, f32)> {
         let r = self.archive_parts().tree?;
+        let r = D2D_RECT_F { left: r.left + PANEL_PAD, top: r.top + PANEL_PAD, right: r.right - PANEL_PAD, bottom: (r.bottom - PANEL_PAD).max(r.top + PANEL_PAD + 1.0) };
         Some((r, crate::gfx::row(ROW_BASE + 2.0)))
     }
 
@@ -358,8 +363,10 @@ impl App {
     }
 
     fn draw_archive_tree(&mut self, g: &Gfx) {
-        let Some((r, rh)) = self.archive_tree_rect() else { return };
+        let (Some(panel), Some((r, rh))) = (self.archive_parts().tree, self.archive_tree_rect()) else { return };
         let t = theme::t();
+        // (Before the archive is read too, so it doesn't pop in.)
+        g.fill_round(panel, ui::R_SURFACE, ui::field_fill(t, 0.0));
         let view = r.bottom - r.top;
         let Some(a) = self.archive.as_mut() else { return };
         if a.list().is_none() {
@@ -382,7 +389,7 @@ impl App {
             self.invalidate();
         }
         let rows_right = r.right - if max > 0.0 { ui::SCROLL_W + 4.0 } else { 0.0 };
-        self.hits.add(Hit::ArchiveTree, r);
+        self.hits.add(Hit::ArchiveTree, panel);
         let drop = self.explorer.row_drag.as_ref().filter(|d| d.active).map(|d| d.into.clone());
         g.push_vfade_layer(r, scroll.min(super::super::textview::FADE_TOP), (max - scroll).clamp(0.0, super::super::textview::FADE_BOTTOM));
         g.push_clip(r);
@@ -430,11 +437,11 @@ impl App {
         g.pop_layer();
         self.draw_archive_scrollbar(g, true, D2D_RECT_F { left: r.right - ui::SCROLL_W, ..r }, total, scroll);
         // Its edge, in the gap beside the list.
-        let edge = D2D_RECT_F { left: r.right, right: r.right + GAP, ..r };
+        let edge = D2D_RECT_F { left: panel.right, right: panel.right + GAP, ..panel };
         self.hits.add(Hit::ArchiveTreeGrip, edge);
         let held = self.archive.as_ref().is_some_and(|a| a.side.grip.is_some());
         let k = self.fades.hover(Hit::ArchiveTreeGrip, held || self.hover == Some(Hit::ArchiveTreeGrip));
-        ui::grip_line(g, rect(r.right + GAP / 2.0 - 1.0, r.top + COLS_H / 2.0, 2.0, (view - COLS_H).max(0.0)), k, held);
+        ui::grip_line(g, rect(panel.right + GAP / 2.0 - 1.0, panel.top + COLS_H / 2.0, 2.0, (panel.bottom - panel.top - COLS_H).max(0.0)), k, held);
     }
 
     // --- What its parts do -------------------------------------------------------------------------------------
@@ -495,7 +502,7 @@ impl App {
     }
 
     pub(in crate::app) fn archive_tree_grip_press(&mut self, x: f32) {
-        let Some((r, _)) = self.archive_tree_rect() else { return };
+        let Some(r) = self.archive_parts().tree else { return };
         if let Some(a) = self.archive.as_mut() {
             a.side.grip = Some(x - r.right);
         }
