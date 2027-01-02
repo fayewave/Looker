@@ -515,7 +515,7 @@ fn without_field(text: &str, f: Option<SearchField>) -> Vec<String> {
 }
 
 /// A date cell's width in the date format as set: a wide sample date, 28 December 2026 22:58, with the cell's padding.
-fn date_sample_w(g: &Gfx) -> f32 {
+pub(super) fn date_sample_w(g: &Gfx) -> f32 {
     let st = SYSTEMTIME { wYear: 2026, wMonth: 12, wDay: 28, wHour: 22, wMinute: 58, wSecond: 58, ..Default::default() };
     g.measure_tabular(&wide(&super::format_column(&st)), &g.fonts.body) + 22.0
 }
@@ -701,28 +701,6 @@ pub(super) struct EntryDrag {
     pub insert: usize,
 }
 
-/// A column header dragged along the headers (its cells come with it).
-pub(super) struct HeaderDrag {
-    pub idx: usize,
-    pub start_x: f32,
-    pub x: f32,
-    /// Where in the header the pointer took hold of it.
-    pub grab: f32,
-    pub active: bool,
-    /// Where it would land: before the other shown column at this position (worked out as it's drawn).
-    pub insert: usize,
-}
-
-/// A column edge being dragged: which column's right edge (its place among the shown ones), where the
-/// press was, and every shown column's index and width then.
-pub(super) struct ColResize {
-    pub pos: usize,
-    pub x0: f32,
-    pub widths: Vec<(usize, ColKind, f32)>,
-    /// The squeeze at the press (`Explorer::col_scale`): `widths` are unsqueezed, the pointer's travel divided by it.
-    pub scale: f32,
-}
-
 pub(super) struct Explorer {
     pub(super) place: Option<Place>,
     /// Listing a new place (not a re-list) since then: a slow one (a network share, a sleeping drive) says so.
@@ -837,16 +815,8 @@ pub(super) struct Explorer {
     /// Batches came in since the list was last sorted / filtered: done on `TIMER_RESORT`.
     resort_due: bool,
     filter_due: bool,
-    /// A column header being dragged to a new place.
-    pub(super) header_drag: Option<HeaderDrag>,
-    pub(super) col_resize: Option<ColResize>,
-    /// Where each column is drawn, eased while columns move (a drag, a menu's Shift or fit).
-    pub(super) col_pos: HashMap<ColKind, Ease<2>>,
-    pub(super) col_anim_until: Instant,
-    /// The shown columns as last laid out, in order: index, kind, width.
-    pub(super) col_shown: Vec<(usize, ColKind, f32)>,
-    /// How far the columns are squeezed below their own widths to fit (1 = not at all), as last laid out.
-    pub(super) col_scale: f32,
+    /// The list's column headers (colheads.rs).
+    pub(super) heads: super::colheads::Heads,
     /// The scrollbar being dragged: the pointer's offset from the thumb's top.
     pub(super) thumb_drag: Option<f32>,
     /// How the place showing is shown: its saved view, else the default (`Settings::default_view`).
@@ -1098,12 +1068,7 @@ impl Explorer {
             resort_due: false,
             filter_due: false,
             search_unread: 0,
-            header_drag: None,
-            col_resize: None,
-            col_pos: HashMap::new(),
-            col_anim_until: Instant::now(),
-            col_shown: Vec::new(),
-            col_scale: 1.0,
+            heads: Default::default(),
             thumb_drag: None,
             look: explorer::View::default(),
             section_drag: None,
@@ -2809,7 +2774,7 @@ impl App {
         }
         let e = &mut self.explorer;
         if e.look.columns != v.columns {
-            e.col_pos.clear();
+            e.heads.pos.clear();
         }
         if e.look.subfolders != v.subfolders {
             e.watcher = None;
@@ -5066,113 +5031,43 @@ impl App {
 
     /// Columns ease to where they're going for a moment (a move, a fit, one shown or closed).
     pub(super) fn animate_columns(&mut self) {
-        self.explorer.col_anim_until = Instant::now() + std::time::Duration::from_millis(400);
+        self.explorer.heads.animate();
         self.invalidate();
     }
 
     pub(super) fn header_press(&mut self, idx: usize, x: f32) {
         let left = self.hits.rect_of(Hit::ColHeader(idx as u8)).map_or(x, |r| r.left);
-        self.explorer.header_drag = Some(HeaderDrag { idx, start_x: x, x, grab: x - left, active: false, insert: 0 });
+        self.explorer.heads.press(idx, x, left);
     }
 
-    /// Dragging a header: past a few DIPs it lifts and follows the pointer with its cells; the others ease
-    /// aside round the slot it would land in (worked out as the headers are drawn).
     pub(super) fn header_drag_move(&mut self, x: f32) {
-        let Some(d) = &mut self.explorer.header_drag else { return };
-        d.x = x;
-        if !d.active && (x - d.start_x).abs() > DRAG_START {
-            d.active = true;
+        if self.explorer.heads.drag_to(x) {
             self.hide_tooltip();
         }
-        self.explorer.col_anim_until = Instant::now() + std::time::Duration::from_millis(400);
         self.invalidate();
     }
 
-    /// The button came up on a header: a drag drops the column into its slot, easing there from where it was
-    /// let go. True when it was a drag (not a click, which sorts).
+    /// The button came up: true when a header was dragged (not clicked, which sorts).
     pub(super) fn header_release(&mut self) -> bool {
-        let Some(d) = self.explorer.header_drag.take() else { return false };
-        if !d.active {
-            return false;
+        let moved = self.explorer.heads.release(&mut self.explorer.look.columns);
+        if moved {
+            self.save_columns();
         }
-        // The others, as shown, in order; the column goes before the one at `insert`, else after the last.
-        let others: Vec<usize> = self.explorer.col_shown.iter().map(|&(i, _, _)| i).filter(|&i| i != d.idx).collect();
-        let cols = &mut self.explorer.look.columns;
-        if d.idx < cols.len() {
-            let before = others.get(d.insert).map(|&i| cols[i].0);
-            let after = others.last().map(|&i| cols[i].0);
-            let c = cols.remove(d.idx);
-            let at = match (before, after) {
-                (Some(b), _) => cols.iter().position(|(k, _)| *k == b).unwrap_or(0),
-                (None, Some(a)) => cols.iter().position(|(k, _)| *k == a).map_or(cols.len(), |p| p + 1),
-                (None, None) => 0,
-            };
-            cols.insert(at.min(cols.len()), c);
-        }
-        self.animate_columns();
-        self.save_columns();
-        true
+        moved
     }
 
     /// A press on the edge between two columns.
     pub(super) fn col_edge_press(&mut self, idx: usize, x: f32) {
-        let scale = self.explorer.col_scale.max(0.01);
-        let widths: Vec<(usize, ColKind, f32)> = self.explorer.col_shown.iter().map(|&(i, k, w)| (i, k, w / scale)).collect();
-        if let Some(pos) = widths.iter().position(|&(i, _, _)| i == idx) {
-            self.explorer.col_resize = Some(ColResize { pos, x0: x, widths, scale });
-        }
+        self.explorer.heads.edge_press(idx, x);
     }
 
-    /// Dragging an edge, as VEIL Transient does: the column left of it takes the change, and every column to
-    /// its right shares it at the same time (2026-11-10, after VEIL Transient's `kit/list.rs`), so one drag re-fits
-    /// the lot and the edge stays under the pointer. Widening, the ones on the right give up room in proportion to
-    /// how much each has above its narrowest; narrowing, they grow in proportion to their widths. Name fills what
-    /// the others leave, so its share is taken or given implicitly. All from the widths at the press, so a drag
-    /// never compounds.
     pub(super) fn col_edge_drag(&mut self, x: f32) {
-        let Some(r) = &self.explorer.col_resize else { return };
-        let min = |c: ColKind| if c == ColKind::Name { super::explorer_view::NAME_MIN } else { 40.0 };
-        let mut w: Vec<f32> = r.widths.iter().map(|&(_, _, w)| w).collect();
-        let p = r.pos;
-        if p + 1 >= w.len() {
-            return;
-        }
-        let d = (x - r.x0) / r.scale;
-        let right = p + 1..w.len();
-        if d > 0.0 {
-            let slack: f32 = right.clone().map(|k| (w[k] - min(r.widths[k].1)).max(0.0)).sum();
-            let take = d.min(slack);
-            if take > 0.0 {
-                for k in right {
-                    w[k] -= take * (r.widths[k].2 - min(r.widths[k].1)).max(0.0) / slack;
-                }
-                w[p] += take;
-            }
-        } else {
-            let give = (-d).min((w[p] - min(r.widths[p].1)).max(0.0));
-            let total: f32 = right.clone().map(|k| w[k]).sum();
-            if give > 0.0 && total > 0.0 {
-                for k in right {
-                    w[k] += give * r.widths[k].2 / total;
-                }
-                w[p] -= give;
-            }
-        }
-        // Name's own width is what the others leave, so only theirs are kept.
-        let updates: Vec<(usize, ColKind, f32)> = r.widths.iter().zip(&w).map(|(&(i, c, _), &nw)| (i, c, nw)).collect();
-        for (i, c, nw) in updates {
-            if c != ColKind::Name {
-                if let Some(col) = self.explorer.look.columns.get_mut(i) {
-                    col.1 = nw.round().clamp(40.0, 1200.0);
-                }
-            }
-        }
-        self.explorer.col_anim_until = Instant::now();
+        self.explorer.heads.edge_drag(&mut self.explorer.look.columns, x);
         self.invalidate();
     }
 
     pub(super) fn col_edge_release(&mut self) {
-        if self.explorer.col_resize.take().is_some() {
+        if self.explorer.heads.edge_release() {
             self.save_columns();
         }
     }
@@ -5184,27 +5079,17 @@ impl App {
             return;
         }
         let Some(g) = self.gfx.as_ref() else { return };
-        let mut w = g.measure(&wide(c.label()), &g.fonts.body) + 34.0;
-        // (Its cells are icons.)
-        if c == ColKind::Status {
-            self.explorer.look.columns[idx].1 = w.ceil();
-            self.animate_columns();
-            self.save_columns();
-            return;
-        }
-        // A date column fits its format as set now (two-digit year, time or not...), whatever the folder holds.
-        if c.is_date() {
-            w = w.max(date_sample_w(g));
-        }
-        let cells = self.explorer.view.iter().map(|&i| {
-            let r = &self.explorer.rows[i];
-            super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)))
-        });
-        // Measured as the cells draw (tabular figures: proportional ones measured digits too narrow).
-        w = w.max(widest(cells, |s| g.measure_tabular(&wide(s), &g.fonts.body)) + 22.0);
-        if let Some(col) = self.explorer.look.columns.get_mut(idx) {
-            col.1 = w.ceil().clamp(40.0, 600.0);
-        }
+        let w = if c == ColKind::Status {
+            // (Its cells are icons.)
+            (g.measure(&wide(c.label()), &g.fonts.body) + 34.0).ceil()
+        } else {
+            let cells = self.explorer.view.iter().map(|&i| {
+                let r = &self.explorer.rows[i];
+                super::explorer_view::cell_text(r, c, explorer::with_norm(&r.path, |k| self.explorer.meta.get(k).map(|m| &**m)))
+            });
+            super::colheads::fit_width(g, c, cells)
+        };
+        self.explorer.look.columns[idx].1 = w;
         self.animate_columns();
         self.save_columns();
     }
@@ -5218,6 +5103,7 @@ impl App {
                 self.col_fit(i);
             }
         }
+        self.archive_fit_dates();
     }
 
     /// A date column's default width from the date format as set (`explorer::date_width`): the window's first and
@@ -5226,7 +5112,7 @@ impl App {
         let Some(g) = self.gfx.as_ref() else { return };
         let w = date_sample_w(g).max(g.measure(&wide(ColKind::Modified.label()), &g.fonts.body) + 34.0).ceil().clamp(40.0, 600.0);
         explorer::set_date_width(w);
-        for col in self.explorer.look.columns.iter_mut() {
+        for col in self.explorer.look.columns.iter_mut().chain(&mut self.settings.archive_columns).chain(&mut self.settings.archive_find_columns) {
             if col.0.is_date() && col.1 == explorer::DATE_W_STOCK {
                 col.1 = w;
             }
@@ -7563,12 +7449,7 @@ pub(super) fn swap_pane(a: &mut Explorer, b: &mut Explorer) {
     std::mem::swap(&mut a.search_fields, &mut b.search_fields);
     std::mem::swap(&mut a.search_meta, &mut b.search_meta);
     std::mem::swap(&mut a.search_unread, &mut b.search_unread);
-    std::mem::swap(&mut a.header_drag, &mut b.header_drag);
-    std::mem::swap(&mut a.col_resize, &mut b.col_resize);
-    std::mem::swap(&mut a.col_pos, &mut b.col_pos);
-    std::mem::swap(&mut a.col_anim_until, &mut b.col_anim_until);
-    std::mem::swap(&mut a.col_shown, &mut b.col_shown);
-    std::mem::swap(&mut a.col_scale, &mut b.col_scale);
+    std::mem::swap(&mut a.heads, &mut b.heads);
     std::mem::swap(&mut a.thumb_drag, &mut b.thumb_drag);
     std::mem::swap(&mut a.look, &mut b.look);
     std::mem::swap(&mut a.marquee, &mut b.marquee);

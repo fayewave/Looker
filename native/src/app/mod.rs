@@ -29,6 +29,7 @@ pub(crate) use extract::ExtractResult;
 pub(crate) use unlock::Locked;
 use unlock::NewLock;
 pub(crate) use welcome::{SEEN_VIEWER, first_panes};
+mod colheads;
 mod explorer_columns;
 mod explorer_ops;
 mod explorer_view;
@@ -573,15 +574,22 @@ enum Hit {
     ArchiveBack,
     ArchiveForward,
     ArchiveUp,
+    ArchiveRefresh,
+    ArchiveHistory,
     ArchiveCrumb(u32),
+    /// The chevron after a step: the folders in it. The ellipsis before the first that fits.
+    ArchiveCrumbChevron(u32),
+    ArchiveCrumbMore,
     ArchiveExtractAll,
     ArchiveExtractTo,
     /// "Enter password...", on a locked one.
     ArchiveUnlock,
     /// "Open in archive window", in the viewer.
     ArchiveWindow,
-    /// A column's title (`archive::Col`); a scrollbar (0 the list's, 1 the folders').
+    /// A column's title and the edge right of it (by its place in the columns); a scrollbar (0 the list's, 1 the
+    /// folders').
     ArchiveCol(u8),
+    ArchiveColEdge(u8),
     ArchiveScroll(u8),
     /// An archive window's (app/archive/window.rs): a tool, the folders, one of them, its arrow, their edge, the search
     /// and its clear button.

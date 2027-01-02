@@ -1147,7 +1147,11 @@ impl App {
     /// The header menu's rows: the column's own actions, then a submenu per category (VEIL Transient's), ticked
     /// while any of its columns shows. The column's own are greyed once it's unticked in here.
     pub(super) fn column_entries(&self, c: ColKind) -> Vec<Entry<Action>> {
-        let cols = &self.explorer.look.columns;
+        self.column_rows(c, &self.explorer.look.columns, &ColKind::GROUPS)
+    }
+
+    /// Those rows, for a list with `cols` that can have the ones in `groups` (an archive's has fewer).
+    pub(super) fn column_rows(&self, c: ColKind, cols: &[(ColKind, f32)], groups: &[(&'static str, &'static [ColKind])]) -> Vec<Entry<Action>> {
         let at = cols.iter().position(|(k, _)| *k == c);
         let mut e = vec![
             item(Action::ColShift(false), 0xE76B, "Shift column left", None, at.is_some_and(|i| i > 0)),
@@ -1159,7 +1163,7 @@ impl App {
             item(Action::ColRestore, 0xE7A7, "Restore default columns", None, true),
         ];
         e.push(Entry::Separator);
-        for (name, kinds) in ColKind::GROUPS {
+        for &(name, kinds) in groups {
             let mut sub = Vec::new();
             let mut any = false;
             for &k in kinds {

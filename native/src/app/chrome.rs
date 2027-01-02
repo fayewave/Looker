@@ -571,6 +571,8 @@ impl App {
             Hit::ArchiveBack if self.archive_only => Some(crate::keys::tip("Back", Cmd::Back)),
             Hit::ArchiveForward if self.archive_only => Some(crate::keys::tip("Forward", Cmd::Forward)),
             Hit::ArchiveUp if self.archive_only => Some(crate::keys::tip("Up a folder", Cmd::Up)),
+            Hit::ArchiveRefresh => Some(crate::keys::tip("Refresh", Cmd::Refresh)),
+            Hit::ArchiveHistory => Some("Recent folders".into()),
             Hit::PresetAct(list, a) => Self::preset_tooltip(list, a).map(String::from),
             Hit::StyleColour(_) | Hit::StyleStep(..) => Self::style_tooltip(h).map(String::from),
             Hit::KeyBox(..) | Hit::KeyOff(..) | Hit::KeyReset(_) => Self::keybind_tooltip(h),

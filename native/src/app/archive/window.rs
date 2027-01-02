@@ -9,6 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::super::explorer_view::{
+    BAR_H, BAR_PAD, CRUMB_BOX_GROW, CRUMB_FOOT, DROP_W, FILTER_GAP, FILTER_MIN, FILTER_TEXT_X, FILTER_W, NAV, bar_surface, cmd_w, filter_glyph, filter_hint, filter_surface, plain_w,
+};
 use super::super::*;
 use super::{COLS_H, ROW_BASE, natural, parent};
 use crate::imaging::archive::Entry;
@@ -16,7 +19,7 @@ use crate::settings::TREE_WIDTHS;
 use crate::textedit::TextEdit;
 use crate::ui::TextField;
 
-/// Between the tools, the path and what's under them.
+/// Round the window's parts.
 const GAP: f32 = explorer::MARGIN;
 /// How far in each folder is from the one it's in.
 const INDENT: f32 = 16.0;
@@ -45,20 +48,32 @@ const TOOLS: [(Do, u16, &str); 8] = [
     (Do::Folders, 0xF81A, "Folders"),
     (Do::Settings, 0xE713, "Settings"),
 ];
-/// How many of them are on the left; the rest are at the other end.
+/// How many of them are in the left bar; the rest are in the one by the search.
 const LEFT: usize = 5;
 /// Add's place in them: it has a drop-down.
 pub(in crate::app) const ADD: u8 = 2;
-/// A tool: from its edge to its icon (and from its name to the other), the icon, from that to the name.
-const TOOL_PAD: f32 = 12.0;
-const TOOL_ICON: f32 = 16.0;
-const TOOL_GAP: f32 = 8.0;
-/// One without its name.
-const TOOL_BARE: f32 = 36.0;
-/// The chevron after Add's name, and the room before it.
-const CHEVRON: f32 = 14.0;
 /// Extract's name while something's selected.
 const EXTRACT_PICKED: &str = "Extract selected";
+/// The search's narrowest while the tools have their names: its hint still fits.
+const FIND_MIN: f32 = 168.0;
+
+/// Which tools have room for their names in a row `room` wide, and how wide the search is: it gives way first, then the
+/// names by it go, then the others' but Extract's, then that. `named` and `bare`: each tool's width.
+fn fit_tools(room: f32, named: &[f32; TOOLS.len()], bare: &[f32; TOOLS.len()]) -> ([bool; TOOLS.len()], f32) {
+    const STAGES: [fn(usize) -> bool; 4] = [|_| true, |i| i < LEFT, |i| i == 0, |_| false];
+    let mut best = ([false; TOOLS.len()], FILTER_MIN);
+    for stage in STAGES {
+        let on: [bool; TOOLS.len()] = std::array::from_fn(stage);
+        // (2 between the tools in each of the two bars.)
+        let tools = (0..TOOLS.len()).map(|i| if on[i] { named[i] } else { bare[i] }).sum::<f32>() + 2.0 * (TOOLS.len() - 2) as f32;
+        let left = room - tools - 4.0 * BAR_PAD - 2.0 * FILTER_GAP;
+        best = (on, left.clamp(FILTER_MIN, FILTER_W));
+        if left >= FIND_MIN {
+            break;
+        }
+    }
+    best
+}
 
 /// A folder in the tree: its path ("" the archive itself), how far down it is, whether it has folders in it.
 struct Branch {
@@ -83,6 +98,10 @@ pub(super) struct Side {
     shown: Option<String>,
     pub tree_scroll: f32,
     pub tree_glide: Option<crate::motion::Glide>,
+    /// How many steps of the path its ellipsis stands for.
+    pub folded: usize,
+    /// Which tools show their names, as last laid out.
+    named: [bool; TOOLS.len()],
     /// The tree's edge held: where, from it.
     grip: Option<f32>,
     /// The file's time when it was read.
@@ -103,6 +122,8 @@ impl Side {
             shown: None,
             tree_scroll: 0.0,
             tree_glide: None,
+            folded: 0,
+            named: [true; TOOLS.len()],
             grip: None,
             stamp: Arc::new(AtomicU64::new(0)),
         }
@@ -198,34 +219,28 @@ const PANEL_PAD: f32 = ui::R_SURFACE - ui::R_SMALL;
 
 /// Where the window's parts are.
 struct Parts {
-    tools: D2D_RECT_F,
     nav: D2D_RECT_F,
+    bar: D2D_RECT_F,
     /// The folders' panel: their rows are `PANEL_PAD` inside it.
     tree: Option<D2D_RECT_F>,
     list: D2D_RECT_F,
-    /// How many of the tools have room for their names: all, the left ones, none.
-    named: usize,
 }
 
 impl App {
     fn archive_parts(&self) -> Parts {
         let (w, _) = self.size_dip();
         let (left, right) = (GAP, (w - GAP).max(GAP + 1.0));
-        let named = match right - left {
-            w if w >= crate::gfx::tsr(920.0) => TOOLS.len(),
-            w if w >= crate::gfx::tsr(740.0) => LEFT,
-            _ => 0,
-        };
         let top = self.toolbar_y();
-        let tools = D2D_RECT_F { left, top, right, bottom: top + BUTTON_H };
-        let nav = D2D_RECT_F { left, top: tools.bottom + GAP, right, bottom: tools.bottom + GAP + BUTTON_H };
-        let body = D2D_RECT_F { left, top: nav.bottom + GAP, right, bottom: self.cards_bottom().max(nav.bottom + GAP + 1.0) };
+        // (The crumbs' highlight reaches over their row.)
+        let nav = rect(left, top + CRUMB_BOX_GROW, right - left, NAV);
+        let bar = rect(left, nav.bottom + CRUMB_FOOT, right - left, BAR_H);
+        let body = D2D_RECT_F { left, top: bar.bottom + GAP, right, bottom: self.cards_bottom().max(bar.bottom + GAP + 1.0) };
         let tree = (self.settings.archive.tree && self.archive_tree_fits(right - left)).then(|| {
             let wide = self.settings.archive.tree_width.clamp(TREE_WIDTHS.0, TREE_WIDTHS.1).min((right - left) / 2.0).round();
             D2D_RECT_F { right: left + wide, ..body }
         });
         let list = D2D_RECT_F { left: tree.map_or(left, |t| t.right + GAP), ..body };
-        Parts { tools, nav, tree, list, named }
+        Parts { nav, bar, tree, list }
     }
 
     pub(super) fn archive_window_geom(&self) -> super::Geom {
@@ -247,89 +262,27 @@ impl App {
     /// Everything round the list.
     pub(super) fn draw_archive_window(&mut self, g: &Gfx) {
         let p = self.archive_parts();
-        self.draw_archive_tools(g, &p);
         self.draw_archive_nav(g, p.nav);
+        self.draw_archive_bar(g, &p);
         self.draw_archive_tree(g);
     }
 
-    fn draw_archive_tools(&mut self, g: &Gfx, p: &Parts) {
-        let Some(a) = self.archive.as_ref() else { return };
-        let idle = self.extracting.is_none();
-        let ready = a.list().is_some_and(|l| !l.is_empty()) && idle;
-        let picked = !a.selected.is_empty();
-        let add = idle && self.archive_can_add(false) == Some(Ok(()));
-        let adding = matches!(self.menu, Some((menus::MenuKind::ArchiveAdd, _)));
-        // (Off while there's nothing it could show: an archive that's locked or can't be read, a narrow window.)
-        let (folders, room) = (p.tree.is_some(), p.tree.is_some() || self.archive_tree_fits(p.tools.right - p.tools.left));
-        // An icon and a name, side by side.
-        let inner = |what: Do, label: &str| TOOL_ICON + TOOL_GAP + g.measure(&wide(label), &g.fonts.body).ceil() + if what == Do::Add { CHEVRON } else { 0.0 };
-        // (As wide for either of its names, so the others stay put.)
-        let width = |i: usize, what: Do, label: &str| match what {
-            _ if i >= p.named => TOOL_BARE,
-            Do::Extract => inner(what, label).max(inner(what, EXTRACT_PICKED)) + TOOL_PAD * 2.0,
-            _ => inner(what, label) + TOOL_PAD * 2.0,
-        };
-        let mut left = p.tools.left;
-        let mut right = p.tools.right - TOOLS.iter().enumerate().skip(LEFT).map(|(i, t)| width(i, t.0, t.2) + BAR_GAP).sum::<f32>() + BAR_GAP;
-        for (i, &(what, glyph, label)) in TOOLS.iter().enumerate() {
-            let x = if i < LEFT { &mut left } else { &mut right };
-            let w = width(i, what, label);
-            let r = D2D_RECT_F { left: *x, right: *x + w, ..p.tools };
-            *x += w + BAR_GAP;
-            let on = match what {
-                Do::Extract | Do::ExtractTo => ready,
-                Do::Copy => ready && picked,
-                Do::Add => add,
-                Do::Folders => room,
-                _ => true,
-            };
-            let id = Hit::ArchiveTool(i as u8);
-            // (Add keeps its tooltip when it's off: that says why.)
-            if on || what == Do::Add {
-                self.hits.add(id, r);
-            }
-            let st = self.state(id, on);
-            let fg = match what {
-                Do::Extract => ui::button_frame(g, r, ui::Kind::Accent, &st),
-                Do::Folders => ui::quiet_frame(g, r, ui::Kind::Toggle(folders), &st),
-                Do::Add => ui::quiet_frame(g, r, ui::Kind::Toggle(adding), &st),
-                _ => ui::quiet_frame(g, r, ui::Kind::Standard, &st),
-            };
-            if i >= p.named {
-                g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
-                continue;
-            }
-            let label = if what == Do::Extract && picked { EXTRACT_PICKED } else { label };
-            let x = g.snap((r.left + r.right - inner(what, label)) / 2.0);
-            g.text(&[glyph], &g.fonts.icons, D2D_RECT_F { left: x, right: x + TOOL_ICON, ..r }, fg, Align::Center);
-            g.text(&wide(label), &g.fonts.body, D2D_RECT_F { left: x + TOOL_ICON + TOOL_GAP, ..r }, fg, Align::Left);
-            if what == Do::Add {
-                let end = x + inner(what, label);
-                g.text(&[0xE70D], &g.fonts.caption_icons, D2D_RECT_F { left: end - 10.0, right: end, ..r }, fg, Align::Center);
-            }
-        }
-    }
-
-    /// Back, Forward and Up, the path, a partly locked one's button, the search.
+    /// The top row, the explorer's: Back, Forward, Up, Refresh and History, then where in the archive this is; a partly
+    /// locked one's button at the end.
     fn draw_archive_nav(&mut self, g: &Gfx, r: D2D_RECT_F) {
-        let t = theme::t();
         let Some(a) = self.archive.as_ref() else { return };
         let searching = a.searching();
         let (back, fwd, up) = (!a.back.is_empty() || searching, !a.forward.is_empty() && !searching, !a.dir.is_empty());
+        let history = !a.back.is_empty() || !a.forward.is_empty();
         let locked = !a.shut() && a.locks(None).0 > 0;
-        let b = D2D_RECT_F { right: r.left + BUTTON_W * 3.0 + CAPSULE_PAD * 2.0, ..r };
-        ui::group_frame(g, b, &[], back || fwd || up, false);
-        for (i, (id, glyph, on)) in [(Hit::ArchiveBack, 0xE72Bu16, back), (Hit::ArchiveForward, 0xE72A, fwd), (Hit::ArchiveUp, 0xE74A, up)].into_iter().enumerate() {
-            let s = D2D_RECT_F { left: b.left + CAPSULE_PAD + BUTTON_W * i as f32, right: b.left + CAPSULE_PAD + BUTTON_W * (i + 1) as f32, ..b };
-            if on {
-                self.hits.add(id, s);
-            }
-            let st = self.state(id, on);
-            let fg = ui::segment(g, b, s, false, &st, false);
-            g.text(&[glyph], &g.fonts.icons, s, fg, Align::Center);
+        let mut x = r.left;
+        for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, back), (Hit::ArchiveForward, 0xE72A, fwd), (Hit::ArchiveUp, 0xE74A, up), (Hit::ArchiveRefresh, 0xE72C, true)] {
+            self.nav_button(g, rect(x, r.top, NAV, NAV), id, glyph, on, false);
+            x += NAV + 2.0;
         }
-        let find = D2D_RECT_F { left: r.right - ((r.right - r.left) * 0.3).clamp(140.0, 264.0), ..r };
-        let mut path = D2D_RECT_F { left: b.right + 8.0, right: find.left - 8.0, ..r };
+        let open = matches!(self.menu, Some((menus::MenuKind::ArchiveHistory, _)));
+        self.history_button(g, rect(x, r.top, 20.0, NAV), Hit::ArchiveHistory, history, open);
+        let mut path = D2D_RECT_F { left: x + 26.0, ..r };
         if locked {
             let w = self.archive_unlock_w(g);
             if path.right - path.left > w + 120.0 {
@@ -338,36 +291,113 @@ impl App {
                 path.right = u.left - 8.0;
             }
         }
-        g.fill_round(path, ui::CONTROL_R, ui::field_fill(t, 0.0));
-        g.push_clip(path);
-        self.draw_archive_crumbs(g, path.left + 4.0, path.right - 4.0, path.top, path.bottom - path.top);
-        g.pop_clip();
+        self.draw_archive_crumbs(g, path);
+    }
+
+    /// The row under it, the explorer's command row: what can be done with the archive in a bar, what the window has in
+    /// another by the search.
+    fn draw_archive_bar(&mut self, g: &Gfx, p: &Parts) {
+        let adding = matches!(self.menu, Some((menus::MenuKind::ArchiveAdd, _)));
+        let picked = self.archive.as_ref().is_some_and(|a| !a.selected.is_empty());
+        let r = p.bar;
+        // (Extract is as wide for either of its names, so the others stay put.)
+        let named: [f32; TOOLS.len()] = std::array::from_fn(|i| match TOOLS[i] {
+            (Do::Extract, _, label) => plain_w(g, label).max(plain_w(g, EXTRACT_PICKED)),
+            (Do::Add, _, label) => cmd_w(g, label),
+            (_, _, label) => plain_w(g, label),
+        });
+        let bare: [f32; TOOLS.len()] = std::array::from_fn(|i| if TOOLS[i].0 == Do::Add { DROP_W } else { NAV });
+        let (names, find_w) = fit_tools(r.right - r.left, &named, &bare);
+        if let Some(a) = self.archive.as_mut() {
+            a.side.named = names;
+        }
+        let width = |i: usize| if names[i] { named[i] } else { bare[i] };
+        let wide_of = |of: std::ops::Range<usize>| 2.0 * BAR_PAD - 2.0 + of.map(|i| width(i) + 2.0).sum::<f32>();
+        let find = D2D_RECT_F { left: r.right - find_w, ..r };
+        let left = D2D_RECT_F { right: r.left + wide_of(0..LEFT), ..r };
+        let right = D2D_RECT_F { left: find.left - FILTER_GAP - wide_of(LEFT..TOOLS.len()), right: find.left - FILTER_GAP, ..r };
+        for (bar, of) in [(left, 0..LEFT), (right, LEFT..TOOLS.len())] {
+            // (A window too narrow for both has the first.)
+            if bar.left < left.left || of.start > 0 && bar.left < left.right {
+                continue;
+            }
+            bar_surface(g, bar);
+            let mut x = bar.left + BAR_PAD;
+            for i in of {
+                let (what, glyph, label) = TOOLS[i];
+                let (b, id) = (rect(x, bar.top + BAR_PAD, width(i), NAV), Hit::ArchiveTool(i as u8));
+                x += width(i) + 2.0;
+                let on = self.archive_tool_on(what);
+                let label = if what == Do::Extract && picked { EXTRACT_PICKED } else { label };
+                let kind = match what {
+                    Do::Extract => ui::Kind::Accent,
+                    Do::Folders => ui::Kind::Toggle(p.tree.is_some()),
+                    _ => ui::Kind::Subtle,
+                };
+                // (Not lit: a toggle that's off is as the others.)
+                let kind = if kind == ui::Kind::Toggle(false) { ui::Kind::Subtle } else { kind };
+                match what {
+                    Do::Add => self.drop_button(g, b, id, glyph, if names[i] { label } else { "" }, on, adding),
+                    _ if names[i] => self.named_button(g, b, id, glyph, label, on, kind),
+                    _ => {
+                        self.hits.add(id, b);
+                        let st = self.state(id, on);
+                        let fg = ui::bar_button(g, b, kind, &st);
+                        g.text(&[glyph], &g.fonts.body_icons, b, fg, Align::Center);
+                    }
+                }
+            }
+        }
         self.draw_archive_find(g, find);
     }
 
+    /// Whether a tool has anything to do now.
+    fn archive_tool_on(&mut self, what: Do) -> bool {
+        let idle = self.extracting.is_none();
+        let add = what == Do::Add && idle && self.archive_can_add(false) == Some(Ok(()));
+        let Some(a) = self.archive.as_ref() else { return false };
+        let ready = a.list().is_some_and(|l| !l.is_empty()) && idle;
+        match what {
+            Do::Extract | Do::ExtractTo => ready,
+            Do::Copy => ready && !a.selected.is_empty(),
+            Do::Add => add,
+            // (Off while there's nothing it could show: an archive that's locked or can't be read, a narrow window.)
+            Do::Folders => {
+                let r = self.archive_parts().bar;
+                self.archive_tree_fits(r.right - r.left)
+            }
+            _ => true,
+        }
+    }
+
+    /// The search, the explorer's box at the end of that row.
     fn draw_archive_find(&mut self, g: &Gfx, r: D2D_RECT_F) {
         let t = theme::t();
         let focused = self.archive_find_focused();
         self.hits.add(Hit::ArchiveFind, r);
-        let empty = self.archive.as_ref().is_none_or(|a| a.side.field.edit.units().is_empty());
-        // The text starts past the magnifier.
-        let text = D2D_RECT_F { left: r.left + 25.0, ..r };
-        let clear = (!empty).then(|| {
+        let filled = self.archive_find_filled();
+        let text = D2D_RECT_F { left: r.left + FILTER_TEXT_X, top: r.top + BAR_PAD, right: r.right - BAR_PAD, bottom: r.bottom - BAR_PAD };
+        let clear = filled.then(|| {
             let c = TextField::clear_rect(text);
             self.hits.add(Hit::ArchiveFindClear, c);
             (c, self.state(Hit::ArchiveFindClear, true))
         });
         let hover = self.state(Hit::ArchiveFind, true).hover;
+        let lit = self.fades.get(Hit::ArchiveFind, focused);
+        let active = self.fades.get(Hit::ArchiveFindClear, filled && !focused);
+        filter_surface(g, r, hover, lit, active);
+        filter_glyph(g, r);
         let Some(a) = self.archive.as_mut() else { return };
         a.side.field_rect = text;
-        a.side.field.draw_box(g, r, ui::CONTROL_R, t, focused, hover);
-        g.text(&[0xE721], &g.fonts.body_icons, rect(r.left + 10.0, r.top, 16.0, r.bottom - r.top), rgb(t.label), Align::Center);
-        let caret = a.side.field.draw_text(g, text, t, focused, clear);
-        if empty {
-            g.text(&wide("Search this archive"), &g.fonts.body, D2D_RECT_F { left: text.left + ui::FIELD_PAD, right: text.right - 6.0, ..text }, rgb(t.label), Align::Left);
+        if !filled && !focused {
+            let room = text.right - text.left - 12.0;
+            let hint = ["Search this archive", "Search"].into_iter().find(|h| g.measure(&wide(h), &g.fonts.body) <= room);
+            filter_hint(g, r, room, hint.unwrap_or_default());
+            return;
         }
-        if let Some(c) = caret {
-            self.caret_rect = Some(c);
+        let caret = a.side.field.draw_text(g, text, t, focused, clear);
+        if focused {
+            self.caret_rect = caret;
         }
     }
 
@@ -466,11 +496,15 @@ impl App {
 
     /// Whether tool `i` shows without its name (it has a tooltip then).
     pub(in crate::app) fn archive_tool_bare(&self, i: u8) -> bool {
-        i as usize >= self.archive_parts().named
+        !self.archive.as_ref().and_then(|a| a.side.named.get(i as usize)).is_some_and(|&on| on)
     }
 
     pub(in crate::app) fn archive_tool(&mut self, i: u8) {
+        // (Add says why it can't.)
         let Some(&(what, ..)) = TOOLS.get(i as usize) else { return };
+        if what != Do::Add && !self.archive_tool_on(what) {
+            return;
+        }
         match what {
             Do::Extract => self.archive_extract_beside(),
             Do::ExtractTo => self.archive_extract_to(),
@@ -484,6 +518,75 @@ impl App {
                 self.invalidate();
             }
             Do::Settings => self.open_page(),
+        }
+    }
+
+    // --- The path's menus --------------------------------------------------------------------------------------
+
+    /// Shows a menu of folders in the archive under `button`, the one at `at` marked; or closes it, when it's up.
+    fn archive_folder_menu(&mut self, kind: menus::MenuKind, button: Hit, folders: &[String], at: Option<usize>, pick: fn(usize) -> menus::Action) {
+        let up = self.menu.as_ref().is_some_and(|m| m.0 == kind);
+        self.close_menu();
+        let (Some(r), Some(a)) = (self.hits.rect_of(button), self.archive.as_ref()) else { return };
+        if up || folders.is_empty() {
+            return;
+        }
+        let top = super::file_name(&a.path);
+        let rows = folders.iter().enumerate().map(|(i, p)| {
+            // (The archive itself has no folder's icon.)
+            let (icon, glyph, name) = if p.is_empty() { (None, 0xF012, top.as_str()) } else { (Some(crate::shell_icons::Kind::Folder), 0xE8B7, super::file_part(p)) };
+            ui::Entry::Item(ui::MenuItem { icon, tint: None, action: pick(i), glyph: Some(glyph), label: name.into(), accel: None, check: None, enabled: true, current: at == Some(i) })
+        });
+        self.show_menu_below(kind, rows.collect(), r);
+    }
+
+    /// The folders visited, oldest first, and which of them is showing.
+    fn archive_trail(&self) -> (Vec<String>, usize) {
+        let Some(a) = self.archive.as_ref() else { return Default::default() };
+        let trail = a.back.iter().chain([&a.dir]).chain(a.forward.iter().rev()).cloned().collect();
+        (trail, a.back.len())
+    }
+
+    pub(in crate::app) fn archive_history_menu(&mut self) {
+        let (trail, at) = self.archive_trail();
+        if trail.len() > 1 {
+            self.archive_folder_menu(menus::MenuKind::ArchiveHistory, Hit::ArchiveHistory, &trail, Some(at), menus::Action::HistoryJump);
+        }
+    }
+
+    pub(in crate::app) fn archive_history_jump(&mut self, i: usize) {
+        let (mut trail, at) = self.archive_trail();
+        let Some(a) = self.archive.as_mut().filter(|_| i < trail.len() && i != at) else { return };
+        a.forward = trail.split_off(i + 1);
+        a.forward.reverse();
+        let dir = trail.pop().unwrap_or_default();
+        a.back = trail;
+        a.show_dir(dir);
+        self.invalidate();
+    }
+
+    /// The path's ellipsis: the folders it stands for.
+    pub(in crate::app) fn archive_crumb_more(&mut self) {
+        let Some(a) = self.archive.as_ref() else { return };
+        let hidden: Vec<String> = super::steps(&a.dir).take(a.side.folded).collect();
+        self.archive_folder_menu(menus::MenuKind::ArchiveCrumbs(Hit::ArchiveCrumbMore, hidden.clone()), Hit::ArchiveCrumbMore, &hidden, None, menus::Action::Crumb);
+    }
+
+    /// The chevron after step `i` of the path: the folders in that one.
+    pub(in crate::app) fn archive_crumb_chevron(&mut self, i: u32) {
+        let Some(a) = self.archive.as_ref() else { return };
+        let path: Vec<String> = super::steps(&a.dir).skip(i as usize).take(2).collect();
+        let (Some(of), next) = (path.first(), path.get(1)) else { return };
+        let inside = a.side.folders.get(of).cloned().unwrap_or_default();
+        let at = inside.iter().position(|p| Some(p) == next);
+        self.archive_folder_menu(menus::MenuKind::ArchiveCrumbs(Hit::ArchiveCrumbChevron(i), inside.clone()), Hit::ArchiveCrumbChevron(i), &inside, at, menus::Action::Crumb);
+    }
+
+    /// A folder picked from one of those.
+    pub(in crate::app) fn archive_go(&mut self, dir: String) {
+        if let Some(a) = self.archive.as_mut() {
+            a.go(dir);
+            self.invalidate();
         }
     }
 
@@ -520,7 +623,7 @@ impl App {
     pub(super) fn archive_tree_grip_drag(&mut self, x: f32) -> bool {
         let Some(from) = self.archive.as_ref().and_then(|a| a.side.grip) else { return false };
         let p = self.archive_parts();
-        self.settings.archive.tree_width = (x - from - p.tools.left).clamp(TREE_WIDTHS.0, TREE_WIDTHS.1).min((p.tools.right - p.tools.left) / 2.0).round();
+        self.settings.archive.tree_width = (x - from - p.bar.left).clamp(TREE_WIDTHS.0, TREE_WIDTHS.1).min((p.bar.right - p.bar.left) / 2.0).round();
         self.invalidate();
         true
     }
@@ -667,7 +770,7 @@ impl App {
     }
 
     /// Reads the archive again, in the same folder with the same rows selected.
-    fn archive_reread(&mut self) {
+    pub(in crate::app) fn archive_reread(&mut self) {
         let Some(a) = self.archive.as_mut().filter(|a| a.entries.is_some()) else { return };
         a.keep = a.selected.iter().filter_map(|&r| a.entry(r)).map(|e| e.path.clone()).collect();
         a.thumb_gen.fetch_add(1, Ordering::Relaxed);

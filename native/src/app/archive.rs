@@ -12,6 +12,7 @@
 //! The column titles sort. A locked one's password is asked for when it's needed (app/unlock.rs). (The explorer's row menu extracts an archive without opening it: app/extract.rs.)
 
 mod change;
+mod columns;
 mod open;
 mod window;
 
@@ -26,12 +27,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::extract::{ExtractResult, Extracting, Extraction, Slot};
 use super::unlock::{Locked, Then};
 use super::*;
+use crate::explorer::ColKind;
 use crate::fileops::Done;
 use crate::imaging::archive::{self as arc, Entry, Listing};
 
-/// The explorer's own row and header heights (explorer_view.rs: row_h, HEADER), and the footer's.
+/// The explorer's own row and header heights (explorer_view.rs: row_h), and the footer's.
 const ROW_BASE: f32 = 26.0;
-const COLS_H: f32 = 26.0;
+const COLS_H: f32 = super::colheads::HEADER;
 const HEADER_H: f32 = 46.0;
 /// Its buttons' height.
 const BTN: f32 = 28.0;
@@ -39,30 +41,6 @@ const FOOT_H: f32 = 44.0;
 const UNLOCK: &str = "Enter password\u{2026}";
 /// A press moved this far is a drag or a rectangle, not a click (the explorer's DRAG_START).
 const DRAG_START: f32 = 5.0;
-
-/// The list's columns. Type shows in the archive's own window; while searching, each row's folder is in its place.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Col {
-    Name,
-    Type,
-    Folder,
-    Size,
-    Date,
-}
-
-impl Col {
-    const ALL: [Col; 5] = [Col::Name, Col::Type, Col::Folder, Col::Size, Col::Date];
-
-    fn label(self) -> &'static str {
-        match self {
-            Col::Name => "Name",
-            Col::Type => "Type",
-            Col::Folder => "Folder",
-            Col::Size => "Size",
-            Col::Date => "Date modified",
-        }
-    }
-}
 
 /// A scrollbar held: the folders', else the list's, and where in its thumb.
 struct Held {
@@ -115,7 +93,9 @@ pub(super) struct ArchiveView {
     /// What was selected before it was read again with its password: selected again then.
     keep: Vec<String>,
     /// The column the rows are sorted by, and whether the other way round. Folders stay first.
-    sort: (Col, bool),
+    sort: (ColKind, bool),
+    /// Its column titles (colheads.rs).
+    pub(super) heads: super::colheads::Heads,
     held: Option<Held>,
     /// What only its own window has: the search and the folders.
     side: window::Side,
@@ -181,6 +161,13 @@ impl ArchiveView {
         self.rows = rows;
         self.selected = self.rows.iter().enumerate().filter(|(_, i)| picked.contains(i)).map(|(r, _)| r).collect();
         self.anchor = at.and_then(|i| self.rows.iter().position(|&x| x == i));
+    }
+
+    /// Sorted by a column, or the other way round.
+    fn sort_by(&mut self, sort: (ColKind, bool)) {
+        self.sort = sort;
+        self.pending = None;
+        self.fill();
     }
 
     fn searching(&self) -> bool {
@@ -297,21 +284,34 @@ fn type_key(e: &Entry) -> String {
 }
 
 /// Folders first, then by column `sort`, then by name (as Explorer sorts).
-fn sort_rows(list: &[Entry], rows: &mut [usize], sort: (Col, bool)) {
+fn sort_rows(list: &[Entry], rows: &mut [usize], sort: (ColKind, bool)) {
     let (col, down) = sort;
-    let types: HashMap<usize, String> = if col == Col::Type { rows.iter().map(|&i| (i, crate::shellverbs::type_name(&type_key(&list[i])).to_lowercase())).collect() } else { HashMap::new() };
+    let types: HashMap<usize, String> = if col == ColKind::Type { rows.iter().map(|&i| (i, crate::shellverbs::type_name(&type_key(&list[i])).to_lowercase())).collect() } else { HashMap::new() };
     rows.sort_by(|&x, &y| {
         let (a, b) = (&list[x], &list[y]);
         let names = || natural(a.name(), b.name()).then_with(|| natural(&a.path, &b.path));
         let o = match col {
-            Col::Name => names(),
-            Col::Type => types.get(&x).cmp(&types.get(&y)),
-            Col::Folder => natural(parent(&a.path), parent(&b.path)),
-            Col::Size => a.size.cmp(&b.size),
-            Col::Date => a.mtime.cmp(&b.mtime),
+            ColKind::Extension => columns::cell_text(a, col, "").cmp(&columns::cell_text(b, col, "")),
+            ColKind::Type => types.get(&x).cmp(&types.get(&y)),
+            ColKind::Parent => natural(file_part(parent(&a.path)), file_part(parent(&b.path))),
+            ColKind::Path => natural(parent(&a.path), parent(&b.path)),
+            ColKind::Size => a.size.cmp(&b.size),
+            ColKind::Modified => a.mtime.cmp(&b.mtime),
+            _ => names(),
         };
         b.dir.cmp(&a.dir).then(if down { o.reverse() } else { o }).then_with(names)
     });
+}
+
+/// Each folder on the way to `dir`, from the archive itself ("") down to it.
+fn steps(dir: &str) -> impl Iterator<Item = String> + '_ {
+    let ends = dir.match_indices('/').map(|(i, _)| i).chain((!dir.is_empty()).then_some(dir.len()));
+    std::iter::once(String::new()).chain(ends.map(|i| dir[..i].to_string()))
+}
+
+/// The last name in a path inside an archive.
+fn file_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Names compared as Explorer does: case ignored, runs of digits by value ("2" before "10").
@@ -399,36 +399,9 @@ struct Geom {
     head: f32,
     inset: f32,
     rh: f32,
+    /// The Name column's sides, as last laid out.
     name: (f32, f32),
     icon: (f32, f32),
-    /// The columns, left to right, each with its two sides.
-    cols: Vec<(Col, f32, f32)>,
-}
-
-/// The columns across `list`: Size and, with room, Date at the right; in the archive's own window the type, or while
-/// searching the folder; the name takes the rest.
-fn columns(list: D2D_RECT_F, width: f32, own: bool, searching: bool) -> Vec<(Col, f32, f32)> {
-    let mut right = list.right;
-    let mut cols = Vec::new();
-    if width > 560.0 {
-        cols.push((Col::Date, right - 146.0, right));
-        right -= 154.0;
-    } else {
-        right -= 4.0;
-    }
-    cols.push((Col::Size, right - 100.0, right - 10.0));
-    right -= 100.0;
-    if own && searching && width > 400.0 {
-        let w = (width * 0.3).clamp(120.0, 260.0);
-        cols.push((Col::Folder, right - w, right - 8.0));
-        right -= w;
-    } else if own && width > 640.0 {
-        cols.push((Col::Type, right - 160.0, right - 8.0));
-        right -= 160.0;
-    }
-    cols.push((Col::Name, list.left, (right - 8.0).max(list.left + 80.0)));
-    cols.reverse();
-    cols
 }
 
 /// A scrollbar's thumb: its top, its height and how far what it scrolls can go. None when it all fits.
@@ -495,7 +468,8 @@ impl App {
                     locks_new: false,
                     focused,
                     keep: Vec::new(),
-                    sort: (Col::Name, false),
+                    sort: (ColKind::Name, false),
+                    heads: Default::default(),
                     held: None,
                     side: window::Side::new(own),
                 };
@@ -567,9 +541,8 @@ impl App {
         let over = self.archive.as_ref().is_some_and(|a| a.rows.len() as f32 * rh > bottom - top);
         let list = D2D_RECT_F { left: card.left + inset, top, right: card.right - inset - if over { crate::ui::SCROLL_W + 4.0 } else { 0.0 }, bottom };
         let icon = if height <= 1.0 { (24.0, 18.0) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
-        let cols = columns(list, card.right - card.left, self.archive_only, self.archive.as_ref().is_some_and(|a| a.searching()));
-        let name = (cols[0].1, cols[0].2);
-        Geom { card, list, foot, head, inset, rh, name, icon, cols }
+        let name = self.archive.as_ref().and_then(|a| a.heads.span(ColKind::Name, list.left)).unwrap_or((list.left, list.right));
+        Geom { card, list, foot, head, inset, rh, name, icon }
     }
 
     /// The row at y on the list (None past the last).
@@ -617,8 +590,7 @@ impl App {
         if !on_page {
             g.fill(rect(card.left + 1.0, hy - 0.5, card.right - card.left - 2.0, g.px()), rgb(t.divider));
         }
-        let name_x = list.left + 6.0 + geo.icon.0 + 8.0;
-        self.draw_archive_titles(g, &geo, hy + 2.0);
+        let cols = self.draw_archive_titles(g, &geo, hy + 2.0);
 
         // The rows, as the explorer draws them, the wheel's glide a step on.
         if self.archive.as_mut().is_some_and(|a| crate::motion::glide_step(&mut a.glide, &mut a.scroll)) {
@@ -677,40 +649,19 @@ impl App {
                 ui::row_line(g, row_r, ui::R_SMALL, at_cursor);
             }
             let ink = |c: u32| rgb(if selected { ui::picked_ink(c) } else { c });
-            let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
-            // The picture: its thumbnail, else Windows' icon for the type, a folder's.
-            let ib = rect(list.left + 6.0, row_r.top + (rh - geo.icon.1) / 2.0, geo.icon.0, geo.icon.1);
-            let thumb = self.archive.as_ref().unwrap().thumbs.get(&e.path).cloned();
-            let dip = if geo.icon.1 >= 32.0 { geo.icon.1.min(48.0).floor() } else { 16.0 };
-            if let Some(b) = thumb {
-                let s = unsafe { b.GetSize() };
-                let k = (geo.icon.0 / s.width.max(1.0)).min(geo.icon.1 / s.height.max(1.0));
-                let (w, h) = (s.width * k, s.height * k);
-                g.fill_round(ib, 2.0, rgb(t.field));
-                g.draw_bitmap(&b, rect(ib.left + (geo.icon.0 - w) / 2.0, ib.top + (geo.icon.1 - h) / 2.0, w, h), 1.0);
-            } else if e.dir {
-                super::explorer_view::shell_icon(g, &crate::shell_icons::Kind::Folder, ib, 1.0, lit.then_some(t.on_accent));
-            } else {
-                if !super::explorer_view::shell_icon_at(g, &super::explorer_view::file_icon_of(Path::new(e.name()), true), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
-                    g.text(&[0xE7C3], &g.fonts.body_icons, ib, ink(t.icon), Align::Center);
+            // (A dragged column is the last, over the others.)
+            for c in &cols {
+                if c.dragged {
+                    // Lifted over the others, as its title is.
+                    g.fill(rect(c.x, row_r.top, c.w, rh), gfx::rgba(theme::raised().popup, 0.92));
                 }
-            }
-            let row_y = D2D_RECT_F { top: row_r.top, bottom: row_r.bottom, left: 0.0, right: 0.0 };
-            let label = if e.encrypted { format!("{}  \u{1f512}", e.name()) } else { e.name().to_string() };
-            for &(col, left, right) in &geo.cols {
-                let r = D2D_RECT_F { left, right, ..row_y };
-                let quiet = ink(t.placeholder);
-                match col {
-                    Col::Name => g.text(&wide(&label), &g.fonts.body, D2D_RECT_F { left: name_x, ..r }, ink(t.text), Align::Left),
-                    Col::Type => g.text(&wide(&crate::shellverbs::type_name(&type_key(&e))), &g.fonts.body, r, quiet, Align::Left),
-                    Col::Folder => {
-                        let at = parent(&e.path);
-                        g.text(&wide(&if at.is_empty() { archive_name.clone() } else { at.replace('/', "\\") }), &g.fonts.body, r, quiet, Align::Left);
-                    }
-                    Col::Size if e.dir => {}
-                    Col::Size => g.text_tabular(&wide(&format_bytes(e.size as u64)), &g.fonts.body, r, quiet, Align::Right),
-                    Col::Date => g.text_tabular(&wide(&date_text(e.mtime)), &g.fonts.body, r, quiet, Align::Left),
+                if c.kind == ColKind::Name {
+                    self.draw_archive_name(g, c, row_r, geo.icon, &e, ink(t.text), ink(t.icon), lit);
+                    continue;
                 }
+                let text = columns::cell_text(&e, c.kind, &archive_name);
+                let align = if c.kind.right_aligned() { Align::Right } else { Align::Left };
+                g.text_tabular(&wide(&text), &g.fonts.body, super::colheads::cell_rect(c, row_r.top, rh), ink(t.placeholder), align);
             }
         }
         // The selection rectangle, inside the list.
@@ -789,6 +740,36 @@ impl App {
         }
     }
 
+    /// A row's name: its picture, then what it's called, in the Name column `c`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_archive_name(&mut self, g: &Gfx, c: &super::colheads::ColDraw, row_r: D2D_RECT_F, icon: (f32, f32), e: &Entry, ink: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, glyph: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, lit: bool) {
+        let t = theme::t();
+        let rh = row_r.bottom - row_r.top;
+        let fade: f32 = if e.encrypted { 0.45 } else { 1.0 };
+        // The picture: its thumbnail, else Windows' icon for the type, a folder's. (Cut off with the column.)
+        g.push_clip(D2D_RECT_F { left: c.x, right: c.x + c.w, ..row_r });
+        let ib = rect(c.x + 6.0, row_r.top + (rh - icon.1) / 2.0, icon.0, icon.1);
+        let thumb = self.archive.as_ref().unwrap().thumbs.get(&e.path).cloned();
+        let dip = if icon.1 >= 32.0 { icon.1.min(48.0).floor() } else { 16.0 };
+        if let Some(b) = thumb {
+            let s = unsafe { b.GetSize() };
+            let k = (icon.0 / s.width.max(1.0)).min(icon.1 / s.height.max(1.0));
+            let (w, h) = (s.width * k, s.height * k);
+            g.fill_round(ib, 2.0, rgb(t.field));
+            g.draw_bitmap(&b, rect(ib.left + (icon.0 - w) / 2.0, ib.top + (icon.1 - h) / 2.0, w, h), 1.0);
+        } else if e.dir {
+            super::explorer_view::shell_icon(g, &crate::shell_icons::Kind::Folder, ib, 1.0, lit.then_some(t.on_accent));
+        } else {
+            if !super::explorer_view::shell_icon_at(g, &super::explorer_view::file_icon_of(Path::new(e.name()), true), ib, dip, fade.max(0.8), lit.then_some(t.on_accent)) {
+                g.text(&[0xE7C3], &g.fonts.body_icons, ib, glyph, Align::Center);
+            }
+        }
+        let label = if e.encrypted { format!("{}  \u{1f512}", e.name()) } else { e.name().to_string() };
+        let name_x = ib.right + 8.0;
+        g.text(&wide(&label), &g.fonts.body, rect(name_x, row_r.top, (c.x + c.w - 8.0 - name_x).max(0.0), rh), ink, Align::Left);
+        g.pop_clip();
+    }
+
     /// A scrollbar down `track` for `total` of rows, when they don't all fit.
     fn draw_archive_scrollbar(&mut self, g: &Gfx, tree: bool, track: D2D_RECT_F, total: f32, scroll: f32) {
         let Some((ty, h, _)) = thumb(track.top, track.bottom - track.top, total, scroll) else { return };
@@ -823,15 +804,10 @@ impl App {
         let mut x = card.left + geo.inset;
         for (id, glyph, on) in [(Hit::ArchiveBack, 0xE72Bu16, can_back), (Hit::ArchiveForward, 0xE72A, can_fwd), (Hit::ArchiveUp, 0xE74A, can_up)] {
             let r = rect(x, by, BTN, BTN);
-            if on {
-                self.hits.add(id, r);
-            }
-            let st = self.state(id, on);
-            let fg = ui::quiet_frame(g, r, ui::Kind::Standard, &st);
-            g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
+            self.nav_button(g, r, id, glyph, on, false);
             x += BTN + 2.0;
         }
-        x += 6.0;
+        x += 4.0;
         let all_label = if nsel > 0 { format!("Extract {nsel} item{}", if nsel == 1 { "" } else { "s" }) } else { "Extract all".to_string() };
         let to_label = "Extract to\u{2026}";
         let w_all = g.measure(&wide(&all_label), &g.fonts.body).ceil() + 28.0;
@@ -860,92 +836,84 @@ impl App {
         if let Some(r) = unlock {
             left = r.left;
         }
-        self.draw_archive_crumbs(g, x, left - 12.0, by, BTN);
+        self.draw_archive_crumbs(g, rect(x, by, left - 12.0 - x, BTN));
         unlock
     }
 
-    /// Where in the archive, from `x` to `right`: its name and each folder down, a click going there. Too long for the
-    /// room, the first ones are an ellipsis, which goes to the folder above those showing.
-    fn draw_archive_crumbs(&mut self, g: &Gfx, mut x: f32, right: f32, y: f32, h: f32) {
+    /// Where in the archive, across `area`, as the explorer's breadcrumbs: its name and each folder down. A click on one
+    /// goes there, on the chevron after it lists the folders in it; too long for the room, the first ones are an
+    /// ellipsis, which lists those.
+    fn draw_archive_crumbs(&mut self, g: &Gfx, area: D2D_RECT_F) {
+        use super::explorer_view::{CHEVRON, CrumbRow, crumb_chip, lay_crumbs};
         let t = theme::t();
-        let Some(a) = self.archive.as_ref() else { return };
+        let Some(a) = self.archive.as_mut().filter(|_| area.right > area.left) else { return };
         // (Over a search's rows, the folder showing before can be gone back to.)
         let searching = a.searching();
-        let mut parts = vec![file_name(&a.path)];
-        parts.extend(a.dir.split('/').filter(|s| !s.is_empty()).map(str::to_string));
-        let widths: Vec<f32> = parts.iter().map(|p| g.measure(&wide(p), &g.fonts.body).ceil() + 14.0).collect();
-        let n = parts.len();
-        let mut first = 0;
-        while first + 1 < n && widths[first..].iter().sum::<f32>() + (n - 1 - first) as f32 * 14.0 + if first > 0 { 42.0 } else { 0.0 } > right - x {
-            first += 1;
+        let top = file_name(&a.path);
+        let names: Vec<String> = steps(&a.dir).map(|p| if p.is_empty() { top.clone() } else { file_part(&p).to_string() }).collect();
+        let CrumbRow { from, more_w, laid } = lay_crumbs(g, &names, area);
+        a.side.folded = from;
+        let (y, h) = (area.top, area.bottom - area.top);
+        let open = match &self.menu {
+            Some((menus::MenuKind::ArchiveCrumbs(button, _), _)) => Some(*button),
+            _ => None,
+        };
+        if from > 0 {
+            let r = rect(area.left, y, more_w, h);
+            self.hits.add(Hit::ArchiveCrumbMore, D2D_RECT_F { right: r.right + CHEVRON, ..crumb_chip(r) });
+            let st = self.state(Hit::ArchiveCrumbMore, true);
+            let fg = ui::crumb_frame(g, crumb_chip(r), &st, open == Some(Hit::ArchiveCrumbMore), rgb(t.label));
+            g.text(&wide("\u{2026}"), &g.fonts.body, r, fg, Align::Center);
+            g.text(&[0xE76C], &g.fonts.caption_icons, rect(r.right, y, CHEVRON, h), rgb(t.placeholder), Align::Center);
         }
-        let shown = (first > 0).then(|| (first - 1, "\u{2026}".to_string(), 28.0)).into_iter().chain((first..n).map(|i| (i, parts[i].clone(), widths[i])));
-        for (i, text, w) in shown.collect::<Vec<_>>() {
-            if x >= right {
-                break;
-            }
-            let last = i + 1 == n;
-            let w = w.min(right - x);
-            let r = rect(x, y, w, h);
+        for (j, (r, name)) in laid.iter().enumerate() {
+            let (i, last) = ((from + j) as u32, from + j + 1 == names.len());
+            let mut fg = rgb(t.text);
             if !last || searching {
-                self.hits.add(Hit::ArchiveCrumb(i as u32), r);
-                let st = self.state(Hit::ArchiveCrumb(i as u32), true);
-                ui::quiet_frame(g, D2D_RECT_F { top: y + (h - BTN) / 2.0, bottom: y + (h + BTN) / 2.0, ..r }, ui::Kind::Standard, &st);
-            }
-            g.text(&wide(&text), &g.fonts.body, rect(x + 7.0, y, (w - 14.0).max(0.0), h), rgb(if last { t.text } else { t.label }), Align::Left);
-            x += w;
-            if !last {
-                g.text(&[0xE76C], &g.fonts.small_icons, rect(x, y, 14.0, h), rgb(t.placeholder), Align::Center);
-                x += 14.0;
-            }
-        }
-    }
-
-    /// The column titles at `y`, as the explorer's: a click sorts by one, and again turns it round.
-    fn draw_archive_titles(&mut self, g: &Gfx, geo: &Geom, y: f32) {
-        let t = theme::t();
-        // (Nothing to head when it can't be read.)
-        let Some(a) = self.archive.as_ref().filter(|a| !matches!(a.entries, Some(Err(_)))) else { return };
-        let (sort, ready) = (a.sort, a.list().is_some());
-        for (i, &(col, left, right)) in geo.cols.iter().enumerate() {
-            // (Left of a name, the icons': the title starts where they do.)
-            let left = if i == 0 { left + 8.0 } else { left };
-            let id = Hit::ArchiveCol(col as u8);
-            let label = wide(col.label());
-            let sorted = ready && sort.0 == col;
-            let w = g.measure(&label, &g.fonts.body).ceil();
-            let arrow = if sorted { 16.0 } else { 0.0 };
-            let at = if col == Col::Size { right - w - arrow } else { left };
-            let pill = D2D_RECT_F { left: at - 6.0, right: (at + w + arrow + 6.0).min(right + 6.0), top: y + 2.0, bottom: y + COLS_H - 2.0 };
-            let mut ink = if sorted { t.label } else { t.placeholder };
-            if ready {
-                self.hits.add(id, pill);
+                let id = Hit::ArchiveCrumb(i);
+                self.hits.add(id, crumb_chip(*r));
                 let st = self.state(id, true);
-                if st.hover > 0.0 {
-                    g.fill_round(pill, ui::R_SMALL, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: st.hover, ..ui::hover_tint() });
-                }
-                if st.pressed {
-                    g.fill_round(pill, ui::R_SMALL, ui::pressed_fill());
-                }
-                if st.hover > 0.0 {
-                    ink = t.text;
-                }
+                fg = ui::crumb_frame(g, crumb_chip(*r), &st, false, rgb(if last { t.text } else { t.label }));
             }
-            g.text(&label, &g.fonts.body, D2D_RECT_F { left: at, right: (at + w + 1.0).min(right + 1.0), top: y, bottom: y + COLS_H }, rgb(ink), Align::Left);
-            if sorted {
-                g.text(&[if sort.1 { 0xE74B } else { 0xE74A }], &g.fonts.small_icons, rect(at + w + 3.0, y, 12.0, COLS_H), rgb(ink), Align::Center);
+            g.text(&wide(name), &g.fonts.body, *r, fg, Align::Center);
+            if !last {
+                let id = Hit::ArchiveCrumbChevron(i);
+                let cr = rect(r.right, y + 4.0, CHEVRON, h - 8.0);
+                self.hits.add(id, crumb_chip(rect(r.right, y, CHEVRON, h)));
+                let st = self.state(id, true);
+                let fg = ui::crumb_frame(g, cr, &st, false, rgb(t.placeholder));
+                g.text(&[if open == Some(id) { 0xE70D } else { 0xE76C }], &g.fonts.caption_icons, cr, fg, Align::Center);
             }
         }
     }
 
-    /// A column title clicked: sorted by it, or the other way round.
-    pub(super) fn archive_sort(&mut self, col: u8) {
-        let Some(a) = self.archive.as_mut() else { return };
-        let Some(&col) = Col::ALL.get(col as usize) else { return };
-        a.sort = if a.sort.0 == col { (col, !a.sort.1) } else { (col, matches!(col, Col::Size | Col::Date)) };
-        a.pending = None;
-        a.fill();
-        self.invalidate();
+    /// The column titles at `y`, the explorer's (colheads.rs), and where each column is.
+    fn draw_archive_titles(&mut self, g: &Gfx, geo: &Geom, y: f32) -> Vec<super::colheads::ColDraw> {
+        let all = self.archive_cols();
+        let list = geo.list;
+        // (Nothing to head when it can't be read.)
+        let Some(a) = self.archive.as_mut().filter(|a| a.list().is_some()) else { return Vec::new() };
+        let sort = a.sort;
+        let (cols, slot, moving) = a.heads.layout(&all, list.left, list.right - list.left - 2.0);
+        // (A name's title starts where the icons do.)
+        let inset = if geo.icon.1 <= 18.0 { (geo.icon.0 - 16.0) / 2.0 } else { 0.0 };
+        let heads = super::colheads::HeadRow {
+            archive: true,
+            y,
+            bottom: list.bottom,
+            slot,
+            name_x: &|c| c.x + 6.0 + inset,
+            sorted: &|c| (sort.0 == c).then_some(sort.1),
+            label: &|c| c.label(),
+        };
+        // (One held past the end stays on the card.)
+        g.push_clip(D2D_RECT_F { left: geo.card.left - 4.0, right: geo.card.right + 4.0, top: y - 4.0, bottom: list.bottom + 1.0 });
+        self.draw_heads(g, &cols, &heads);
+        g.pop_clip();
+        if moving {
+            self.invalidate();
+        }
+        cols
     }
 
     /// What's selected and what it holds, each with how soon a narrow status row gives it up (the higher the sooner).
@@ -1747,7 +1715,8 @@ mod tests {
             locks_new: false,
             focused: true,
             keep: Vec::new(),
-            sort: (Col::Name, false),
+            sort: (ColKind::Name, false),
+                    heads: Default::default(),
             held: None,
             side,
         }
@@ -1764,11 +1733,11 @@ mod tests {
         assert_eq!(names(&a), ["Garden", "Photos", "a.zip", "b.txt"]);
         a.selected = [3].into();
         a.anchor = Some(3);
-        a.sort = (Col::Size, false);
+        a.sort = (ColKind::Size, false);
         a.fill();
         assert_eq!(names(&a), ["Garden", "Photos", "b.txt", "a.zip"]);
         assert_eq!((a.selected.iter().copied().collect::<Vec<_>>(), a.anchor), (vec![2], Some(2)));
-        a.sort = (Col::Date, true);
+        a.sort = (ColKind::Modified, true);
         a.fill();
         assert_eq!(names(&a), ["Photos", "Garden", "a.zip", "b.txt"]);
     }

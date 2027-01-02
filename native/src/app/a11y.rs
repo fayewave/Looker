@@ -445,6 +445,7 @@ impl App {
             | Hit::ArchiveCard
             | Hit::ArchiveList
             | Hit::ArchiveScroll(_)
+            | Hit::ArchiveColEdge(_)
             | Hit::ArchiveTree
             | Hit::ArchiveTreeGrip
             | Hit::AudioScroll
@@ -480,6 +481,10 @@ impl App {
             Hit::ArchiveFind => Info::edit("Search this archive", self.archive_find_text()),
             Hit::ArchiveTool(i) => Info::button(self.archive_tool_name(i)),
             Hit::ArchiveSetPassword => Info::button("Set password"),
+            Hit::ArchiveRefresh => Info::button("Refresh"),
+            Hit::ArchiveHistory => Info::button("Recent folders"),
+            Hit::ArchiveCrumbMore => Info::button("Folders above"),
+            Hit::ArchiveCrumbChevron(_) => Info::button("Folders in here"),
             Hit::ArchiveAddTo(folder) => Info::button(if folder { "Add folder" } else { "Add files" }),
             Hit::ArchiveWindow => Info::button("Open in archive window"),
             Hit::ArchiveBranch(_) => Info::item(UIA_TreeItemControlTypeId, inside(), false),

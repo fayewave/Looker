@@ -777,10 +777,15 @@ impl App {
             return;
         }
         // The column header menu's column and date ticks: it stays open, its submenu out (VEIL Transient's).
-        if let (Some((MenuKind::Columns(col), _)), Action::ColToggle(_) | Action::DateOption(_) | Action::CloudIcons) = (&self.menu, action) {
-            let col = *col;
-            self.run_explorer_action(action, MenuKind::Columns(col));
-            let entries = self.column_entries(col);
+        if let (Some((kind @ (MenuKind::Columns(col) | MenuKind::ArchiveColumns(col)), _)), Action::ColToggle(_) | Action::DateOption(_) | Action::CloudIcons) = (&self.menu, action) {
+            let (col, archive) = (*col, matches!(kind, MenuKind::ArchiveColumns(_)));
+            let entries = if archive {
+                self.archive_column_action(action, col);
+                self.archive_column_entries(col)
+            } else {
+                self.run_explorer_action(action, MenuKind::Columns(col));
+                self.column_entries(col)
+            };
             let entries = self.menu_rows(entries);
             if let Some((_, m)) = self.menu.as_mut() {
                 if let Some((i, sub)) = m.sub.as_mut() {
@@ -823,6 +828,19 @@ impl App {
                 }
             }
             Some(MenuKind::Archive | MenuKind::ArchiveAdd) => self.archive_action(action),
+            Some(MenuKind::ArchiveHistory) => {
+                if let Action::HistoryJump(i) = action {
+                    self.archive_history_jump(i);
+                }
+            }
+            Some(MenuKind::ArchiveCrumbs(_, folders)) => {
+                if let Action::Crumb(i) = action {
+                    if let Some(dir) = folders.into_iter().nth(i) {
+                        self.archive_go(dir);
+                    }
+                }
+            }
+            Some(MenuKind::ArchiveColumns(k)) => self.archive_column_action(action, k),
             Some(MenuKind::Info(i)) => self.info_action(action, i),
             Some(MenuKind::InfoAdd) => {
                 if let Action::InfoAddField(f) = action {
@@ -1006,6 +1024,9 @@ pub(super) enum MenuKind {
     /// An archive's rows or list, and its window's Add.
     Archive,
     ArchiveAdd,
+    /// The folders visited in an archive; the folders one of its path's drop-downs lists.
+    ArchiveHistory,
+    ArchiveCrumbs(Hit, Vec<String>),
     Sort,
     /// The toolbar's ⋯: the right-click menu without what the toolbar already has.
     More,
@@ -1023,6 +1044,8 @@ pub(super) enum MenuKind {
     History,
     /// A column header's menu (its own column, wherever it is by now).
     Columns(crate::explorer::ColKind),
+    /// An archive's.
+    ArchiveColumns(crate::explorer::ColKind),
     /// Column view's edge menu, for the column at this index.
     ColumnEdge(usize),
     /// An explorer tab's menu, for the tab at this index.

@@ -763,6 +763,27 @@ impl ColKind {
     }
 }
 
+/// The columns an archive's list can have, under the explorer's headings: what an archive keeps of its files without
+/// taking them out.
+pub const ARCHIVE_COLUMNS: [(&str, &[ColKind]); 2] = [
+    ("Standard", &[ColKind::Name, ColKind::Extension, ColKind::Type, ColKind::Size, ColKind::Parent, ColKind::Path]),
+    ("Date and Time", &[ColKind::Modified]),
+];
+
+impl ColKind {
+    /// An archive's columns until they're changed.
+    pub fn archive_defaults() -> Vec<(ColKind, f32)> {
+        [ColKind::Name, ColKind::Type, ColKind::Size, ColKind::Modified].map(|c| (c, if c == ColKind::Type { 140.0 } else if c == ColKind::Name { 0.0 } else { c.default_width() })).to_vec()
+    }
+
+    /// The settings' list of an archive's columns, without any it can't have.
+    pub fn parse_archive(s: &str) -> Vec<(ColKind, f32)> {
+        let mut out = ColKind::parse_list(s);
+        out.retain(|(c, _)| ARCHIVE_COLUMNS.iter().any(|g| g.1.contains(c)));
+        out
+    }
+}
+
 /// Where folders go among the files (VEIL Transient's folders/files toggle).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Group {

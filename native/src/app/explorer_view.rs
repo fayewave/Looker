@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use super::explorer::{EField, FOLDER_TINT, Meta, SideTarget};
 use super::explorer_tree::{ARROW_GAP, ARROW_ROOM, INDENT};
+use super::colheads::{HEADER, HeadRow, cell_rect};
 use super::*;
 use super::explorer::LOADING_MS;
 use super::explorer::SlotOf;
@@ -20,14 +21,14 @@ use crate::motion::Ease;
 use crate::shell_icons;
 
 pub(super) fn row_h() -> f32 { crate::gfx::row(26.0) }
-const NAV: f32 = 28.0;
+pub(super) const NAV: f32 = 28.0;
 /// The nav rows' height under a pane's tab strip: the crumbs' row and the floating command bar (`draw_nav`).
 pub(super) const NAV_ROWS: f32 = CRUMB_TOP + NAV + CRUMB_FOOT + BAR_H;
 /// The room over and under the crumbs' row (were 6 and 4, "a tad larger").
-const CRUMB_TOP: f32 = 9.0;
-const CRUMB_FOOT: f32 = 7.0;
+pub(super) const CRUMB_TOP: f32 = 9.0;
+pub(super) const CRUMB_FOOT: f32 = 7.0;
 /// How much taller than the crumbs' row their text box is, over and under it ("larger").
-const CRUMB_BOX_GROW: f32 = 3.0;
+pub(super) const CRUMB_BOX_GROW: f32 = 3.0;
 /// The tab strip's height (VEIL Transient's).
 const STRIP_H: f32 = super::tabstrip::STRIP_H;
 /// The sidebar column's width range (its width is the user's, `Settings::sidebar_width`).
@@ -41,18 +42,17 @@ pub(super) const FLY_MAX: f32 = 640.0;
 pub(super) const RAIL_W: f32 = 44.0;
 pub(super) const RAIL_SNAP: f32 = 60.0;
 const LIST_MIN: f32 = 300.0;
-const HEADER: f32 = 26.0;
 pub(super) const FILTER_H: f32 = 28.0;
 /// Where the filter's text starts in its box (after the search glyph); the caret maths uses it too
 /// (`filter_text_rect`).
 pub(super) const FILTER_TEXT_X: f32 = 25.0;
 /// The filter box at the command row's right: its width, its narrowest before it shrinks to the magnifier's
 /// square, and the gap between it and the command bar.
-const FILTER_W: f32 = 220.0;
-const FILTER_MIN: f32 = 84.0;
+pub(super) const FILTER_W: f32 = 220.0;
+pub(super) const FILTER_MIN: f32 = 84.0;
 /// How far down its side the Inspector's edge fades in from the command bar.
 pub(super) const EDGE_FADE: f32 = 72.0;
-const FILTER_GAP: f32 = 8.0;
+pub(super) const FILTER_GAP: f32 = 8.0;
 /// From the top of the tabs' row to a tab's.
 pub(super) const TAB_TOP: f32 = 4.0;
 
@@ -97,9 +97,9 @@ pub(super) fn filter_text_rect(fr: D2D_RECT_F) -> D2D_RECT_F {
 /// box and the counts in a rounded bar of their own, `BAR_PAD` round the box, `BAR_MARGIN` off the card's edges.
 pub(super) const BAR_PAD: f32 = 5.0;
 /// Their corners: their buttons' own and the room round those, so the two curves run side by side.
-const BAR_R: f32 = ui::R_SMALL + BAR_PAD;
+pub(super) const BAR_R: f32 = ui::R_SMALL + BAR_PAD;
 pub(super) const BAR_MARGIN: f32 = 8.0;
-const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
+pub(super) const BAR_H: f32 = FILTER_H + 2.0 * BAR_PAD;
 /// The Inspector's floating bar beside the counts': its button, and the arrow that picks its side.
 const INSPECTOR_ARROW_W: f32 = 18.0;
 /// The rows' blur under a bar floating over them, and how much of the pane's colour lies over it (0.45 until
@@ -342,20 +342,6 @@ fn draw_sync_icon(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f
     g.text(&[glyph], &g.fonts.small_icons, r, gfx::rgba(colour, alpha), Align::Center);
 }
 
-/// A column as drawn this frame (eased, or following the pointer while it's dragged).
-#[derive(Clone, Copy)]
-struct ColDraw {
-    idx: usize,
-    kind: ColKind,
-    x: f32,
-    w: f32,
-    dragged: bool,
-}
-
-/// Name's narrowest while there's room: past it every column shrinks together, and an edge drag stops there too (it
-/// let Name go to 120, so a drag past 160 made the last column vanish).
-pub(super) const NAME_MIN: f32 = 160.0;
-
 /// The command row's buttons (`Hit::ExplorerCommand` by place): New (opens a menu), Cut, Copy, Paste, Rename, Share,
 /// Delete. New has an arrow; all have their names (`CMD_NAMES`) while there's room, else they're icons.
 pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE72D, 0xE74D];
@@ -363,10 +349,10 @@ pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0
 const CMD_NAMES: [&str; 7] = ["New", "Cut", "Copy", "Paste", "Rename", "Share", "Delete"];
 
 /// The room at a labelled command's right for its arrow.
-const CMD_ARROW: f32 = 24.0;
+pub(super) const CMD_ARROW: f32 = 24.0;
 
 /// The Sort and View buttons without their labels: the icon and the arrow.
-const DROP_W: f32 = 44.0;
+pub(super) const DROP_W: f32 = 44.0;
 
 /// A sidebar section's icon in the middle of `r`: its glyph, or a colour tag's section its colour as a dot.
 fn section_icon(g: &Gfx, glyph: u16, tint: Option<u32>, font: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, r: D2D_RECT_F, ink: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
@@ -376,87 +362,104 @@ fn section_icon(g: &Gfx, glyph: u16, tint: Option<u32>, font: &windows::Win32::G
     }
 }
 
+/// A bar of the command row: the pane's surface, its shadow and edge.
+pub(super) fn bar_surface(g: &Gfx, bar: D2D_RECT_F) {
+    let t = theme::t();
+    ui::shadow_faded(g, bar, BAR_R, cmd_row_shadow());
+    ui::surface(g, bar, BAR_R, rgb(t.pane), theme::glass_pane());
+    g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
+}
+
+/// The search box at its end: one of its bars, with a ghost wash under the pointer, lifted while it has the keys
+/// (`lit`), a ring while there's text in it and it hasn't (`active`).
+pub(super) fn filter_surface(g: &Gfx, fr: D2D_RECT_F, hover: f32, lit: f32, active: f32) {
+    let t = theme::t();
+    bar_surface(g, fr);
+    let wash = hover * (1.0 - lit) * 0.5;
+    if wash > 0.0 {
+        g.fill_round(fr, BAR_R, ui::ghost_fill(t, wash));
+    }
+    ui::lift(g, fr, BAR_R, t, lit);
+    ui::field_ring(g, fr, BAR_R, active * (1.0 - lit) * 0.6);
+}
+
+/// Its magnifier, in the middle of its square end.
+pub(super) fn filter_glyph(g: &Gfx, fr: D2D_RECT_F) {
+    g.text(&[0xE721], &g.fonts.icons, rect(fr.left, fr.top, BAR_H, fr.bottom - fr.top), rgb(theme::t().text), Align::Center);
+}
+
+/// Its hint while it's empty: a step dimmer than other placeholders, toward the surface's own colour.
+pub(super) fn filter_hint(g: &Gfx, fr: D2D_RECT_F, room: f32, text: &str) {
+    let t = theme::t();
+    g.text(&wide(text), &g.fonts.body, rect(fr.left + FILTER_TEXT_X + 9.0, fr.top, room, fr.bottom - fr.top), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
+}
+
 /// How wide a labelled button is: its label from 28 in, then the arrow.
-fn cmd_w(g: &Gfx, label: &str) -> f32 {
+pub(super) fn cmd_w(g: &Gfx, label: &str) -> f32 {
     28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW
+}
+
+/// The same without an arrow.
+pub(super) fn plain_w(g: &Gfx, label: &str) -> f32 {
+    cmd_w(g, label) - (CMD_ARROW - 8.0)
 }
 
 /// How wide command `i` is with its name.
 fn named_w(g: &Gfx, i: usize) -> f32 {
-    cmd_w(g, CMD_NAMES[i]) - if i == 0 { 0.0 } else { CMD_ARROW - 8.0 }
+    if i == 0 { cmd_w(g, CMD_NAMES[0]) } else { plain_w(g, CMD_NAMES[i]) }
+}
+
+/// Round a crumb's name, and the chevron after each.
+const CRUMB_PAD: f32 = 6.0;
+pub(super) const CHEVRON: f32 = 16.0;
+
+/// A breadcrumb row laid out: the first crumb that shows, how wide the ellipsis standing for those before it is, and
+/// each one's rect and name.
+pub(super) struct CrumbRow {
+    pub from: usize,
+    pub more_w: f32,
+    pub laid: Vec<(D2D_RECT_F, String)>,
+}
+
+/// The crumbs `names` across `area`, the first ones folded away when they don't all fit.
+pub(super) fn lay_crumbs(g: &Gfx, names: &[String], area: D2D_RECT_F) -> CrumbRow {
+    // A long folder name loses its middle, so its start and its end both show.
+    const MAX_NAME: f32 = 180.0;
+    let (x0, x1) = (area.left, area.right);
+    let names: Vec<String> = names.iter().map(|n| middle_fit(g, n, MAX_NAME)).collect();
+    let widths: Vec<f32> = names.iter().map(|n| g.measure(&wide(n), &g.fonts.body) + 2.0 + 2.0 * CRUMB_PAD).collect();
+    let more_w = g.measure(&wide("\u{2026}"), &g.fonts.body) + 2.0 + 2.0 * CRUMB_PAD;
+    let avail = (x1 - x0).max(0.0);
+    let total = |from: usize, ellipsis: bool| -> f32 {
+        let mut t: f32 = widths[from..].iter().sum::<f32>() + CHEVRON * (names.len() - from - 1) as f32;
+        if ellipsis {
+            t += more_w + CHEVRON;
+        }
+        t
+    };
+    let mut from = 0;
+    while from + 1 < names.len() && total(from, from > 0) > avail {
+        from += 1;
+    }
+    let mut x = x0 + if from > 0 { more_w + CHEVRON } else { 0.0 };
+    let mut laid: Vec<(D2D_RECT_F, String)> = Vec::new();
+    for i in from..names.len() {
+        let last = i + 1 == names.len();
+        let w = if last { widths[i].min((x1 - x).max(0.0)) } else { widths[i] };
+        // The last one squeezed by the row's end: shortened in the middle too, to what's left.
+        let name = if last && w < widths[i] { middle_fit(g, &names[i], (w - 2.0 - 2.0 * CRUMB_PAD).max(0.0)) } else { names[i].clone() };
+        laid.push((rect(x, area.top, w, area.bottom - area.top), name));
+        x += w + CHEVRON;
+    }
+    CrumbRow { from, more_w, laid }
+}
+
+/// A breadcrumb's highlight: over and under it in the row.
+pub(super) fn crumb_chip(r: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { top: r.top - CRUMB_BOX_GROW, bottom: r.bottom + CRUMB_BOX_GROW, ..r }
 }
 
 impl App {
-    /// Every column, in the user's order, Name taking what the others leave. Once that would leave Name under
-    /// `NAME_MIN`, all of them (Name at `NAME_MIN`) scale down together to fit `avail`, however narrow: none is
-    /// hidden (2026-11-17; they used to drop off the end). The scale is kept in `col_scale` for edge drags.
-    /// While a header is dragged it follows the pointer and the others close round the slot it would land in;
-    /// columns ease to their places while they're moving. Returns them (the dragged one last), its slot, and
-    /// whether any is still moving.
-    fn col_layout(&mut self, left: f32, avail: f32) -> (Vec<ColDraw>, Option<(f32, f32)>, bool) {
-        let cols = self.explorer.look.columns.clone();
-        let shown: Vec<usize> = (0..cols.len()).collect();
-        let others: f32 = cols.iter().filter(|c| c.0 != ColKind::Name).map(|c| c.1).sum();
-        let has_name = cols.iter().any(|c| c.0 == ColKind::Name);
-        let natural = others + if has_name { NAME_MIN } else { 0.0 };
-        let scale = if natural > avail && natural > 0.0 { (avail.max(0.0) / natural).min(1.0) } else { 1.0 };
-        self.explorer.col_scale = scale;
-        let name_w = if scale < 1.0 { NAME_MIN * scale } else { avail - others };
-        let width = |i: usize| if cols[i].0 == ColKind::Name { name_w } else { cols[i].1 * scale };
-        self.explorer.col_shown = shown.iter().map(|&i| (i, cols[i].0, width(i))).collect();
-
-        // A dragged header: the others in order, and where its middle falls among them.
-        let drag = self.explorer.header_drag.as_ref().filter(|d| d.active && shown.contains(&d.idx)).map(|d| (d.idx, d.x - d.grab));
-        let mut order = shown.clone();
-        if let Some((di, fx)) = drag {
-            let rest: Vec<usize> = shown.iter().copied().filter(|&i| i != di).collect();
-            let centre = fx + width(di) / 2.0;
-            let mut x = left;
-            let mut insert = 0;
-            for &i in &rest {
-                if x + width(i) / 2.0 < centre {
-                    insert += 1;
-                }
-                x += width(i);
-            }
-            if let Some(d) = &mut self.explorer.header_drag {
-                d.insert = insert;
-            }
-            order = rest;
-            order.insert(insert.min(order.len()), di);
-        }
-
-        let now = Instant::now();
-        let animate = crate::motion::enabled() && now < self.explorer.col_anim_until;
-        let mut out = Vec::new();
-        let mut dragged = None;
-        let mut slot = None;
-        let mut moving = false;
-        let mut x = left;
-        for i in order {
-            let (k, w) = (cols[i].0, width(i));
-            if let Some((di, fx)) = drag.filter(|&(di, _)| di == i) {
-                slot = Some((x, w));
-                // From here it eases into its slot when it's let go.
-                self.explorer.col_pos.insert(k, crate::motion::Ease::at([fx, w]));
-                dragged = Some(ColDraw { idx: di, kind: k, x: fx, w, dragged: true });
-            } else {
-                let e = self.explorer.col_pos.entry(k).or_insert_with(|| crate::motion::Ease::at([x, w]));
-                if animate {
-                    e.set([x, w], now);
-                } else {
-                    *e = crate::motion::Ease::at([x, w]);
-                }
-                moving |= e.moving(now);
-                let v = e.value(now);
-                out.push(ColDraw { idx: i, kind: k, x: v[0], w: v[1], dragged: false });
-            }
-            x += w;
-        }
-        out.extend(dragged);
-        (out, slot, moving || drag.is_some())
-    }
-
     pub(super) fn draw_explorer(&mut self, g: &Gfx) -> bool {
         self.explorer.title_right = None;
         if self.slides.explorer.value() <= 0.0 {
@@ -866,9 +869,29 @@ impl App {
         g.text(&[glyph], font, r, fg, Align::Center);
     }
 
+    /// A button of the command bar with its name beside its icon.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn named_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, kind: ui::Kind) {
+        self.hits.add(id, r);
+        let st = self.state(id, enabled);
+        let fg = ui::bar_button(g, r, kind, &st);
+        // (In the middle of one that's wider than its name.)
+        let x = g.snap(r.left + ((r.right - r.left - plain_w(g, label)) / 2.0).max(0.0));
+        g.text(&[glyph], &g.fonts.body_icons, rect(x + 6.0, r.top, 18.0, NAV), fg, Align::Center);
+        g.text(&wide(label), &g.fonts.body, rect(x + 28.0, r.top, (r.right - x - 28.0).max(0.0), NAV), fg, Align::Left);
+    }
+
+    /// History's arrow, beside the row's buttons.
+    pub(super) fn history_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, enabled: bool, open: bool) {
+        self.hits.add(id, r);
+        let st = self.state(id, enabled);
+        let fg = ui::button_frame(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
+        g.text(&[0xE70D], &g.fonts.body_icons, r, fg, Align::Center);
+    }
+
     /// A button of the command bar that opens a drop-down: its icon, its label if it has one, and an arrow.
     #[allow(clippy::too_many_arguments)]
-    fn drop_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, open: bool) {
+    pub(super) fn drop_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, open: bool) {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
         let fg = ui::bar_button(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
@@ -922,11 +945,8 @@ impl App {
             x += NAV + 2.0;
         }
         let hist = rect(x, y, 20.0, NAV);
-        self.hits.add(Hit::ExplorerHistory, hist);
-        let st = self.state(Hit::ExplorerHistory, true);
         let open = matches!(self.menu, Some((menus::MenuKind::History, _)));
-        let fg = ui::button_frame(g, hist, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[0xE70D], &g.fonts.body_icons, hist, fg, Align::Center);
+        self.history_button(g, hist, Hit::ExplorerHistory, true, open);
 
         // The crumbs, beside the buttons.
         let (cx0, cx1) = (hist.right + 6.0, main.right - 8.0);
@@ -1037,11 +1057,7 @@ impl App {
                 if i == 0 {
                     self.drop_button(g, r, id, glyph, if w > DROP_W { "New" } else { "" }, enabled, new_open);
                 } else if names {
-                    self.hits.add(id, r);
-                    let st = self.state(id, enabled);
-                    let fg = ui::bar_button(g, r, ui::Kind::Subtle, &st);
-                    g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
-                    g.text(&wide(CMD_NAMES[i]), &g.fonts.body, rect(r.left + 28.0, r.top, w - 28.0, NAV), fg, Align::Left);
+                    self.named_button(g, r, id, glyph, CMD_NAMES[i], enabled, ui::Kind::Subtle);
                 } else {
                     self.nav_button(g, r, id, glyph, enabled, false);
                 }
@@ -1067,13 +1083,10 @@ impl App {
         }
     }
 
-    /// A bar of the command row: the pane's surface, its shadow and edge, as the filter box beside it.
+    /// A bar of the command row (`bar_surface`), which the explorer's own.
     fn command_surface(&mut self, g: &Gfx, bar: D2D_RECT_F) {
-        let t = theme::t();
         self.hits.add(Hit::ExplorerCard, bar);
-        ui::shadow_faded(g, bar, BAR_R, cmd_row_shadow());
-        ui::surface(g, bar, BAR_R, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, bar, BAR_R, ui::glass_line(t.divider)));
+        bar_surface(g, bar);
     }
 
     /// The breadcrumbs in `area`: where you are is the last one, the others open their folder. A click on the last one or
@@ -1086,41 +1099,12 @@ impl App {
             return false;
         };
         let t = theme::t();
-        let (x0, x1, y, h) = (area.left, area.right, area.top, area.bottom - area.top);
+        let (x0, y, h) = (area.left, area.top, area.bottom - area.top);
         // The highlight and the text box are one size.
         let fr = D2D_RECT_F { top: area.top - CRUMB_BOX_GROW, bottom: area.bottom + CRUMB_BOX_GROW, ..area };
         let all = explorer::crumbs(&place);
-        const PAD: f32 = 6.0;
-        const CHEVRON: f32 = 16.0;
-        // A long folder name loses its middle, so its start and its end both show.
-        const MAX_NAME: f32 = 180.0;
-        let names: Vec<String> = all.iter().map(|p| middle_fit(g, &p.name(), MAX_NAME)).collect();
-        let widths: Vec<f32> = names.iter().map(|n| g.measure(&wide(n), &g.fonts.body) + 2.0 + 2.0 * PAD).collect();
-        let more_w = g.measure(&wide("\u{2026}"), &g.fonts.body) + 2.0 + 2.0 * PAD;
-        let avail = (x1 - x0).max(0.0);
-        let total = |from: usize, ellipsis: bool| -> f32 {
-            let mut t: f32 = widths[from..].iter().sum::<f32>() + CHEVRON * (all.len() - from - 1) as f32;
-            if ellipsis {
-                t += more_w + CHEVRON;
-            }
-            t
-        };
-        let mut from = 0;
-        while from + 1 < all.len() && total(from, from > 0) > avail {
-            from += 1;
-        }
+        let CrumbRow { from, more_w, laid } = lay_crumbs(g, &all.iter().map(Place::name).collect::<Vec<_>>(), area);
         self.explorer.hidden_crumbs = all[..from].to_vec();
-        // Each crumb's rect and name, those that show.
-        let mut x = x0 + if from > 0 { more_w + CHEVRON } else { 0.0 };
-        let mut laid: Vec<(D2D_RECT_F, String)> = Vec::new();
-        for i in from..all.len() {
-            let last = i + 1 == all.len();
-            let w = if last { widths[i].min((x1 - x).max(0.0)) } else { widths[i] };
-            // The last one squeezed by the row's end: shortened in the middle too, to what's left.
-            let name = if last && w < widths[i] { middle_fit(g, &names[i], (w - 2.0 - 2.0 * PAD).max(0.0)) } else { names[i].clone() };
-            laid.push((rect(x, y, w, h), name));
-            x += w + CHEVRON;
-        }
 
         let open = self.explorer.path_edit.as_ref().is_some_and(|p| p.inline);
         let now = std::time::Instant::now();
@@ -1247,7 +1231,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         }
         piece(&left_over, at(units.len()), ink(t.text, k * 2.0 - 1.0));
         let gone = if same { (1.0 - k) * (1.0 - k) } else { 1.0 - k * 1.4 };
-        let more_x = x0 + PAD + 1.0;
+        let more_x = x0 + CRUMB_PAD + 1.0;
         // Where each name in the path starts out, as a crumb: its own letters in the crumb's name ("C:" in "Local Disk (C:)").
         let text_x = |j: usize| {
             let (r, name) = &laid[j];
@@ -1357,7 +1341,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let over = rows_h > body.bottom - footer_h - (body.top + 2.0 + HEADER + 2.0);
         let list_left = body.left + BAR_MARGIN;
         let list_right = body.right - BAR_MARGIN - if over { ui::SCROLL_W + 4.0 } else { 0.0 };
-        let (cols, slot, cols_moving) = self.col_layout(list_left, list_right - list_left - 2.0);
+        let (cols, slot, cols_moving) = self.explorer.heads.layout(&self.explorer.look.columns, list_left, list_right - list_left - 2.0);
         // Folder sizes being added up again shine, new ones pop (foldersizes.rs).
         if cols.iter().any(|c| c.kind == ColKind::Size) {
             self.sync_size_fx();
@@ -1368,89 +1352,39 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let (mut size_bars, mut sizes_unasked) = (false, false);
         let mut popping = false;
 
-        // Headers: click sorts, drag moves (the others ease aside), an edge resizes, right-click customises.
         let hy = body.top + 2.0;
         let sort = self.explorer.look.sort;
         let xsort = self.explorer.look.xsort;
-        let resizing = self.explorer.col_resize.as_ref().and_then(|r| r.widths.get(r.pos).map(|&(i, _, _)| i));
         let raised = theme::raised();
-        let last_idx = cols.iter().filter(|c| !c.dragged).max_by(|a, b| a.x.total_cmp(&b.x)).map(|c| c.idx);
-        let list_bottom = body.bottom - footer_h;
-        if let Some((sx, sw)) = slot {
-            let ghost = rect(sx + 1.0, hy + 1.0, sw - 2.0, list_bottom - hy - 2.0);
-            ui::stroke(g, ghost, ui::R_SMALL, rgb(t.accent));
-        }
-        // Each header as VEIL Transient's: a box stopping 4 DIPs short of the edges either side; hovered, the hover
-        // tint with an accent outline; pressed (or its menu open), solid accent with white text. Titles all sit
-        // left, the sort arrow at the column's right edge.
         let hover_tint = ui::hover_tint();
-        let header_dragging = self.explorer.header_drag.as_ref().is_some_and(|d| d.active);
-        let rh = row_h() * self.explorer.look.height as f32;
-        let (icon_w, icon_h) = if self.explorer.look.height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
+        let height = self.explorer.look.height;
+        let rh = row_h() * height as f32;
+        let (icon_w, icon_h) = if height == 1 { (ICON_W, ICON_H) } else { ((rh - 8.0) * 4.0 / 3.0, rh - 8.0) };
         let tree = self.explorer.tree_on();
-        for c in &cols {
-            let r = rect(c.x, hy, c.w, HEADER);
-            let id = Hit::ColHeader(c.idx as u8);
-            if !c.dragged {
-                self.hits.add(id, r);
-            }
+        let bin = self.explorer.place == Some(Place::RecycleBin);
+        let heads = HeadRow {
+            archive: false,
+            y: hy,
+            bottom: body.bottom - footer_h,
+            slot,
             // Name's title starts where the icons of the rows furthest out do, past the room for folders' arrows.
-            let title_x = if c.kind == ColKind::Name {
+            name_x: &|c| {
                 let step = if tree { ARROW_ROOM.min((c.w - icon_w - 50.0).max(0.0)) } else { 0.0 };
-                c.x + 6.0 + step + if self.explorer.look.height == 1 { (icon_w - SHELL_ICON) / 2.0 } else { 0.0 }
-            } else {
-                c.x + 8.0
-            };
-            let hb = D2D_RECT_F { left: title_x - 4.0, right: r.right - 4.0, top: r.top + 3.0, bottom: r.bottom - 3.0 };
-            let lit = matches!(self.menu, Some((menus::MenuKind::Columns(k), _)) if k == c.kind);
-            let hovered = !c.dragged && !header_dragging && self.hover == Some(id);
-            let pressed = !c.dragged && !header_dragging && ((self.pressed == Some(id) && hovered) || lit);
-            if c.dragged {
-                ui::shadow(g, hb, ui::R_SMALL);
-                g.fill_round(hb, ui::R_SMALL, hover_tint);
-                ui::stroke(g, hb, ui::R_SMALL, rgb(t.accent));
-            } else if pressed {
-                ui::surface(g, hb, ui::R_SMALL, hover_tint, theme::glass_card());
-                g.fill_round(hb, ui::R_SMALL, ui::pressed_fill());
-            } else if hovered {
-                ui::surface(g, hb, ui::R_SMALL, hover_tint, theme::glass_card());
-            }
-            let sorted = match xsort {
-                Some((k, d)) => (k == c.kind).then_some(d),
-                None => (c.kind.shared_sort() == Some(sort.field)).then_some(sort.descending),
-            };
-            let colour = rgb(if pressed || hovered || c.dragged {
-                t.text
-            } else if sorted.is_some() {
-                t.label
-            } else {
-                t.placeholder
-            });
-            let arrow = if sorted.is_some() { 14.0 } else { 0.0 };
-            let lr = rect(title_x, hy, (c.x + c.w - 4.0 - arrow - title_x).max(0.0), HEADER);
+                c.x + 6.0 + step + if height == 1 { (icon_w - SHELL_ICON) / 2.0 } else { 0.0 }
+            },
+            sorted: &|c| match xsort {
+                Some((k, d)) => (k == c).then_some(d),
+                None => (c.shared_sort() == Some(sort.field)).then_some(sort.descending),
+            },
             // The Recycle Bin's columns are named as Explorer's are there.
-            let label = match (c.kind, self.explorer.place == Some(Place::RecycleBin)) {
+            label: &|c| match (c, bin) {
                 (ColKind::Parent, true) => "Original location",
                 (ColKind::Path, true) => "Original path",
                 (ColKind::Modified, true) => "Date deleted",
                 (k, _) => k.label(),
-            };
-            g.text(&wide(label), &g.fonts.body, lr, colour, Align::Left);
-            if let Some(desc) = sorted {
-                g.text(&[if desc { 0xE74B } else { 0xE74A }], &g.fonts.small_icons, rect(hb.right - 14.0, hy, 12.0, HEADER), colour, Align::Center);
-            }
-        }
-        // The edges between columns, a generous 12 DIPs to grab (over the headers): every one but the last
-        // column's, Name's too.
-        if slot.is_none() {
-            for c in cols.iter().filter(|c| Some(c.idx) != last_idx) {
-                let edge = rect(c.x + c.w - ui::GRIP / 2.0, hy, ui::GRIP, HEADER);
-                self.hits.add(Hit::ColEdge(c.idx as u8), edge);
-                let hot = self.hover == Some(Hit::ColEdge(c.idx as u8)) || resizing == Some(c.idx);
-                let r = rect(c.x + c.w - if hot { 1.0 } else { 0.5 }, hy + 6.0, if hot { 2.0 } else { g.px() }, HEADER - 12.0);
-                if hot { g.fill(r, rgb(t.accent)) } else { ui::hairline(g, r, t.divider) }
-            }
-        }
+            },
+        };
+        self.draw_heads(g, &cols, &heads);
 
         // Rows: `rh` tall (the view's Height, in rows), the thumbnail growing with it.
         // The rows stop 4 short of the scrollbar (it starts 12 in from the card's edge): a picked row's outline ran
@@ -1653,7 +1587,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                 if c.kind != ColKind::Name {
                     let text = cell_text(&r, c.kind, meta.as_deref());
                     let right = c.kind.right_aligned();
-                    let cr = if right { rect(x, row.top, (w - 10.0).max(0.0), rh) } else { rect(x + 8.0, row.top, (w - 12.0).max(0.0), rh) };
+                    let cr = cell_rect(c, row.top, rh);
                     if text.is_empty() && sizes_wanted && c.kind == ColKind::Size {
                         // A folder still being added up: a bar where its size will be.
                         match self.blank_size(&r) {
@@ -2063,16 +1997,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
         let active = self.fades.get(Hit::FilterActive, has_text && !focused);
         // At rest it's one of the command row's bars, their surface, shadow and edge (the text boxes' flat
         // grey didn't fit there), with a ghost wash under the pointer; with the keys it lifts as every text box.
-        ui::shadow_faded(g, fr, BAR_R, cmd_row_shadow());
-        ui::surface(g, fr, BAR_R, rgb(t.pane), theme::glass_pane());
-        g.copy_blend(|| ui::stroke(g, fr, BAR_R, ui::glass_line(t.divider)));
-        let wash = hover * (1.0 - lit) * 0.5;
-        if wash > 0.0 {
-            g.fill_round(fr, BAR_R, ui::ghost_fill(t, wash));
-        }
-        ui::lift(g, fr, BAR_R, t, lit);
-        ui::field_ring(g, fr, BAR_R, active * (1.0 - lit) * 0.6);
-        let h = fr.bottom - fr.top;
+        filter_surface(g, fr, hover, lit, active);
         if k > 0.005 {
             g.push_fade(k, 1.0, 0.0, 0.0);
             g.push_clip(fr);
@@ -2110,8 +2035,7 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
                     .chain([format!("Search {what}\u{2026}")])
                     .find(|p| g.measure(&wide(p), &g.fonts.body) <= room)
                     .unwrap_or_else(|| format!("Search {what}\u{2026}"));
-                // A step dimmer than other placeholders: toward the surface's own colour.
-                g.text(&wide(&ph), &g.fonts.body, rect(text_r.left + 9.0, fr.top, room, h), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
+                filter_hint(g, fr, room, &ph);
             } else {
                 let caret = self.explorer.filter.draw_text(g, text_r, t, focused, clear);
                 if focused {
@@ -2130,9 +2054,8 @@ let on = matches!(self.menu, Some((menus::MenuKind::Crumbs(_), _)));
             g.pop_clip();
             g.pop_fade();
         }
-        // The search glyph, unfaded, in the middle of the box's square end: shrunk, the box is that square
-        // (it shrinks smoothly into the magnifier).
-        g.text(&[0xE721], &g.fonts.icons, rect(fr.left, fr.top, BAR_H, h), rgb(t.text), Align::Center);
+        // Unfaded: shrunk, the box is that square (it shrinks smoothly into the magnifier).
+        filter_glyph(g, fr);
     }
 
     /// The counts under the list, as VEIL Transient's: a file icon and the files, a folder icon and the folders,
@@ -3166,7 +3089,7 @@ fn aspect_text(w: u32, h: u32) -> String {
 }
 
 /// `s` as it fits `max_w` in the body font: whole, else its start and end with "…" between them.
-fn middle_fit(g: &Gfx, s: &str, max_w: f32) -> String {
+pub(super) fn middle_fit(g: &Gfx, s: &str, max_w: f32) -> String {
     if g.measure(&wide(s), &g.fonts.body) <= max_w {
         return s.to_string();
     }

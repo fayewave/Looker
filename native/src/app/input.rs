@@ -678,7 +678,10 @@ impl App {
                     if matches!(self.pressed, Some(Hit::ArchiveRow(_) | Hit::ArchiveList | Hit::ArchiveScroll(_) | Hit::ArchiveTreeGrip)) {
                         self.archive_pointer(x, y);
                     }
-                    if self.explorer.header_drag.is_some() {
+                    if matches!(self.pressed, Some(Hit::ArchiveCol(_) | Hit::ArchiveColEdge(_))) {
+                        self.archive_heads_move(x);
+                    }
+                    if self.explorer.heads.drag.is_some() {
                         self.header_drag_move(x);
                     }
                     if self.explorer.side_row_drag.is_some() {
@@ -696,7 +699,7 @@ impl App {
                     if self.splitter_held() {
                         self.splitter_drag(x, y);
                     }
-                    if self.explorer.col_resize.is_some() {
+                    if self.explorer.heads.resize.is_some() {
                         self.col_edge_drag(x);
                     }
                     if self.explorer.cols.resize.is_some() {
@@ -877,7 +880,7 @@ impl App {
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
                         Some(Hit::DocFindField | Hit::ArchiveFind) => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
-                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip | Hit::ArchiveTreeGrip) => IDC_SIZEWE,
+                        Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ArchiveColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip | Hit::ArchiveTreeGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::PreviewGrip) => if self.grip_across(None) { IDC_SIZEWE } else { IDC_SIZENS },
                         Some(Hit::OtherPreviewGrip(i)) => if self.grip_across(Some(i)) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -1024,6 +1027,8 @@ impl App {
                         Some(Hit::ExplorerList) => self.marquee_press(x, y),
                         Some(Hit::ColHeader(i)) => self.header_press(i as usize, x),
                         Some(Hit::ColEdge(i)) => self.col_edge_press(i as usize, x),
+                        Some(Hit::ArchiveCol(i)) => self.archive_head_press(i, x),
+                        Some(Hit::ArchiveColEdge(i)) => self.archive_edge_press(i, x),
                         Some(Hit::ColumnEdge(i)) => self.column_edge_press(i as usize, x),
                         Some(Hit::ColumnHScroll) => self.hthumb_press(x),
                         Some(Hit::ExplorerThumb) => self.thumb_press(y),
@@ -1119,7 +1124,7 @@ impl App {
                 }
                 WM_LBUTTONUP => {
                     self.click_on = self.pressed;
-                    let dropped = self.explorer_row_release() | self.header_release() | self.section_release() | self.side_row_release() | self.marquee_release() | self.tab_release();
+                    let dropped = self.explorer_row_release() | self.header_release() | self.archive_heads_release() | self.section_release() | self.side_row_release() | self.marquee_release() | self.tab_release();
                     self.archive_release(dropped);
                     self.col_edge_release();
                     self.sidebar_grip_release();
@@ -1205,6 +1210,10 @@ impl App {
                             Some(Hit::MotionBadge) => self.toggle_motion_open(),
                             Some(Hit::ArchiveCrumb(i)) => self.archive_crumb(i as usize),
                             Some(Hit::ArchiveUp) => self.archive_up(),
+                            Some(Hit::ArchiveRefresh) => self.archive_reread(),
+                            Some(Hit::ArchiveHistory) => self.archive_history_menu(),
+                            Some(Hit::ArchiveCrumbMore) => self.archive_crumb_more(),
+                            Some(Hit::ArchiveCrumbChevron(i)) => self.archive_crumb_chevron(i),
                             Some(Hit::ArchiveBack) => {
                                 self.archive_history(true);
                             }
@@ -1403,6 +1412,7 @@ impl App {
                     self.pane_press_focus(x, y);
                     match self.hit(x, y) {
                         Some(Hit::ColHeader(i)) => self.col_close(i as usize),
+                        Some(Hit::ArchiveCol(i)) => self.archive_col_close(i),
                         // Middle-click: a tab closes; a folder opens in a new tab.
                         Some(Hit::Tab(i) | Hit::TabClose(i)) => self.close_tab(i as usize),
                         Some(Hit::ExplorerRow(i) | Hit::RowArrow(i) | Hit::RowSize(i)) => {
@@ -1548,6 +1558,10 @@ impl App {
                             self.close_menu();
                             self.column_menu(i as usize, x, y);
                         }
+                        Some(Hit::ArchiveCol(i) | Hit::ArchiveColEdge(i)) => {
+                            self.close_menu();
+                            self.archive_column_menu(i, x, y);
+                        }
                         Some(Hit::ColumnEdge(i)) => {
                             self.close_menu();
                             self.column_edge_menu(i as usize, x, y);
@@ -1665,6 +1679,10 @@ impl App {
                         self.col_fit(i as usize);
                         return Some(LRESULT(0));
                     }
+                    if let Some(Hit::ArchiveColEdge(i)) = self.hit(x, y) {
+                        self.archive_col_fit(i);
+                        return Some(LRESULT(0));
+                    }
                     if let Some(Hit::ColumnEdge(i)) = self.hit(x, y) {
                         self.column_fit(i as usize);
                         return Some(LRESULT(0));
@@ -1768,7 +1786,8 @@ impl App {
                     if self.marquee_release() {
                         self.pressed = None;
                     }
-                    self.explorer.header_drag = None;
+                    self.explorer.heads.drag = None;
+                    self.archive_heads_lost();
                     self.explorer.thumb_drag = None;
                     self.col_edge_release();
                     self.column_edge_release();
@@ -1957,7 +1976,7 @@ impl App {
                         self.archive_tree_wheel(roll);
                         return Some(LRESULT(0));
                     }
-                    if self.archive_only || matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::ArchiveScroll(_) | Hit::ArchiveCol(_))) {
+                    if self.archive_only || matches!(self.hit(x, y), Some(Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::ArchiveScroll(_) | Hit::ArchiveCol(_) | Hit::ArchiveColEdge(_))) {
                         self.archive_wheel(roll);
                         return Some(LRESULT(0));
                     }
@@ -2897,7 +2916,7 @@ impl Hit {
             | Hit::VideoPlay | Hit::VideoStop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings
             | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop
             | Hit::VideoSpeed | Hit::VideoSubs | Hit::MotionBadge | Hit::ArchiveBack | Hit::ArchiveForward
-            | Hit::ArchiveUp | Hit::ArchiveCrumb(_) | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
+            | Hit::ArchiveUp | Hit::ArchiveRefresh | Hit::ArchiveHistory | Hit::ArchiveCrumb(_) | Hit::ArchiveCrumbChevron(_) | Hit::ArchiveCrumbMore | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
             | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveAddTo(_) | Hit::ArchiveSetPassword | Hit::ArchiveBranch(_)
             | Hit::ArchiveChevron(_) | Hit::ArchiveFindClear
             | Hit::AudioClear | Hit::PageMapPage(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_)
@@ -2922,7 +2941,7 @@ impl Hit {
             | Hit::StickyGuide | Hit::FilterOpen | Hit::FilterFocus | Hit::FilterActive | Hit::FilterFunnel | Hit::Tab(_)
             | Hit::SideHeader(_) | Hit::InfoCard | Hit::InfoGrip | Hit::InfoField | Hit::VideoBar | Hit::VideoSeekHeld
             | Hit::VideoVolumeHeld | Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::AudioWave
-            | Hit::ArchiveScroll(_) | Hit::ArchiveTree | Hit::ArchiveTreeGrip | Hit::ArchiveFind
+            | Hit::ArchiveScroll(_) | Hit::ArchiveColEdge(_) | Hit::ArchiveTree | Hit::ArchiveTreeGrip | Hit::ArchiveFind
             | Hit::AudioScroll | Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::DocScroll | Hit::PageMap
             | Hit::PageMapScroll | Hit::TextBar | Hit::TextField(_) | Hit::DocFind | Hit::DocFindField | Hit::SheetCard
             | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll
