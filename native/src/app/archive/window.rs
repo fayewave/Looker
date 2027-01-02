@@ -49,6 +49,12 @@ const TOOLS: [(Do, u16, &str); 8] = [
 const LEFT: usize = 5;
 /// Add's place in them: it has a drop-down.
 pub(in crate::app) const ADD: u8 = 2;
+/// A tool: from its edge to its icon (and from its name to the other), the icon, from that to the name.
+const TOOL_PAD: f32 = 12.0;
+const TOOL_ICON: f32 = 16.0;
+const TOOL_GAP: f32 = 8.0;
+/// One without its name.
+const TOOL_BARE: f32 = 36.0;
 /// The chevron after Add's name, and the room before it.
 const CHEVRON: f32 = 14.0;
 /// Extract's name while something's selected.
@@ -197,17 +203,21 @@ struct Parts {
     /// The folders' panel: their rows are `PANEL_PAD` inside it.
     tree: Option<D2D_RECT_F>,
     list: D2D_RECT_F,
-    /// Too narrow for the tools' names.
-    bare: bool,
+    /// How many of the tools have room for their names: all, the left ones, none.
+    named: usize,
 }
 
 impl App {
     fn archive_parts(&self) -> Parts {
         let (w, _) = self.size_dip();
         let (left, right) = (GAP, (w - GAP).max(GAP + 1.0));
-        let bare = right - left < crate::gfx::tsr(740.0);
+        let named = match right - left {
+            w if w >= crate::gfx::tsr(920.0) => TOOLS.len(),
+            w if w >= crate::gfx::tsr(740.0) => LEFT,
+            _ => 0,
+        };
         let top = self.toolbar_y();
-        let tools = D2D_RECT_F { left, top, right, bottom: top + if bare { 40.0 } else { 36.0 + crate::gfx::tsr(22.0) } };
+        let tools = D2D_RECT_F { left, top, right, bottom: top + BUTTON_H };
         let nav = D2D_RECT_F { left, top: tools.bottom + GAP, right, bottom: tools.bottom + GAP + BUTTON_H };
         let body = D2D_RECT_F { left, top: nav.bottom + GAP, right, bottom: self.cards_bottom().max(nav.bottom + GAP + 1.0) };
         let tree = (self.settings.archive.tree && self.archive_tree_fits(right - left)).then(|| {
@@ -215,7 +225,7 @@ impl App {
             D2D_RECT_F { right: left + wide, ..body }
         });
         let list = D2D_RECT_F { left: tree.map_or(left, |t| t.right + GAP), ..body };
-        Parts { tools, nav, tree, list, bare }
+        Parts { tools, nav, tree, list, named }
     }
 
     pub(super) fn archive_window_geom(&self) -> super::Geom {
@@ -251,18 +261,19 @@ impl App {
         let adding = matches!(self.menu, Some((menus::MenuKind::ArchiveAdd, _)));
         // (Off while there's nothing it could show: an archive that's locked or can't be read, a narrow window.)
         let (folders, room) = (p.tree.is_some(), p.tree.is_some() || self.archive_tree_fits(p.tools.right - p.tools.left));
-        let width = |label: &str| if p.bare { 44.0 } else { (g.measure(&wide(label), &g.fonts.body).ceil() + 24.0).max(64.0) };
+        // An icon and a name, side by side.
+        let inner = |what: Do, label: &str| TOOL_ICON + TOOL_GAP + g.measure(&wide(label), &g.fonts.body).ceil() + if what == Do::Add { CHEVRON } else { 0.0 };
         // (As wide for either of its names, so the others stay put.)
-        let width = |what: Do, label: &str| match what {
-            Do::Extract => width(label).max(width(EXTRACT_PICKED)),
-            Do::Add if !p.bare => width(label) + CHEVRON,
-            _ => width(label),
+        let width = |i: usize, what: Do, label: &str| match what {
+            _ if i >= p.named => TOOL_BARE,
+            Do::Extract => inner(what, label).max(inner(what, EXTRACT_PICKED)) + TOOL_PAD * 2.0,
+            _ => inner(what, label) + TOOL_PAD * 2.0,
         };
         let mut left = p.tools.left;
-        let mut right = p.tools.right - TOOLS[LEFT..].iter().map(|t| width(t.0, t.2) + BAR_GAP).sum::<f32>() + BAR_GAP;
+        let mut right = p.tools.right - TOOLS.iter().enumerate().skip(LEFT).map(|(i, t)| width(i, t.0, t.2) + BAR_GAP).sum::<f32>() + BAR_GAP;
         for (i, &(what, glyph, label)) in TOOLS.iter().enumerate() {
             let x = if i < LEFT { &mut left } else { &mut right };
-            let w = width(what, label);
+            let w = width(i, what, label);
             let r = D2D_RECT_F { left: *x, right: *x + w, ..p.tools };
             *x += w + BAR_GAP;
             let on = match what {
@@ -284,19 +295,17 @@ impl App {
                 Do::Add => ui::quiet_frame(g, r, ui::Kind::Toggle(adding), &st),
                 _ => ui::quiet_frame(g, r, ui::Kind::Standard, &st),
             };
-            if p.bare {
-                g.text(&[glyph], &g.fonts.large_icons, r, fg, Align::Center);
+            if i >= p.named {
+                g.text(&[glyph], &g.fonts.icons, r, fg, Align::Center);
                 continue;
             }
-            g.text(&[glyph], &g.fonts.large_icons, D2D_RECT_F { top: r.top + 7.0, bottom: r.top + 29.0, ..r }, fg, Align::Center);
             let label = if what == Do::Extract && picked { EXTRACT_PICKED } else { label };
-            let text = D2D_RECT_F { top: r.top + 30.0, bottom: r.bottom - 5.0, ..r };
+            let x = g.snap((r.left + r.right - inner(what, label)) / 2.0);
+            g.text(&[glyph], &g.fonts.icons, D2D_RECT_F { left: x, right: x + TOOL_ICON, ..r }, fg, Align::Center);
+            g.text(&wide(label), &g.fonts.body, D2D_RECT_F { left: x + TOOL_ICON + TOOL_GAP, ..r }, fg, Align::Left);
             if what == Do::Add {
-                let end = (r.left + r.right + g.measure(&wide(label), &g.fonts.body) + CHEVRON) / 2.0;
-                g.text(&wide(label), &g.fonts.body, D2D_RECT_F { right: r.right - CHEVRON, ..text }, fg, Align::Center);
-                g.text(&[0xE70D], &g.fonts.caption_icons, D2D_RECT_F { left: end - 10.0, right: end, ..text }, fg, Align::Center);
-            } else {
-                g.text(&wide(label), &g.fonts.body, text, fg, Align::Center);
+                let end = x + inner(what, label);
+                g.text(&[0xE70D], &g.fonts.caption_icons, D2D_RECT_F { left: end - 10.0, right: end, ..r }, fg, Align::Center);
             }
         }
     }
@@ -455,9 +464,9 @@ impl App {
         }
     }
 
-    /// Whether the tools show without their names (each has a tooltip then).
-    pub(in crate::app) fn archive_tools_bare(&self) -> bool {
-        self.archive_parts().bare
+    /// Whether tool `i` shows without its name (it has a tooltip then).
+    pub(in crate::app) fn archive_tool_bare(&self, i: u8) -> bool {
+        i as usize >= self.archive_parts().named
     }
 
     pub(in crate::app) fn archive_tool(&mut self, i: u8) {

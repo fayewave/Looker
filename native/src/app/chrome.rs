@@ -567,7 +567,7 @@ impl App {
             | Hit::SideRow(_) => self.explorer_tooltip(h),
             Hit::ArchiveTool(0) => Some(format!("{} to a new folder beside the archive", self.archive_tool_name(0))),
             Hit::ArchiveTool(super::archive::ADD) if self.archive_drop_refused().is_some() => self.archive_drop_refused().map(|why| super::archive::refusal(&why)),
-            Hit::ArchiveTool(i) => Some(self.archive_tool_name(i).to_string()).filter(|_| self.archive_tools_bare()),
+            Hit::ArchiveTool(i) => Some(self.archive_tool_name(i).to_string()).filter(|_| self.archive_tool_bare(i)),
             Hit::ArchiveBack if self.archive_only => Some(crate::keys::tip("Back", Cmd::Back)),
             Hit::ArchiveForward if self.archive_only => Some(crate::keys::tip("Forward", Cmd::Forward)),
             Hit::ArchiveUp if self.archive_only => Some(crate::keys::tip("Up a folder", Cmd::Up)),
