@@ -70,6 +70,10 @@ impl Turn {
         Turn { key, closing, start: Instant::now() }
     }
 
+    pub(super) fn closing(&self) -> bool {
+        self.closing
+    }
+
     /// How far over it is: 0 closed, 1 open.
     pub fn shown(&self) -> Option<f32> {
         opened(self.start, self.closing)

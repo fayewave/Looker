@@ -434,6 +434,7 @@ impl App {
             | Hit::FlyoutGrip
             | Hit::StickyGuide
             | Hit::FilterOpen
+            | Hit::ArchiveTools
             | Hit::FilterFocus
             | Hit::FilterActive
             | Hit::FilterFunnel

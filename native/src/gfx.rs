@@ -2493,6 +2493,14 @@ impl Gfx {
         unsafe { l.GetOverhangMetrics() }.map_or(0.0, |o| (o.bottom - o.top) / 2.0)
     }
 
+    /// Where `s`'s ink starts and ends on a line of `fmt`, from where the line starts: an icon or a letter stands in from
+    /// the edges of its cell, each by its own amount.
+    pub fn ink(&self, s: &[u16], fmt: &IDWriteTextFormat) -> (f32, f32) {
+        const W: f32 = 10_000.0;
+        let Some((l, _)) = self.cached_layout(s, fmt, W, 100.0, DWRITE_TEXT_ALIGNMENT_LEADING, LayoutKind::Plain) else { return (0.0, 0.0) };
+        unsafe { l.GetOverhangMetrics() }.map_or((0.0, 0.0), |o| (-o.left, W + o.right))
+    }
+
     /// A line `width` wide just inside `r`'s rounded edge. Its corners are concentric with the fill's
     /// (`radius` less half the width along the inset centre line): at the full radius the line's corners came out
     /// squarer than the fill's, which showed past them in a faint rim on each diagonal.

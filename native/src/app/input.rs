@@ -2938,7 +2938,7 @@ impl Hit {
             | Hit::CrumbPopupEdge | Hit::FilterPop | Hit::ColEdge(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_)
             | Hit::ColumnEdge(_) | Hit::ColumnHScroll | Hit::ExplorerThumb | Hit::ExplorerFilter | Hit::ExplorerRename
             | Hit::Sidebar | Hit::SidebarGrip | Hit::PreviewGrip | Hit::OtherPreviewGrip(_) | Hit::FlyoutGrip
-            | Hit::StickyGuide | Hit::FilterOpen | Hit::FilterFocus | Hit::FilterActive | Hit::FilterFunnel | Hit::Tab(_)
+            | Hit::StickyGuide | Hit::FilterOpen | Hit::ArchiveTools | Hit::FilterFocus | Hit::FilterActive | Hit::FilterFunnel | Hit::Tab(_)
             | Hit::SideHeader(_) | Hit::InfoCard | Hit::InfoGrip | Hit::InfoField | Hit::VideoBar | Hit::VideoSeekHeld
             | Hit::VideoVolumeHeld | Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::AudioWave
             | Hit::ArchiveScroll(_) | Hit::ArchiveColEdge(_) | Hit::ArchiveTree | Hit::ArchiveTreeGrip | Hit::ArchiveFind

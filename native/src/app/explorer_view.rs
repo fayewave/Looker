@@ -380,10 +380,16 @@ fn draw_sync_icon(g: &Gfx, r: D2D_RECT_F, s: crate::syncstatus::Status, alpha: f
 /// Delete. New has an arrow; all have their names (`CMD_NAMES`) while there's room, else they're icons.
 pub(super) const COMMANDS: [u16; 7] = [0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE72D, 0xE74D];
 
+/// Sort's icon.
+const SORT_ICON: u16 = 0xE8CB;
+
 const CMD_NAMES: [&str; 7] = ["New", "Cut", "Copy", "Paste", "Rename", "Share", "Delete"];
 
-/// The room at a labelled command's right for its arrow.
-pub(super) const CMD_ARROW: f32 = 24.0;
+/// A command bar button's insides: from each end to the ink nearest it, and from the icon's ink to its name's (and on to
+/// the arrow's). Measured to what shows, as the viewer's `DROP_PAD`: icons fill their cells differently, so from cell to
+/// cell a wide one sat nearer its button's edge than a slight one, and than the name did at the other end.
+const CMD_PAD: f32 = 9.0;
+const CMD_GAP: f32 = 7.0;
 
 /// The Sort and View buttons without their labels: the icon and the arrow.
 pub(super) const DROP_W: f32 = 44.0;
@@ -428,19 +434,58 @@ pub(super) fn filter_hint(g: &Gfx, fr: D2D_RECT_F, room: f32, text: &str) {
     g.text(&wide(text), &g.fonts.body, rect(fr.left + FILTER_TEXT_X + 9.0, fr.top, room, fr.bottom - fr.top), theme::mix(t.placeholder, t.sidebar, 0.3), Align::Left);
 }
 
-/// How wide a labelled button is: its label from 28 in, then the arrow.
-pub(super) fn cmd_w(g: &Gfx, label: &str) -> f32 {
-    28.0 + g.measure(&wide(label), &g.fonts.body).ceil() + CMD_ARROW
+/// A command bar button's parts, from its left edge: where the icon, its name and the arrow are drawn from, where the
+/// icon's ink ends, and how wide it all is.
+struct CmdParts {
+    icon: f32,
+    icon_end: f32,
+    name: f32,
+    arrow: f32,
+    w: f32,
+}
+
+/// Lays one out, `CMD_PAD` and `CMD_GAP` apart. No `label`: the icon, and the arrow if it has one.
+fn cmd_parts(g: &Gfx, glyph: u16, label: &str, arrow: bool) -> CmdParts {
+    // (Each on a pixel, as it's drawn.)
+    let (a, z) = g.ink(&[glyph], &g.fonts.body_icons);
+    let icon = g.snap(CMD_PAD - a);
+    let icon_end = icon + z;
+    let (mut end, mut name, mut at) = (icon_end, 0.0, 0.0);
+    if !label.is_empty() {
+        let (a, z) = g.ink(&wide(label), &g.fonts.body);
+        name = g.snap(end + CMD_GAP - a);
+        end = name + z;
+    }
+    if arrow {
+        let (a, z) = g.ink(&[0xE70D], &g.fonts.caption_icons);
+        at = g.snap(end + CMD_GAP - a);
+        end = at + z;
+    }
+    CmdParts { icon, icon_end, name, arrow: at, w: g.snap(end + CMD_PAD) }
+}
+
+/// How wide a button with a name and an arrow is.
+pub(super) fn cmd_w(g: &Gfx, glyph: u16, label: &str) -> f32 {
+    cmd_parts(g, glyph, label, true).w
 }
 
 /// The same without an arrow.
-pub(super) fn plain_w(g: &Gfx, label: &str) -> f32 {
-    cmd_w(g, label) - (CMD_ARROW - 8.0)
+pub(super) fn plain_w(g: &Gfx, glyph: u16, label: &str) -> f32 {
+    cmd_parts(g, glyph, label, false).w
+}
+
+/// Its icon and name, `x` in from `r`'s left.
+fn draw_cmd(g: &Gfx, r: D2D_RECT_F, p: &CmdParts, x: f32, glyph: u16, label: &str, ink: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    g.text(&[glyph], &g.fonts.body_icons, rect(r.left + x + p.icon, r.top, 24.0, NAV), ink, Align::Left);
+    if !label.is_empty() {
+        let label = wide(label);
+        g.text(&label, &g.fonts.body, rect(r.left + x + p.name, r.top, g.measure(&label, &g.fonts.body).ceil() + 1.0, NAV), ink, Align::Left);
+    }
 }
 
 /// How wide command `i` is with its name.
 fn named_w(g: &Gfx, i: usize) -> f32 {
-    if i == 0 { cmd_w(g, CMD_NAMES[0]) } else { plain_w(g, CMD_NAMES[i]) }
+    if i == 0 { cmd_w(g, COMMANDS[0], CMD_NAMES[0]) } else { plain_w(g, COMMANDS[i], CMD_NAMES[i]) }
 }
 
 /// Round a crumb's name, and the chevron after each.
@@ -909,10 +954,16 @@ impl App {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
         let fg = ui::bar_button(g, r, kind, &st);
-        // (In the middle of one that's wider than its name.)
-        let x = g.snap(r.left + ((r.right - r.left - plain_w(g, label)) / 2.0).max(0.0));
-        g.text(&[glyph], &g.fonts.body_icons, rect(x + 6.0, r.top, 18.0, NAV), fg, Align::Center);
-        g.text(&wide(label), &g.fonts.body, rect(x + 28.0, r.top, (r.right - x - 28.0).max(0.0), NAV), fg, Align::Left);
+        let p = cmd_parts(g, glyph, label, false);
+        // (On its way to being as wide as its name: that's uncovered as it goes.)
+        let cut = p.w > r.right - r.left + 0.5;
+        if cut {
+            g.push_clip(r);
+        }
+        draw_cmd(g, r, &p, 0.0, glyph, label, fg);
+        if cut {
+            g.pop_clip();
+        }
     }
 
     /// History's arrow, beside the row's buttons.
@@ -923,18 +974,19 @@ impl App {
         g.text(&[0xE70D], &g.fonts.body_icons, r, fg, Align::Center);
     }
 
-    /// A button of the command bar that opens a drop-down: its icon, its label if it has one, and an arrow.
+    /// A button of the command bar that opens a drop-down: its icon, its label if it has one, and an arrow. Returns where
+    /// its icon's ink ends.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn drop_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, open: bool) {
+    pub(super) fn drop_button(&mut self, g: &Gfx, r: D2D_RECT_F, id: Hit, glyph: u16, label: &str, enabled: bool, open: bool) -> f32 {
         self.hits.add(id, r);
         let st = self.state(id, enabled);
         let fg = ui::bar_button(g, r, if open { ui::Kind::Toggle(true) } else { ui::Kind::Subtle }, &st);
-        g.text(&[glyph], &g.fonts.body_icons, rect(r.left + 6.0, r.top, 18.0, NAV), fg, Align::Center);
-        if !label.is_empty() {
-            g.text(&wide(label), &g.fonts.body, rect(r.left + 28.0, r.top, r.right - r.left - 28.0 - CMD_ARROW, NAV), fg, Align::Left);
-        }
-        // As far from the label as the icon is, and from the button's right edge as the icon is from its left.
-        g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.right - 20.0, r.top, 14.0, NAV), fg, Align::Center);
+        let p = cmd_parts(g, glyph, label, true);
+        // (Without a name they're all `DROP_W`, whatever the icon: it goes in the middle.)
+        let x = g.snap(((r.right - r.left - p.w) / 2.0).max(0.0));
+        draw_cmd(g, r, &p, x, glyph, label, fg);
+        g.text(&[0xE70D], &g.fonts.caption_icons, rect(r.left + x + p.arrow, r.top, 14.0, NAV), fg, Align::Left);
+        r.left + x + p.icon_end
     }
 
     /// The breadcrumb rows: the buttons, then the crumbs under them. Returns where they end.
@@ -1001,7 +1053,7 @@ impl App {
         // bar give anything up; in use there, it opens leftwards over the command bar, which fades under it. Room to
         // spare is left empty between the file commands and Sort and View, each bar as wide as its buttons.
         // The file commands have their names while the box has its narrowest beside them, else New alone.
-        let named = cmd_w(g, self.list_sort_label()) + cmd_w(g, "View");
+        let named = cmd_w(g, SORT_ICON, self.list_sort_label()) + cmd_w(g, self.explorer.look.layout.label().1, "View");
         let natural = |cmds: f32| (2.0 * BAR_PAD + cmds - 2.0 + FILTER_GAP + 2.0 * BAR_PAD + named + 2.0).ceil();
         let mut all_cmds: f32 = (0..COMMANDS.len()).map(|i| named_w(g, i) + 2.0).sum();
         let names = row_l + natural(all_cmds) + FILTER_GAP + FILTER_MIN <= row_r;
@@ -1054,7 +1106,7 @@ impl App {
         // room for that beside all the commands (Sort's name stays the longer).
         let (view_label, view_glyph) = ("View", self.explorer.look.layout.label().1);
         let sort_label = self.list_sort_label();
-        let (sort_named, view_named) = (cmd_w(g, sort_label), cmd_w(g, view_label));
+        let (sort_named, view_named) = (cmd_w(g, SORT_ICON, sort_label), cmd_w(g, view_glyph, view_label));
         let room = cmd_bar.right - cmd_bar.left;
         let spare = room - (2.0 * BAR_PAD + all_cmds - 2.0) - FILTER_GAP - (2.0 * BAR_PAD + 2.0);
         let (sort_w, view_w) = if sort_named + view_named <= spare {
@@ -1065,7 +1117,7 @@ impl App {
             (DROP_W, DROP_W)
         };
         // Then New's, so the other commands keep their places longest.
-        let new_named = cmd_w(g, "New");
+        let new_named = named_w(g, 0);
         let new_w = if spare >= 2.0 * DROP_W { new_named } else { DROP_W };
         // Beside one command at least; a very narrow pane's gives up Sort.
         let most = room - (2.0 * BAR_PAD + new_w) - FILTER_GAP;
@@ -1105,15 +1157,15 @@ impl App {
         let mut x = view_bar.left + BAR_PAD;
         if sort {
             let open = matches!(self.menu, Some((menus::MenuKind::ListSort, _))) && !self.drawing_other;
-            self.drop_button(g, rect(x, y, sort_w, NAV), Hit::ExplorerSort, 0xE8CB, if sort_w > DROP_W { sort_label } else { "" }, true, open);
+            self.drop_button(g, rect(x, y, sort_w, NAV), Hit::ExplorerSort, SORT_ICON, if sort_w > DROP_W { sort_label } else { "" }, true, open);
             x += sort_w + 2.0;
         }
         let open = matches!(self.menu, Some((menus::MenuKind::Layout, _))) && !self.drawing_other;
-        self.drop_button(g, rect(x, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
+        let icon_end = self.drop_button(g, rect(x, y, view_w, NAV), Hit::ExplorerLayout, view_glyph, if view_w > DROP_W { view_label } else { "" }, true, open);
         // A dot on its icon's corner while this folder isn't shown as the rest are (its tooltip says why).
         if self.own_view() {
             let c = if open { ui::on_ink(theme::t()) } else { rgb(theme::t().accent) };
-            g.fill_round(rect(x + 21.0, y + 4.0, 5.0, 5.0), 2.5, c);
+            g.fill_round(rect(g.snap(icon_end - 0.7), y + 4.0, 5.0, 5.0), 2.5, c);
         }
     }
 

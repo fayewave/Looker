@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::super::explorer_tree::Turn;
 use super::super::explorer_view::{
     BAR_H, BAR_PAD, CRUMB_BOX_GROW, CRUMB_FOOT, DROP_W, FILTER_GAP, FILTER_MIN, FILTER_TEXT_X, FILTER_W, NAV, bar_surface, cmd_w, filter_glyph, filter_hint, filter_surface, plain_w,
 };
@@ -80,6 +81,37 @@ struct Branch {
     more: bool,
 }
 
+/// A folder of the tree opening or closing, as the explorer's sidebar does (explorer_tree.rs): its arrow turns over and the
+/// rows under it are uncovered, or covered, from the top while those below slide.
+struct Fold {
+    turn: Turn,
+    /// Closing: the rows under it, gone from `branches` already.
+    ghosts: Vec<Branch>,
+}
+
+/// Where the tree's rows are while `under` of them, after row `at`, show only `tall` of their height: a row's top and its
+/// bottom, from the first one's top.
+#[derive(Clone, Copy)]
+struct Covered {
+    at: usize,
+    under: usize,
+    tall: f32,
+}
+
+impl Covered {
+    fn row(c: Option<Covered>, i: usize, rh: f32) -> (f32, f32) {
+        let top = i as f32 * rh;
+        match c {
+            Some(c) if i > c.at + c.under => {
+                let top = top - c.under as f32 * rh + c.tall;
+                (top, top + rh)
+            }
+            Some(c) if i > c.at => (top, (top + rh).min((c.at + 1) as f32 * rh + c.tall)),
+            _ => (top, top + rh),
+        }
+    }
+}
+
 /// What an archive's own window keeps beside its list.
 pub(super) struct Side {
     own: bool,
@@ -92,6 +124,7 @@ pub(super) struct Side {
     folders: HashMap<String, Vec<String>>,
     open: HashSet<String>,
     branches: Vec<Branch>,
+    fold: Option<Fold>,
     /// The folder that was showing when the tree was last laid out: another one is opened down to and scrolled to.
     shown: Option<String>,
     pub tree_scroll: f32,
@@ -117,6 +150,7 @@ impl Side {
             folders: HashMap::new(),
             open: [String::new()].into(),
             branches: Vec::new(),
+            fold: None,
             shown: None,
             tree_scroll: 0.0,
             tree_glide: None,
@@ -156,6 +190,7 @@ impl Side {
         let folders = &self.folders;
         self.open.retain(|p| p.is_empty() || folders.contains_key(p));
         self.shown = None;
+        self.fold = None;
         self.lay_out();
         // Their names for the Type column, before the list asks for each as it draws.
         let keys: HashSet<String> = entries.iter().map(super::type_key).collect();
@@ -186,10 +221,18 @@ impl Side {
 
     pub fn toggle(&mut self, i: usize) {
         let Some(path) = self.branch(i) else { return };
-        if !self.open.remove(&path) {
-            self.open.insert(path);
+        let closing = self.open.remove(&path);
+        let ghosts = if closing { self.branches.drain(i + 1..=i + self.under(i)).collect() } else { Vec::new() };
+        if !closing {
+            self.open.insert(path.clone());
         }
         self.lay_out();
+        self.fold = Some(Fold { turn: Turn::new(path, closing), ghosts });
+    }
+
+    /// How many of the rows right after row `i` are in its folder.
+    fn under(&self, i: usize) -> usize {
+        self.branches[i + 1..].iter().take_while(|b| b.depth > self.branches[i].depth).count()
     }
 
     /// `dir` is showing: the folders above it open. Its row, when that's news.
@@ -197,11 +240,19 @@ impl Side {
         if self.shown.as_deref() == Some(dir) {
             return None;
         }
-        self.shown = Some(dir.to_string());
+        let first = self.shown.replace(dir.to_string()).is_none();
         if !dir.is_empty() {
-            self.open.insert(String::new());
-            self.open.extend(super::above(dir).map(str::to_string));
+            // The outermost that was closed: what's under it is uncovered together.
+            let mut shut = None;
+            for p in super::above(dir).chain([""]) {
+                if self.open.insert(p.to_string()) {
+                    shut = Some(p.to_string());
+                }
+            }
             self.lay_out();
+            if let Some(p) = shut.filter(|_| !first) {
+                self.fold = Some(Fold { turn: Turn::new(p, false), ghosts: Vec::new() });
+            }
         }
         self.branches.iter().position(|b| b.path == dir)
     }
@@ -298,14 +349,18 @@ impl App {
         let adding = matches!(self.menu, Some((menus::MenuKind::ArchiveAdd, _)));
         let picked = self.archive.as_ref().is_some_and(|a| !a.selected.is_empty());
         let r = p.bar;
-        // (Extract is as wide for either of its names, so the others stay put.)
-        let named: [f32; TOOLS.len()] = std::array::from_fn(|i| match TOOLS[i] {
-            (Do::Extract, _, label) => plain_w(g, label).max(plain_w(g, EXTRACT_PICKED)),
-            (Do::Add, _, label) => cmd_w(g, label),
-            (_, _, label) => plain_w(g, label),
+        let mut named: [f32; TOOLS.len()] = std::array::from_fn(|i| match TOOLS[i] {
+            (Do::Add, glyph, label) => cmd_w(g, glyph, label),
+            (_, glyph, label) => plain_w(g, glyph, label),
         });
         let bare: [f32; TOOLS.len()] = std::array::from_fn(|i| if TOOLS[i].0 == Do::Add { DROP_W } else { NAV });
+        // Extract fits the name it has, easing from one to the other. (Which tools have names goes by its longer one, or a
+        // click in the list could take them away.)
+        let (short, long) = (named[0], plain_w(g, TOOLS[0].1, EXTRACT_PICKED));
+        named[0] = long;
         let (names, find_w) = fit_tools(r.right - r.left, &named, &bare);
+        let k = self.fades.get(Hit::ArchiveTools, picked);
+        named[0] = g.snap(short + (long - short) * k);
         if let Some(a) = self.archive.as_mut() {
             a.side.named = names;
         }
@@ -335,7 +390,9 @@ impl App {
                 // (Not lit: a toggle that's off is as the others.)
                 let kind = if kind == ui::Kind::Toggle(false) { ui::Kind::Subtle } else { kind };
                 match what {
-                    Do::Add => self.drop_button(g, b, id, glyph, if names[i] { label } else { "" }, on, adding),
+                    Do::Add => {
+                        self.drop_button(g, b, id, glyph, if names[i] { label } else { "" }, on, adding);
+                    }
                     _ if names[i] => self.named_button(g, b, id, glyph, label, on, kind),
                     _ => {
                         self.hits.add(id, b);
@@ -414,15 +471,30 @@ impl App {
         if let Some(i) = a.side.show(&dir) {
             let y = i as f32 * rh;
             a.side.tree_glide = None;
-            a.side.tree_scroll = a.side.tree_scroll.min(y).max(y + rh - view);
+            let to = a.side.tree_scroll.min(y).max(y + rh - view);
+            // (Not while the rows jump to another place.)
+            if to != a.side.tree_scroll {
+                a.side.fold = None;
+            }
+            a.side.tree_scroll = to;
         }
         let gliding = crate::motion::glide_step(&mut a.side.tree_glide, &mut a.side.tree_scroll);
-        let total = a.side.branches.len() as f32 * rh;
-        let max = (total - view).max(0.0);
+        // The folder opening or closing: a closing one's rows are still drawn, to be covered.
+        let fold = a.side.fold.take().and_then(|f| f.turn.shown().map(|k| (f, k)));
+        let covered = fold.as_ref().and_then(|(f, k)| {
+            let at = a.side.branches.iter().position(|b| b.path == f.turn.key)?;
+            let under = if f.turn.closing() { f.ghosts.len() } else { a.side.under(at) };
+            Some(Covered { at, under, tall: g.snap(under as f32 * rh * k) })
+        });
+        let ghosts = fold.as_ref().filter(|_| covered.is_some()).map_or(0, |(f, _)| f.ghosts.len());
+        let rows = a.side.branches.len() + ghosts;
+        let total = if rows == 0 { 0.0 } else { Covered::row(covered, rows - 1, rh).1 };
+        // (An opening one's whole height at once, or the scroll to a row in it would be cut short.)
+        let max = (if ghosts > 0 { total } else { rows as f32 * rh } - view).max(0.0);
         a.side.tree_scroll = a.side.tree_scroll.clamp(0.0, max);
         let (scroll, searching, name) = (a.side.tree_scroll, a.searching(), file_name(&a.path));
         let icon = super::super::explorer_view::file_icon_of(&a.path, true);
-        if gliding {
+        if gliding || fold.is_some() {
             self.invalidate();
         }
         let rows_right = r.right - if max > 0.0 { ui::SCROLL_W + 4.0 } else { 0.0 };
@@ -431,29 +503,53 @@ impl App {
         g.push_vfade_layer(r, scroll.min(super::super::textview::FADE_TOP), (max - scroll).clamp(0.0, super::super::textview::FADE_BOTTOM));
         g.push_clip(r);
         let first = (scroll / rh).floor() as usize;
-        let last = (((scroll + view) / rh).ceil() as usize).min((total / rh).round() as usize);
-        for i in first..last {
-            let row = D2D_RECT_F { left: r.left, right: rows_right, top: g.snap(r.top + i as f32 * rh - scroll), bottom: g.snap(r.top + i as f32 * rh - scroll) + rh };
-            let seen = D2D_RECT_F { top: row.top.max(r.top), bottom: row.bottom.min(r.bottom), ..row };
+        for v in first..rows {
+            let (top, bottom) = Covered::row(covered, v, rh);
+            if top >= scroll + view {
+                break;
+            }
+            let row_top = g.snap(r.top + top - scroll);
+            let row = D2D_RECT_F { left: r.left, right: rows_right, top: row_top, bottom: row_top + rh };
+            let cut = bottom < top + rh;
+            let seen = D2D_RECT_F { top: row.top.max(r.top), bottom: (row.top + bottom - top).min(r.bottom), ..row };
             if seen.bottom <= seen.top {
                 continue;
             }
-            let Some((path, depth, more, open)) = self.archive.as_ref().and_then(|a| a.side.branches.get(i).map(|b| (b.path.clone(), b.depth, b.more, a.side.open.contains(&b.path)))) else { break };
-            self.hits.add(Hit::ArchiveBranch(i as u32), seen);
+            // (A closing folder's rows take no hover or press: they have no place among `branches`.)
+            let ghost = covered.filter(|c| ghosts > 0 && v > c.at).map(|c| v - c.at - 1);
+            let real = match ghost {
+                Some(n) if n < ghosts => None,
+                Some(_) => Some(v - ghosts),
+                None => Some(v),
+            };
+            let Some(side) = self.archive.as_ref().map(|a| &a.side) else { break };
+            let branch = match real {
+                Some(i) => side.branches.get(i),
+                None => fold.as_ref().zip(ghost).and_then(|((f, _), n)| f.ghosts.get(n)),
+            };
+            let Some((path, depth, more, open)) = branch.map(|b| (b.path.clone(), b.depth, b.more, side.open.contains(&b.path))) else { break };
+            let id = real.map(|i| Hit::ArchiveBranch(i as u32));
             let current = path == dir && !searching;
-            self.a11y_mark(Hit::ArchiveBranch(i as u32), super::super::a11y::Mark::Selected(current));
+            if let Some(id) = id {
+                self.hits.add(id, seen);
+                self.a11y_mark(id, super::super::a11y::Mark::Selected(current));
+            }
+            if cut {
+                g.push_clip(D2D_RECT_F { top: row.top, ..seen });
+            }
             let chevron = rect(row.left + 4.0 + depth as f32 * INDENT, row.top, 16.0, rh);
-            let on_chevron = more && self.hover == Some(Hit::ArchiveChevron(i as u32));
-            let hover = self.fades.hover(Hit::ArchiveBranch(i as u32), drop.is_none() && (on_chevron || self.hover == Some(Hit::ArchiveBranch(i as u32))));
+            let arrow = real.filter(|_| more).map(|i| Hit::ArchiveChevron(i as u32));
+            let on_chevron = arrow.is_some() && self.hover == arrow;
+            let hover = id.map_or(0.0, |id| self.fades.hover(id, drop.is_none() && (on_chevron || self.hover == Some(id))));
             // (A row's own inset, so two picked ones don't touch.)
             let pill = D2D_RECT_F { top: row.top + 1.0, bottom: row.bottom - 1.0, ..row };
-            let target = drop.as_ref().is_some_and(|d| d.as_deref() == Some(path.as_str())) && self.hover == Some(Hit::ArchiveBranch(i as u32));
+            let target = id.is_some() && self.hover == id && drop.as_ref().is_some_and(|d| d.as_deref() == Some(path.as_str()));
             if current || target {
                 g.fill_round(pill, ui::R_SMALL, if target { rgb(t.selected) } else { ui::selected_fill(1.0, hover) });
             } else if hover > 0.0 {
                 g.fill_round(pill, ui::R_SMALL, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: hover, ..ui::hover_tint() });
             }
-            if self.pressed == Some(Hit::ArchiveBranch(i as u32)) && self.hover == self.pressed {
+            if id.is_some() && self.pressed == id && self.hover == self.pressed {
                 g.fill_round(pill, ui::R_SMALL, ui::pressed_fill());
             }
             if target {
@@ -461,14 +557,30 @@ impl App {
             }
             if more {
                 // (Out to the row's edge, as the explorer's sidebar.)
-                self.hits.add(Hit::ArchiveChevron(i as u32), D2D_RECT_F { right: chevron.right + 1.0, ..seen });
-                g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, chevron, rgb(if on_chevron { t.text } else { t.placeholder }), Align::Center);
+                if let Some(arrow) = arrow {
+                    self.hits.add(arrow, D2D_RECT_F { right: chevron.right + 1.0, ..seen });
+                }
+                let ink = rgb(if on_chevron { t.text } else { t.placeholder });
+                match fold.as_ref().filter(|(f, _)| f.turn.key == path) {
+                    Some((_, k)) => {
+                        let (cx, cy) = ((chevron.left + chevron.right) / 2.0, (chevron.top + chevron.bottom) / 2.0);
+                        g.turned(90.0 * k, cx, cy, || g.text(&[0xE76C], &g.fonts.small_icons, chevron, ink, Align::Center));
+                    }
+                    None => g.text(&[if open { 0xE70D } else { 0xE76C }], &g.fonts.small_icons, chevron, ink, Align::Center),
+                }
             }
             let ib = rect(chevron.right + 3.0, row.top + (rh - 18.0) / 2.0, 20.0, 18.0);
             let kind = if path.is_empty() { &icon } else { &crate::shell_icons::Kind::Folder };
             super::super::explorer_view::shell_icon(g, kind, ib, 1.0, None);
             let label = if path.is_empty() { name.as_str() } else { path.rsplit('/').next().unwrap_or("") };
             g.text(&wide(label), &g.fonts.body, D2D_RECT_F { left: ib.right + 6.0, right: row.right - 6.0, ..row }, rgb(if current { ui::picked_ink(t.text) } else { t.text }), Align::Left);
+            if cut {
+                g.pop_clip();
+            }
+        }
+        // It goes on until it has settled.
+        if let Some(a) = self.archive.as_mut() {
+            a.side.fold = fold.map(|(f, _)| f);
         }
         g.pop_clip();
         g.pop_layer();
@@ -818,5 +930,47 @@ impl App {
             item(Action::ArchiveCopy, 0xE8C8, "Copy", accel(Cmd::Copy), some && idle),
             item(Action::ArchiveSelectAll, 0xE8B3, "Select all", accel(Cmd::SelectAll), true),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side() -> Side {
+        let mut s = Side::new(true);
+        s.folders.insert(String::new(), vec!["A".into(), "B".into()]);
+        s.folders.insert("A".into(), vec!["A/1".into(), "A/2".into()]);
+        s.folders.insert("A/1".into(), vec!["A/1/x".into()]);
+        s.lay_out();
+        s.show("");
+        s
+    }
+
+    /// A folder closing keeps the rows under it to fold away; one opened by its arrow, or on the way to the folder
+    /// showing, has none.
+    #[test]
+    fn folders_fold() {
+        let mut s = side();
+        assert!(s.fold.is_none());
+        s.show("A/1/x");
+        assert_eq!(s.paths(), ["", "A", "A/1", "A/1/x", "A/2", "B"]);
+        let f = s.fold.take().unwrap();
+        assert!(f.turn.key == "A" && !f.turn.closing() && f.ghosts.is_empty());
+        s.toggle(1);
+        assert_eq!(s.paths(), ["", "A", "B"]);
+        let f = s.fold.take().unwrap();
+        assert!(f.turn.closing() && f.ghosts.iter().map(|b| b.path.as_str()).eq(["A/1", "A/1/x", "A/2"]));
+        s.toggle(1);
+        assert!(s.fold.as_ref().is_some_and(|f| !f.turn.closing() && f.ghosts.is_empty()) && s.under(1) == 3);
+    }
+
+    /// Rows in a folder part of the way open are cut off where it ends, and those after it start there.
+    #[test]
+    fn covered_rows() {
+        let c = Some(Covered { at: 1, under: 3, tall: 15.0 });
+        let rows: Vec<(f32, f32)> = (0..6).map(|i| Covered::row(c, i, 10.0)).collect();
+        assert_eq!(rows, [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 35.0), (40.0, 35.0), (35.0, 45.0)]);
+        assert_eq!(Covered::row(None, 4, 10.0), (40.0, 50.0));
     }
 }

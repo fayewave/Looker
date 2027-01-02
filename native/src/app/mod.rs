@@ -595,6 +595,8 @@ enum Hit {
     /// An archive window's (app/archive/window.rs): a tool, the folders, one of them, its arrow, their edge, the search
     /// and its clear button.
     ArchiveTool(u8),
+    /// (For fades only: Extract's width, as its name changes.)
+    ArchiveTools,
     /// An empty archive's Add files… and Add folder… (true).
     ArchiveAddTo(bool),
     /// An empty ZIP's Set password.
