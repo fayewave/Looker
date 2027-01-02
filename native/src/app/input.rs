@@ -857,8 +857,6 @@ impl App {
                         Some(Hit::Viewport) if self.doc_ibeam() => IDC_IBEAM,
                         Some(Hit::Tool(Tool::Page)) if self.page_entry.is_some() => IDC_IBEAM,
                         Some(Hit::DocFindField) => IDC_IBEAM,
-                        Some(Hit::DocFindButton(_)) => IDC_HAND,
-                        Some(Hit::SheetTab(_)) => IDC_HAND,
                         Some(Hit::Tool(Tool::Zoom)) if self.tool_enabled(Tool::Zoom) => IDC_SIZEWE,
                         Some(Hit::InfoGrip | Hit::ExplorerGrip | Hit::ColEdge(_) | Hit::ColumnEdge(_) | Hit::SidebarGrip | Hit::FlyoutGrip) => IDC_SIZEWE,
                         Some(Hit::PaneSplitter(i)) => if self.splitter_across(i) { IDC_SIZEWE } else { IDC_SIZENS },
@@ -871,117 +869,13 @@ impl App {
                         Some(Hit::EditCrop(3 | 7)) => IDC_SIZENESW,
                         Some(Hit::EditCrop(2 | 6)) => IDC_SIZENS,
                         Some(Hit::EditCrop(4 | 8)) => IDC_SIZEWE,
-                        Some(Hit::EditStraighten | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve) => IDC_HAND,
                         Some(Hit::SideHeader(_)) => IDC_SIZEALL,
                         Some(Hit::Crumb(i)) if self.last_crumb() == Some(i) => IDC_IBEAM,
                         Some(Hit::DialogField | Hit::BatchField(_) | Hit::PaletteField | Hit::MenuField | Hit::FindBox | Hit::KeyFind | Hit::FileTypeBox | Hit::ExplorerFilter | Hit::ExplorerRename | Hit::ExplorerPath | Hit::CrumbArea | Hit::TextView | Hit::TextField(_) | Hit::InfoField) => IDC_IBEAM,
                         Some(Hit::Tool(t)) if self.tool_enabled(t) => IDC_HAND,
                         _ if self.text_size_drag.is_some() || self.ui_scale_drag.is_some() || self.spacing_drag.is_some() || self.slide_drag.is_some() || self.volume_step_drag.is_some() || self.scroll_step_drag.is_some() => IDC_SIZEWE,
                         Some(Hit::TextSizeStep(2) | Hit::UiScaleStep(2) | Hit::SpacingStep(2) | Hit::SlideStep(2) | Hit::VolumeStep(2) | Hit::ScrollStep(_, 2) | Hit::StyleStep(_, 2)) => IDC_SIZEWE,
-                        Some(Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SpacingStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_) | Hit::ScrollStep(..)) => IDC_HAND,
-                        // The explorer's tabs keep the arrow; their close and + buttons take the hand.
-                        Some(
-                            Hit::Reveal
-                            | Hit::StatusMore
-                            | Hit::InfoPath
-                            | Hit::InfoRow(_)
-                            | Hit::InfoEdit(_)
-                            | Hit::InfoStar(_)
-                            | Hit::InfoAdd
-                            | Hit::InfoHistogram
-                            | Hit::InfoSave
-                            | Hit::InfoDiscard
-                            | Hit::DialogButton(_)
-                            | Hit::BatchToggle(_)
-                            | Hit::BatchButton(_)
-                            | Hit::DialogFieldClear
-                            | Hit::PageNav(_)
-                            | Hit::FindClear
-                            | Hit::KeyFindClear
-                            | Hit::FindOpen(_)
-                            | Hit::NoteFold(_)
-                            | Hit::PageClose
-                            | Hit::Combo(_)
-                            | Hit::Toggle(_)
-                            | Hit::IndexDrive(_)
-                            | Hit::ThemeChip(_)
-                            | Hit::ThemeBox(_)
-                            | Hit::PageLink(_)
-                            | Hit::KeyBox(..)
-                            | Hit::KeyOff(..)
-                            | Hit::KeyReset(_)
-                            | Hit::Revert(_)
-                            | Hit::FileKind(_)
-                            | Hit::FileOpener(_)
-                            | Hit::FileTypeBack(_)
-                            | Hit::FileTypeRemove(_)
-                            | Hit::FileTypeAdd(_)
-                            | Hit::PresetRow(..)
-                            | Hit::PresetAct(..)
-                            | Hit::StyleStep(_, 0 | 1)
-                            | Hit::StyleColour(_)
-                            | Hit::StyleScene(_)
-                            | Hit::GetExtension
-                            | Hit::HomeFile
-                            | Hit::HomeFolder
-                            | Hit::RecentRow(_)
-                            | Hit::RecentClear
-                            | Hit::DefaultHint
-                            | Hit::DefaultHintClose
-                            | Hit::TextButton(_)
-                            | Hit::TextFoot(_)
-                            | Hit::TabClose(_)
-                            | Hit::TabNew
-                            | Hit::TextMenuBar(_)
-                            | Hit::VideoPlay
-                            | Hit::VideoStop
-                            | Hit::VideoSeek
-                            | Hit::VideoMute
-                            | Hit::VideoVolume
-                            | Hit::VideoSettings
-                            | Hit::VideoTime
-                            | Hit::VideoPrevChapter
-                            | Hit::VideoNextChapter
-                            | Hit::VideoLoop
-                            | Hit::VideoSpeed
-                            | Hit::VideoSubs
-                            | Hit::VideoFullscreen
-                            | Hit::AudioClear
-                            | Hit::ModelCube
-                            | Hit::ExplorerBack
-                            | Hit::ExplorerSignIn
-                            | Hit::ExplorerForward
-                            | Hit::Crumb(_)
-                            | Hit::CrumbMore
-                            | Hit::CrumbChevron(_)
-                            | Hit::StripCell(_)
-                            | Hit::ExplorerUp
-                            | Hit::ExplorerRefresh
-                            | Hit::ExplorerHistory
-                            | Hit::ExplorerLayout
-                            | Hit::ExplorerSort
-                            | Hit::ExplorerPreview
-                            | Hit::InspectorSide
-                            | Hit::ExplorerCommand(_)
-                            | Hit::TitleLogo
-                            | Hit::ToastUndo
-                            | Hit::SideSettings
-                            | Hit::ColHeader(_)
-                            | Hit::ExplorerFilterClear
-                            | Hit::ExplorerFilterMenu
-                            | Hit::SideRow(_)
-                            | Hit::SideChevron(_)
-                            | Hit::RowArrow(_)
-                            | Hit::RowSize(_)
-                            | Hit::GroupHead(_)
-                            | Hit::RailIcon(_)
-                            | Hit::CrumbPopupRow(_)
-                            | Hit::CrumbPopupUp
-                            | Hit::CrumbPopupClose
-                            | Hit::FilterPopRow(_)
-                            | Hit::FilterPopForget(_)
-                            | Hit::PathClear,
-                        ) => IDC_HAND,
+                        Some(h) if h.clicks() => IDC_HAND,
                         _ => IDC_ARROW,
                     };
                     SetCursor(LoadCursorW(None, cursor).ok());
@@ -2921,5 +2815,66 @@ fn caption_for(ht: u32) -> Option<Caption> {
         HTMAXBUTTON => Some(Caption::Max),
         HTCLOSE => Some(Caption::Close),
         _ => None,
+    }
+}
+
+impl Hit {
+    /// What takes the hand cursor: buttons, links, sliders. Every part is named here, with no `_` arm, so a new one
+    /// doesn't build until it's in one list or the other (an archive's buttons and the photo editor's kept the arrow).
+    /// The parts with a cursor of their own (edges, text boxes, the toolbar's, which can be off) are in `WM_SETCURSOR`.
+    pub(super) fn clicks(self) -> bool {
+        match self {
+            Hit::HomeFile | Hit::HomeFolder | Hit::RecentRow(_) | Hit::RecentClear | Hit::DefaultHint
+            | Hit::DefaultHintClose | Hit::Reveal | Hit::StatusMore | Hit::PageNav(_) | Hit::FindClear | Hit::FindOpen(_)
+            | Hit::NoteFold(_) | Hit::PageClose | Hit::Combo(_) | Hit::Toggle(_) | Hit::IndexDrive(_) | Hit::Revert(_)
+            | Hit::TextSizeStep(_) | Hit::UiScaleStep(_) | Hit::SpacingStep(_) | Hit::SlideStep(_) | Hit::VolumeStep(_)
+            | Hit::ScrollStep(..) | Hit::ThemeChip(_) | Hit::ThemeBox(_) | Hit::PickerSv | Hit::PickerHue
+            | Hit::PickerPreset(_) | Hit::PickerDone | Hit::PickerCancel | Hit::PageLink(_) | Hit::KeyBox(..)
+            | Hit::KeyOff(..) | Hit::KeyReset(_) | Hit::FileKind(_) | Hit::FileOpener(_) | Hit::FileTypeBack(_)
+            | Hit::FileTypeRemove(_) | Hit::FileTypeAdd(_) | Hit::KeyFindClear | Hit::PresetRow(..) | Hit::PresetAct(..)
+            | Hit::StyleStep(..) | Hit::StyleColour(_) | Hit::StyleScene(_) | Hit::DialogButton(_) | Hit::StripCell(_)
+            | Hit::RowArrow(_) | Hit::RowSize(_) | Hit::GroupHead(_) | Hit::ExplorerSignIn | Hit::ExplorerBack
+            | Hit::ExplorerForward | Hit::ExplorerUp | Hit::ExplorerRefresh | Hit::ExplorerHistory | Hit::ExplorerLayout
+            | Hit::ExplorerSort | Hit::ExplorerPreview | Hit::InspectorSide | Hit::ExplorerCommand(_) | Hit::ToastUndo
+            | Hit::TitleLogo | Hit::SideSettings | Hit::Crumb(_) | Hit::CrumbChevron(_) | Hit::CrumbMore
+            | Hit::CrumbPopupRow(_) | Hit::CrumbPopupUp | Hit::CrumbPopupClose | Hit::FilterPopRow(_)
+            | Hit::FilterPopForget(_) | Hit::PathClear | Hit::ColHeader(_) | Hit::ExplorerFilterClear
+            | Hit::ExplorerFilterMenu | Hit::RailIcon(_) | Hit::SideRow(_) | Hit::TabClose(_) | Hit::TabNew
+            | Hit::SideChevron(_) | Hit::MenuSwatch(..) | Hit::InfoPath | Hit::InfoRow(_) | Hit::InfoEdit(_)
+            | Hit::InfoStar(_) | Hit::InfoAdd | Hit::InfoHistogram | Hit::InfoSave | Hit::InfoDiscard | Hit::GetExtension
+            | Hit::VideoPlay | Hit::VideoStop | Hit::VideoSeek | Hit::VideoMute | Hit::VideoVolume | Hit::VideoSettings
+            | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop
+            | Hit::VideoSpeed | Hit::VideoSubs | Hit::MotionBadge | Hit::ArchiveBack | Hit::ArchiveForward
+            | Hit::ArchiveUp | Hit::ArchiveCrumb(_) | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
+            | Hit::AudioClear | Hit::PageMapPage(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_)
+            | Hit::ModelCube | Hit::DocFindButton(_) | Hit::SheetTab(_) | Hit::BatchToggle(_) | Hit::BatchButton(_)
+            | Hit::DialogFieldClear | Hit::DialogChoice(..) | Hit::RipCancel | Hit::ExtractCancel | Hit::JobPause
+            | Hit::PasteCancel | Hit::EditAspect(_) | Hit::EditOrient(_) | Hit::EditTool(_) | Hit::EditStraighten
+            | Hit::EditExposure | Hit::EditAdjust(_) | Hit::EditCurve | Hit::EditCurveChannel(_) | Hit::EditCopy
+            | Hit::EditPaste | Hit::EditUndo | Hit::EditRedo | Hit::EditBefore | Hit::EditReset | Hit::EditCancel
+            | Hit::EditSave | Hit::EditSaveCopy => true,
+            // Files, tabs and menus keep the arrow, as Windows' do; the rest is surfaces, text boxes and edges.
+            Hit::Tool(_) | Hit::Viewport | Hit::WelcomeSurface | Hit::Welcome(_) | Hit::PageSurface | Hit::PageCard
+            | Hit::PageNavOn(_) | Hit::FindBox | Hit::PageThumb | Hit::SettingCard(_) | Hit::IndexDriveAnim(_)
+            | Hit::IndexDrivePress(_) | Hit::RevertShow(_) | Hit::ToggleAnim(_) | Hit::TogglePress(_) | Hit::PickerOutside
+            | Hit::PickerCard | Hit::PickerHex | Hit::FileTypeBox | Hit::KeyFind | Hit::PresetFooter(_)
+            | Hit::PresetRowOn(..) | Hit::MenuItem(_) | Hit::MenuSurface | Hit::MenuField | Hit::MenuThumb(_)
+            | Hit::MenuEdge(..) | Hit::Strip | Hit::StripGrip | Hit::StripFadeLeft | Hit::StripFadeRight
+            | Hit::ExplorerCard | Hit::ExplorerList | Hit::ExplorerRow(_) | Hit::ExplorerGrip | Hit::OtherPane(_)
+            | Hit::PaneSplitter(_) | Hit::CrumbArea | Hit::ExplorerPath | Hit::CrumbPopup | Hit::CrumbPopupThumb
+            | Hit::CrumbPopupEdge | Hit::FilterPop | Hit::ColEdge(_) | Hit::ColumnRow(..) | Hit::ColumnPane(_)
+            | Hit::ColumnEdge(_) | Hit::ColumnHScroll | Hit::ExplorerThumb | Hit::ExplorerFilter | Hit::ExplorerRename
+            | Hit::Sidebar | Hit::SidebarGrip | Hit::PreviewGrip | Hit::OtherPreviewGrip(_) | Hit::FlyoutGrip
+            | Hit::StickyGuide | Hit::FilterOpen | Hit::FilterFocus | Hit::FilterActive | Hit::FilterFunnel | Hit::Tab(_)
+            | Hit::SideHeader(_) | Hit::InfoCard | Hit::InfoGrip | Hit::InfoField | Hit::VideoBar | Hit::VideoSeekHeld
+            | Hit::VideoVolumeHeld | Hit::ArchiveCard | Hit::ArchiveList | Hit::ArchiveRow(_) | Hit::AudioWave
+            | Hit::AudioScroll | Hit::TextView | Hit::TextScroll | Hit::TextHScroll | Hit::DocScroll | Hit::PageMap
+            | Hit::PageMapScroll | Hit::TextBar | Hit::TextField(_) | Hit::DocFind | Hit::DocFindField | Hit::SheetCard
+            | Hit::SheetGrid | Hit::SheetColHeader | Hit::SheetRowHeader | Hit::SheetCorner | Hit::SheetVScroll
+            | Hit::SheetHScroll | Hit::SheetTabs | Hit::Caption(_) | Hit::DialogSurface | Hit::DialogOutside
+            | Hit::BatchSurface | Hit::BatchList | Hit::BatchField(_) | Hit::PaletteSurface | Hit::PaletteCard
+            | Hit::PaletteField | Hit::PaletteRow(_) | Hit::PaletteEdge(_) | Hit::PaletteThumb | Hit::DialogField
+            | Hit::RipPill | Hit::ExtractPill | Hit::PastePill | Hit::EditCrop(_) | Hit::EditRotate | Hit::EditPanel => false,
+        }
     }
 }

@@ -540,8 +540,9 @@ impl App {
                 }))
             }
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                let over = self.hover.is_some_and(Hit::clicks);
                 unsafe {
-                    SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                    SetCursor(LoadCursorW(None, if over { IDC_HAND } else { IDC_ARROW }).ok());
                 }
                 Some(LRESULT(1))
             }
