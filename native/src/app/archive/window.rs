@@ -230,9 +230,9 @@ impl App {
     fn archive_parts(&self) -> Parts {
         let (w, _) = self.size_dip();
         let (left, right) = (GAP, (w - GAP).max(GAP + 1.0));
-        let top = self.toolbar_y();
-        // (The crumbs' highlight reaches over their row.)
-        let nav = rect(left, top + CRUMB_BOX_GROW, right - left, NAV);
+        // Right under the title bar, whose own row is mostly empty: a margin there too left a hole over the path. (The
+        // crumbs' highlight reaches over their row.)
+        let nav = rect(left, TITLE_H + CRUMB_BOX_GROW, right - left, NAV);
         let bar = rect(left, nav.bottom + CRUMB_FOOT, right - left, BAR_H);
         let body = D2D_RECT_F { left, top: bar.bottom + GAP, right, bottom: self.cards_bottom().max(bar.bottom + GAP + 1.0) };
         let tree = (self.settings.archive.tree && self.archive_tree_fits(right - left)).then(|| {
