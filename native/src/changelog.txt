@@ -1,6 +1,6 @@
-4.0.166.0 2027-01-02
+4.0.167.0 2027-01-02
 - Folders on the left of Looker Archive Viewer slide open and closed as they do in the explorer's sidebar.
-- Extract all in Looker Archive Viewer is only as wide as its name, and every button along the top of an archive or explorer window has the same space at both ends.
+- Various bug fixes.
 
 4.0.165.0 2027-01-02
 - Archives now open in Looker Archive Viewer, a window of their own with the archive's folders on the left, a search, and buttons to extract everything or only what you select. Its columns work as the explorer's do: drag them to move or resize them, and right-click one to choose which show. To open them in the photo viewer or in another app, choose it for Archives in Settings > Default apps.
