@@ -27,6 +27,7 @@ mod extract;
 pub(crate) use batchedit::PasteResult;
 pub(crate) use extract::ExtractResult;
 pub(crate) use unlock::Locked;
+use unlock::NewLock;
 pub(crate) use welcome::{SEEN_VIEWER, first_panes};
 mod explorer_columns;
 mod explorer_ops;
@@ -587,6 +588,8 @@ enum Hit {
     ArchiveTool(u8),
     /// An empty archive's Add files… and Add folder… (true).
     ArchiveAddTo(bool),
+    /// An empty ZIP's Set password.
+    ArchiveSetPassword,
     ArchiveTree,
     ArchiveBranch(u32),
     ArchiveChevron(u32),

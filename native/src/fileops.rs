@@ -84,8 +84,8 @@ pub enum Done {
     ArchiveAdded { archive: PathBuf, dir: String, result: Result<(usize, usize), String> },
     /// New archive: made empty, to be opened (app/archive/change.rs).
     ArchiveMade { result: Result<PathBuf, String> },
-    /// A file opened from an archive: the copy taken out, or None when Looker can't show it (app/archive/open.rs).
-    ArchiveOpened { name: String, result: Result<Option<PathBuf>, String> },
+    /// A file opened from an archive: which, and the copy taken out (app/archive/open.rs).
+    ArchiveOpened { archive: PathBuf, entry: String, result: Result<PathBuf, String> },
     /// An archive to extract needs a password, and one typed in was tried (app/unlock.rs).
     ArchiveLocked(Box<crate::app::Locked>),
     PasswordTried { locked: Box<crate::app::Locked>, result: Result<bool, String> },

@@ -128,6 +128,13 @@ fn space_of(root: &Path) -> Option<(u64, u64)> {
     (total > 0).then_some((free.min(total), total))
 }
 
+/// The bytes free where folder `dir` is.
+pub fn free_at(dir: &Path) -> Option<u64> {
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
 /// How full a drive is, as the bar's colour says it (blue, then yellow when there's not much left,
 /// red when there's barely any): by the share left free, as Explorer's bar turns red under 10 %.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

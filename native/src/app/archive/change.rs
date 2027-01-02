@@ -71,7 +71,7 @@ impl App {
             return Some(Err("files can't be added to an archive inside another one".into()));
         }
         if a.locks(None).0 > 0 {
-            return Some(Err(LOCKED.into()));
+            return Some(Err(if zip_by_name(&a.path) { "enter its password first" } else { LOCKED }.into()));
         }
         let known = a.writable.get_or_insert_with(|| {
             let known = Arc::new(OnceLock::new());
@@ -176,6 +176,12 @@ impl App {
             self.show_toast("Another archive is still being worked on", false);
             return;
         }
+        // (Never in the open where they were to be locked.)
+        let pw = arc::password(&a.path);
+        if a.locks_new && pw.is_none() {
+            self.show_toast("This archive has changed since its password was entered. Open it again to add files.", false);
+            return;
+        }
         // The thumbnail thread may still be reading it: stop that first.
         a.thumb_gen.fetch_add(1, Ordering::Relaxed);
         // (Selected once they're in.)
@@ -186,13 +192,32 @@ impl App {
         let run = move || {
             let (total, links) = arc::measure(&paths);
             w.set_total(total);
-            let r = crate::decodehost::archive_add(&archive, &paths, &dir, &mut |written, _| {
+            let r = crate::decodehost::archive_add(&archive, &paths, &dir, pw.as_deref(), &mut |written, _| {
                 w.set_done(written);
                 w.go_on()
             });
+            if r.is_ok() && pw.is_some() {
+                arc::remember(&archive, pw); // (for the new one in its place)
+            }
             Done::ArchiveAdded { archive, dir, result: r.map(|n| (n, links)) }
         };
         self.start_in_window(ex, Box::new(run));
+    }
+
+    /// Set password…, on an empty ZIP.
+    pub(in crate::app) fn archive_set_password(&mut self) {
+        if let Some(p) = self.archive_path().map(Path::to_path_buf) {
+            self.ask_new_password(NewLock::Empty(p));
+        }
+    }
+
+    /// What's added to the empty ZIP `archive` is locked with `pw` from now on (None: isn't). It's kept in memory only.
+    pub(in crate::app) fn archive_lock_new(&mut self, archive: &Path, pw: Option<String>) {
+        if let Some(a) = self.archive.as_mut().filter(|a| a.path == archive && a.list().is_some_and(|l| l.is_empty())) {
+            a.locks_new = pw.is_some();
+            arc::remember(archive, pw);
+        }
+        self.invalidate();
     }
 
     /// New archive: where and what it's called in Windows' Save dialog (starting in `dir`), then made empty and opened.

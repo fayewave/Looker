@@ -54,6 +54,7 @@ struct Lib {
     write_new: unsafe extern "C" fn() -> *mut c_void,
     write_set_format: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     write_set_options: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    write_set_passphrase: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     write_add_filter: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     write_open_filename_w: unsafe extern "C" fn(*mut c_void, *const u16) -> c_int,
     write_header: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
@@ -114,6 +115,7 @@ fn lib() -> Result<&'static Lib, String> {
             write_new: sym!("archive_write_new"),
             write_set_format: sym!("archive_write_set_format"),
             write_set_options: sym!("archive_write_set_options"),
+            write_set_passphrase: sym!("archive_write_set_passphrase"),
             write_add_filter: sym!("archive_write_add_filter"),
             write_open_filename_w: sym!("archive_write_open_filename_w"),
             write_header: sym!("archive_write_header"),
@@ -480,7 +482,7 @@ pub fn try_password(path: &Path, pw: &str) -> Result<bool, String> {
     }
 }
 
-fn is_zip(path: &Path) -> bool {
+pub fn is_zip(path: &Path) -> bool {
     let mut b = [0u8; 2];
     std::fs::File::open(path).is_ok_and(|mut f| std::io::Read::read_exact(&mut f, &mut b).is_ok()) && &b == b"PK"
 }
@@ -761,13 +763,21 @@ fn writable(code: c_int) -> Option<c_int> {
     }
 }
 
-/// Whether files can be added to the archive at `path` (its format is one libarchive writes, and nothing in it is
-/// encrypted).
+/// The zip being written by `w` has its files locked with `pw` (AES-256). An error when they wouldn't be: never on without.
+fn lock_with(l: &Lib, w: *mut c_void, pw: &str) -> Result<(), String> {
+    const CANT: &str = "it can't be locked with that password";
+    let pw = std::ffi::CString::new(pw).ok().filter(|p| !p.is_empty()).ok_or(CANT)?;
+    let ok = unsafe { (l.write_set_options)(w, c"zip:encryption=aes256".as_ptr()) == ARCHIVE_OK && (l.write_set_passphrase)(w, pw.as_ptr()) == ARCHIVE_OK };
+    ok.then_some(()).ok_or_else(|| CANT.into())
+}
+
+/// Whether files can be added to the archive at `path`: its format is one libarchive writes, and if it has a password
+/// it's a zip (the only kind written with one).
 pub fn can_add(path: &Path) -> Result<(), String> {
     let r = Reader::open_with(path, None)?;
     let mut e: *mut c_void = std::ptr::null_mut();
     let first = unsafe { (r.l.next_header)(r.a, &mut e) };
-    if password(path).is_some() || (first == ARCHIVE_OK && unsafe { (r.l.entry_is_encrypted)(e) } > 0) {
+    if (password(path).is_some() || (first == ARCHIVE_OK && unsafe { (r.l.entry_is_encrypted)(e) } > 0)) && !is_zip(path) {
         return Err("files can't be added to an archive with a password".into());
     }
     if first != ARCHIVE_OK && first != ARCHIVE_WARN && first != ARCHIVE_EOF {
@@ -787,10 +797,11 @@ pub fn can_add(path: &Path) -> Result<(), String> {
 
 /// Adds `files` (folders with all inside) to the archive at `path`, in its folder `dir` ("" its top): the archive is
 /// written anew beside it in the same format and compression, every entry copied across except those the new files
-/// replace, then put in its place. Returns how many files went in.
-pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+/// replace, then put in its place. With `pw`, a zip's password, all of it is locked with that. Returns how many files
+/// went in.
+pub fn add(path: &Path, files: &[PathBuf], dir: &str, pw: Option<&str>, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     let tmp = unfinished(path);
-    let r = add_as(path, &tmp, files, dir, progress);
+    let r = add_as(path, &tmp, files, dir, pw, progress);
     if r.is_err() {
         discard(&tmp); // (once libarchive has let go of it)
     }
@@ -801,7 +812,7 @@ pub fn add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u
 }
 
 /// `add`'s work: the archive with the files in it, written as `tmp`.
-fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, pw: Option<&str>, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     // What goes in, and where: each file at dir/name, a folder's files under dir/folder/...
     let mut w = Walk::default();
     w.all(dir.trim_matches('/'), files);
@@ -818,8 +829,8 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
     let replaced: std::collections::HashSet<String> = items.iter().map(|(a, _)| a.to_lowercase()).collect();
 
     let l = lib()?;
-    // (Without its password: the new archive wouldn't have one.)
-    let mut r = Reader::open_with(path, None)?;
+    // (Without a password its locked files stop it: the new archive's wouldn't be locked.)
+    let mut r = Reader::open_with(path, pw)?;
     let w = unsafe { (l.write_new)() };
     if w.is_null() {
         return Err("archive_write_new failed".into());
@@ -857,6 +868,11 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
             if fmt == 0x50000 {
                 unsafe { (l.write_set_options)(w.1, c"zip:hdrcharset=UTF-8".as_ptr()) };
             }
+            match pw {
+                Some(pw) if fmt == 0x50000 => lock_with(l, w.1, pw)?,
+                Some(_) => return Err("files can't be added to this kind of archive with a password".into()),
+                None => {}
+            }
             let n = unsafe { (l.filter_count)(r.a) };
             for i in 0..n {
                 let f = unsafe { (l.filter_code)(r.a, i) };
@@ -876,8 +892,13 @@ fn add_as(path: &Path, tmp: &Path, files: &[PathBuf], dir: &str, progress: &mut 
         if (rc != ARCHIVE_OK && rc != ARCHIVE_WARN) || e.is_null() {
             return Err(r.error());
         }
-        if unsafe { (l.entry_is_encrypted)(e) } > 0 {
+        let locked = unsafe { (l.entry_is_encrypted)(e) } > 0;
+        if locked && pw.is_none() {
             return Err("it has encrypted files, which Looker can't copy across".into());
+        }
+        // (Written anew, all of them are locked: not something to do to files that weren't.)
+        if pw.is_some() && !locked && unsafe { (l.entry_filetype)(e) } & AE_IFMT != AE_IFDIR && unsafe { (l.entry_size)(e) } > 0 {
+            return Err("only some of its files have a password".into());
         }
         // Its path as the listing names it: replaced ones are left out.
         let w16 = unsafe { (l.entry_pathname_w)(e) };
@@ -1137,8 +1158,8 @@ pub fn create_empty(dest: &Path, kind: NewKind) -> Result<(), String> {
 /// out) as each one's name and below, in a new archive written to `dest` (written beside it first, then named, so
 /// a cancelled or failed one leaves nothing behind). `total` is set to the bytes to read before any are; `progress`
 /// hears the bytes read and each file's name, and stops it by returning false. Returns how many files went in, and
-/// what couldn't be read or is a link, with why.
-pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnMut(u64), progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<(usize, Vec<Left>), String> {
+/// what couldn't be read or is a link, with why. With `pw` its files are locked with that password (a ZIP's only).
+pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, pw: Option<&str>, total: &mut dyn FnMut(u64), progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<(usize, Vec<Left>), String> {
     let mut walked = Walk::default();
     walked.all("", files);
     let (items, mut left) = (walked.items, walked.left);
@@ -1174,6 +1195,11 @@ pub fn create(dest: &Path, files: &[PathBuf], kind: NewKind, total: &mut dyn FnM
         }
         // Options a build doesn't know are only a warning (the defaults are fine too).
         (l.write_set_options)(w.1, options.as_ptr() as *const c_char);
+        match pw {
+            Some(pw) if kind == NewKind::Zip => lock_with(l, w.1, pw)?,
+            Some(_) => return Err("only a ZIP can have a password".into()),
+            None => {}
+        }
         let t: Vec<u16> = tmp.as_os_str().encode_wide_nul();
         if (l.write_open_filename_w)(w.1, t.as_ptr()) != ARCHIVE_OK {
             return Err(werr(&w));
@@ -1248,7 +1274,7 @@ mod tests {
             let ok = std::process::Command::new("tar").current_dir(&src).args([flags, ar.to_str().unwrap(), "a.txt", "inner"]).status().unwrap();
             assert!(ok.success(), "tar made {name}");
             can_add(&ar).unwrap();
-            assert_eq!(add(&ar, &[extra.clone()], "inner", &mut |_, _| true).unwrap(), 1, "{name}");
+            assert_eq!(add(&ar, &[extra.clone()], "inner", None, &mut |_, _| true).unwrap(), 1, "{name}");
             let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
             assert!(names.contains(&"inner/added.txt".to_string()) && names.contains(&"a.txt".to_string()) && names.contains(&"inner/b.txt".to_string()), "{name}: {names:?}");
             let mut got = None;
@@ -1259,13 +1285,69 @@ mod tests {
             .unwrap();
             assert_eq!(got.as_deref(), Some(&b"added later"[..]), "{name}");
             // Again: it replaces, not doubles.
-            add(&ar, &[extra.clone()], "inner", &mut |_, _| true).unwrap();
+            add(&ar, &[extra.clone()], "inner", None, &mut |_, _| true).unwrap();
             assert_eq!(list(&ar).unwrap().entries.iter().filter(|e| e.path == "inner/added.txt").count(), 1, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An empty one lists as empty, takes files and keeps its format; a folder with the archive in it leaves that out.
+    /// A zip made with a password, then added to: what's in it is locked, before and after, and opens with that password only.
+    #[test]
+    #[ignore]
+    fn a_new_zip_can_have_a_password() {
+        let d = scratch("newlock");
+        let secret = b"the secret is out ".repeat(40);
+        std::fs::write(d.join("a.txt"), &secret).unwrap();
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        std::fs::write(d.join("in").join("b.txt"), &secret).unwrap();
+        std::fs::write(d.join("empty.txt"), b"").unwrap();
+        let pw = "p\u{e4}ss w0rd";
+        let locked = |ar: &Path, want: usize| {
+            remember(ar, None);
+            let l = list(ar).unwrap();
+            let files: Vec<&Entry> = l.entries.iter().filter(|e| !e.dir && e.size > 0).collect();
+            assert!(files.len() == want && files.iter().all(|e| e.encrypted), "{:?}", l.entries);
+            let x = extract(ar, &d.join("without"), "", &|e| e.size > 0, &mut |_, _| true).unwrap();
+            assert_eq!((x.files, x.skipped_encrypted), (0, want));
+            assert_eq!((try_password(ar, "other"), try_password(ar, pw)), (Ok(false), Ok(true)));
+            remember(ar, Some(pw.into()));
+            let out = unique(&d.join("with"));
+            assert!(extract(ar, &out, "", &|_| true, &mut |_, _| true).unwrap().failed == 0);
+            out
+        };
+        // Made with its files.
+        let ar = d.join("made.zip");
+        assert!(create(&ar, &[d.join("a.txt"), d.join("in")], NewKind::SevenZip, Some(pw), &mut |_| {}, &mut |_, _| true).is_err() && !ar.exists());
+        create(&ar, &[d.join("a.txt"), d.join("in"), d.join("empty.txt")], NewKind::Zip, Some(pw), &mut |_| {}, &mut |_, _| true).unwrap();
+        let out = locked(&ar, 2);
+        assert_eq!(std::fs::read(out.join("in").join("b.txt")).unwrap(), secret);
+        assert!(out.join("empty.txt").exists());
+        // Added to: not without its password, nor with another.
+        std::fs::write(d.join("c.txt"), &secret).unwrap();
+        let before = std::fs::read(&ar).unwrap();
+        for wrong in [None, Some("other")] {
+            assert!(add(&ar, &[d.join("c.txt")], "", wrong, &mut |_, _| true).is_err());
+            assert_eq!(std::fs::read(&ar).unwrap(), before);
+        }
+        assert!(can_add(&ar).is_ok());
+        add(&ar, &[d.join("c.txt")], "in", Some(pw), &mut |_, _| true).unwrap();
+        let out = locked(&ar, 3);
+        for f in ["a.txt", "in\\b.txt", "in\\c.txt"] {
+            assert_eq!(std::fs::read(out.join(f)).unwrap(), secret);
+        }
+        // Made empty, then filled.
+        let ar = d.join("filled.zip");
+        create_empty(&ar, NewKind::Zip).unwrap();
+        add(&ar, &[d.join("a.txt")], "", Some(pw), &mut |_, _| true).unwrap();
+        locked(&ar, 1);
+        // One that isn't locked doesn't become so.
+        let ar = d.join("open.zip");
+        create(&ar, &[d.join("a.txt")], NewKind::Zip, None, &mut |_| {}, &mut |_, _| true).unwrap();
+        assert!(add(&ar, &[d.join("c.txt")], "", Some(pw), &mut |_, _| true).unwrap_err().contains("only some"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     #[ignore]
     fn an_empty_archive_takes_files() {
@@ -1276,11 +1358,11 @@ mod tests {
             create_empty(&ar, kind).unwrap();
             assert_eq!(list(&ar).unwrap().entries, [], "{kind:?}");
             can_add(&ar).unwrap();
-            assert_eq!(add(&ar, &[ar.clone()], "", &mut |_, _| true).unwrap_err(), "it can't be added to itself");
-            assert_eq!(add(&ar, &[d.join("a.txt")], "", &mut |_, _| true).unwrap(), 1, "{kind:?}");
+            assert_eq!(add(&ar, &[ar.clone()], "", None, &mut |_, _| true).unwrap_err(), "it can't be added to itself");
+            assert_eq!(add(&ar, &[d.join("a.txt")], "", None, &mut |_, _| true).unwrap(), 1, "{kind:?}");
             assert_eq!(list(&ar).unwrap().entries.len(), 1, "{kind:?}");
             assert_eq!(std::fs::read(&ar).unwrap()[..2], if kind == NewKind::Zip { *b"PK" } else { *b"7z" });
-            add(&ar, &[d.clone()], "", &mut |_, _| true).unwrap();
+            add(&ar, &[d.clone()], "", None, &mut |_, _| true).unwrap();
             let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
             assert!(!names.iter().any(|n| n.ends_with(&format!("new.{}", kind.ext()))), "{names:?}");
         }
@@ -1299,7 +1381,7 @@ mod tests {
         for kind in [NewKind::Zip, NewKind::SevenZip] {
             let ar = dir.join(format!("out.{}", kind.ext()));
             let mut total = 0;
-            let n = create(&ar, &[src.join("a.txt"), src.join("inner")], kind, &mut |t| total = t, &mut |_, _| true).unwrap();
+            let n = create(&ar, &[src.join("a.txt"), src.join("inner")], kind, None, &mut |t| total = t, &mut |_, _| true).unwrap();
             assert_eq!((n, total), ((2, Vec::new()), 11), "{kind:?}");
             let names: Vec<String> = list(&ar).unwrap().entries.into_iter().map(|e| e.path).collect();
             assert!(names.contains(&"a.txt".to_string()) && names.contains(&"inner/caf\u{e9} b.txt".to_string()), "{kind:?}: {names:?}");
@@ -1315,7 +1397,7 @@ mod tests {
             assert!(ok.status.success(), "{kind:?}: tar lists it");
             // Cancelled: nothing left behind.
             let ar2 = dir.join(format!("cancelled.{}", kind.ext()));
-            assert!(create(&ar2, &[src.join("a.txt")], kind, &mut |_| {}, &mut |_, _| false).is_err());
+            assert!(create(&ar2, &[src.join("a.txt")], kind, None, &mut |_| {}, &mut |_, _| false).is_err());
             assert!(!ar2.exists() && !ar2.with_extension(format!("{}.looker-new", kind.ext())).exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1449,7 +1531,7 @@ mod tests {
             let out = d.join(format!("{ar}.out"));
             extract(&p, &out, "", &|_| true, &mut |_, _| true).unwrap();
             assert!(out.join(want).exists(), "{ar}");
-            add(&p, &[d.join("more.txt")], "", &mut |_, _| true).unwrap();
+            add(&p, &[d.join("more.txt")], "", None, &mut |_, _| true).unwrap();
             assert!(names_in(&p).contains(&want.to_string()) && names_in(&p).len() == 2, "{ar}: {:?}", names_in(&p));
         }
     }
@@ -1506,7 +1588,7 @@ mod tests {
         for kind in [NewKind::Zip, NewKind::SevenZip] {
             let ar = d.join(format!("out.{}", kind.ext()));
             let files = [d.join("one").join("report.txt"), d.join("two").join("report.txt"), d.join("held.txt")];
-            let (n, left) = create(&ar, &files, kind, &mut |_| {}, &mut |_, _| true).unwrap();
+            let (n, left) = create(&ar, &files, kind, None, &mut |_| {}, &mut |_, _| true).unwrap();
             assert_eq!((n, left.len()), (2, 1), "{left:?}");
             assert_eq!(left[0].0, files[2]);
             assert_eq!(names_in(&ar), ["report (2).txt", "report.txt"], "{kind:?}");
@@ -1528,7 +1610,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(400));
                 drop(held);
             });
-            add(&d.join("t.zip"), &[d.join("more.txt")], "", &mut |_, _| true).unwrap();
+            add(&d.join("t.zip"), &[d.join("more.txt")], "", None, &mut |_, _| true).unwrap();
             t.join().unwrap();
             assert_eq!(names_in(&d.join("t.zip")), ["a.txt", "more.txt"]);
         }
@@ -1593,7 +1675,7 @@ mod tests {
         let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(src.join("loop")).arg(&src).output().unwrap();
         assert!(ok.status.success());
         tar(&d.join("t.tar"), &[("x.txt", b'0', "", 1, b"x")]);
-        let n = add(&d.join("t.tar"), &[src], "", &mut |_, _| true).unwrap();
+        let n = add(&d.join("t.tar"), &[src], "", None, &mut |_, _| true).unwrap();
         assert_eq!(n, 1);
     }
 
@@ -1607,7 +1689,7 @@ mod tests {
         std::fs::write(d.join("n.txt"), b"new").unwrap();
         let before = std::fs::read(&ar).unwrap();
         let mut heard = Vec::new();
-        let r = add(&ar, &[d.join("n.txt")], "", &mut |n, name| {
+        let r = add(&ar, &[d.join("n.txt")], "", None, &mut |n, name| {
             heard.push((n, name.to_string()));
             false
         });
@@ -1675,7 +1757,7 @@ mod tests {
                 assert!(&std::fs::read(out.join(n)).unwrap() == bytes, "{name}: {n}");
             }
             println!("  {} files, password tried in {ms} ms", x.files);
-            assert!(can_add(&p).is_err() && add(&p, &[src.join("s.txt")], "", &mut |_, _| true).is_err(), "{name}");
+            assert!((is_zip(&p) || can_add(&p).is_err()) && add(&p, &[src.join("s.txt")], "", None, &mut |_, _| true).is_err(), "{name}");
             // One that changed asks again.
             remember(&p, None);
             assert_eq!(password(&p), None);

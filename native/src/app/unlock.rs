@@ -34,7 +34,57 @@ pub struct Locked {
     pub partly: bool,
 }
 
+/// What a new password is for.
+pub(super) enum NewLock {
+    /// The empty ZIP at this path: what's added to it from now on.
+    Empty(PathBuf),
+    /// Compress to > ZIP file with password: these files.
+    Compress(Vec<PathBuf>),
+}
+
 impl App {
+    /// Asks for a new password, twice (what's typed shows as dots).
+    pub(super) fn ask_new_password(&mut self, what: NewLock) {
+        self.new_password_dialog(what, None, false);
+    }
+
+    fn new_password_dialog(&mut self, what: NewLock, first: Option<String>, differed: bool) {
+        let (title, go) = match (&first, &what) {
+            (None, _) => ("Set password", "Next"),
+            (Some(_), NewLock::Empty(_)) => ("Confirm password", "Set password"),
+            (Some(_), NewLock::Compress(_)) => ("Confirm password", "Compress"),
+        };
+        let body = match first {
+            Some(_) => "Enter the password again.",
+            None if differed => "The passwords didn't match. Enter a new one.",
+            None => "This password will be needed to open the files. Their names stay visible. A forgotten password can't be recovered.",
+        };
+        let mut buttons = vec![ui::DialogButton { enabled: false, ..ui::DialogButton::new(go, Choice::Confirm) }];
+        if first.is_none() && matches!(&what, NewLock::Empty(p) if arc::password(p).is_some()) {
+            buttons.push(ui::DialogButton::new("Remove password", Choice::Discard));
+        }
+        buttons.push(ui::DialogButton::new("Cancel", Choice::Cancel));
+        let mut field = ui::TextField::new(TextEdit::new(""));
+        field.hidden = true;
+        let d = ui::Dialog::new(title.into(), body.into(), buttons, 0, true).with_field(field);
+        self.open_dialog_ui(DialogKind::NewPassword(what, first), d);
+    }
+
+    pub(super) fn new_password_answer(&mut self, what: NewLock, first: Option<String>, choice: Choice, typed: String) {
+        let pw = match (choice, first) {
+            (Choice::Discard, _) => None,
+            (Choice::Confirm, _) if typed.is_empty() => return,
+            (Choice::Confirm, None) => return self.new_password_dialog(what, Some(typed), false),
+            (Choice::Confirm, Some(first)) if first != typed => return self.new_password_dialog(what, None, true),
+            (Choice::Confirm, Some(first)) => Some(first),
+            _ => return,
+        };
+        match what {
+            NewLock::Empty(archive) => self.archive_lock_new(&archive, pw),
+            NewLock::Compress(paths) => self.compress(paths, arc::NewKind::Zip, pw),
+        }
+    }
+
     /// Asks for the password, unless it has been given since.
     pub(super) fn ask_password(&mut self, l: Locked) {
         if !l.wrong && arc::password(&l.archive).is_some() {

@@ -107,6 +107,8 @@ pub(super) struct ArchiveView {
     thumb_gen: Arc<AtomicU64>,
     /// Whether files can be added: asked on a thread when something is first dragged over it.
     writable: Option<Arc<OnceLock<Result<(), String>>>>,
+    /// Its password was known when it was read (or set for an empty one): what's added is locked with it.
+    locks_new: bool,
     /// Whether it has the arrows (clicked into, or nothing else to have them): arrowing through the explorer onto
     /// an archive mustn't stop there.
     focused: bool,
@@ -264,6 +266,11 @@ impl ArchiveView {
         self.thumbs.clear();
         self.writable = None;
     }
+}
+
+/// A ZIP, as its name says (a comic book's .cbz too).
+fn zip_by_name(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("cbz"))
 }
 
 /// The folder `path` is in ("" the archive's top).
@@ -485,6 +492,7 @@ impl App {
                     thumb_px: Arc::new(Mutex::new(Vec::new())),
                     thumb_gen: Arc::new(AtomicU64::new(0)),
                     writable: None,
+                    locks_new: false,
                     focused,
                     keep: Vec::new(),
                     sort: (Col::Name, false),
@@ -502,6 +510,7 @@ impl App {
                     a.side.load(&l.entries);
                 }
                 a.entries = Some(r);
+                a.locks_new = arc::password(&a.path).is_some();
                 let dir = std::mem::take(&mut a.dir);
                 // Still there after a relist? Else its top.
                 let keep = dir.is_empty() || a.list().is_some_and(|l| l.iter().any(|e| e.dir && e.path == dir));
@@ -724,6 +733,7 @@ impl App {
             Some(Err(_)) if a.shut() => Some("This archive is locked with a password".to_string()),
             Some(Err(e)) => Some(format!("Can't read this archive: {e}")),
             Some(Ok(_)) if a.rows.is_empty() && a.searching() => Some("Nothing in this archive has that in its name".to_string()),
+            Some(Ok(_)) if fill && a.locks_new => Some("This archive is empty. Files you add will be locked with the password.".to_string()),
             Some(Ok(_)) if fill => Some("This archive is empty. Drag files into it, or choose what to add.".to_string()),
             Some(Ok(_)) if a.rows.is_empty() => Some(if a.dir.is_empty() { "This archive is empty" } else { "This folder is empty" }.to_string()),
             _ => None,
@@ -736,11 +746,15 @@ impl App {
             g.text(&wide(&n), &g.fonts.body, rect(list.left, list.top + 12.0, list.right - list.left, 24.0), rgb(t.placeholder), Align::Center);
         }
         if fill {
-            let labels = ["Add files\u{2026}", "Add folder\u{2026}"];
-            let ws = labels.map(|l| g.measure(&wide(l), &g.fonts.body).ceil() + 28.0);
-            let mut x = g.snap((list.left + list.right - ws[0] - ws[1] - 8.0) / 2.0);
-            for (i, (label, w)) in labels.into_iter().zip(ws).enumerate() {
-                let (id, r, on) = (Hit::ArchiveAddTo(i == 1), rect(x, list.top + 46.0, w, BTN), self.extracting.is_none());
+            let mut buttons = vec![(Hit::ArchiveAddTo(false), "Add files\u{2026}"), (Hit::ArchiveAddTo(true), "Add folder\u{2026}")];
+            // (Only a ZIP is written with one.)
+            if zip_by_name(&a.path) {
+                buttons.push((Hit::ArchiveSetPassword, if a.locks_new { "Change password\u{2026}" } else { "Set password\u{2026}" }));
+            }
+            let ws: Vec<f32> = buttons.iter().map(|(_, l)| g.measure(&wide(l), &g.fonts.body).ceil() + 28.0).collect();
+            let mut x = g.snap((list.left + list.right - ws.iter().sum::<f32>() - 8.0 * (ws.len() - 1) as f32) / 2.0);
+            for ((id, label), w) in buttons.into_iter().zip(ws) {
+                let (r, on) = (rect(x, list.top + 46.0, w, BTN), self.extracting.is_none());
                 if on {
                     self.hits.add(id, r);
                 }
@@ -1730,6 +1744,7 @@ mod tests {
             thumb_px: Arc::new(Mutex::new(Vec::new())),
             thumb_gen: Arc::new(AtomicU64::new(0)),
             writable: None,
+            locks_new: false,
             focused: true,
             keep: Vec::new(),
             sort: (Col::Name, false),

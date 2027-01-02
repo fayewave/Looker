@@ -202,6 +202,8 @@ pub(super) enum Action {
     ArchiveExtractTo,
     /// The explorer's row menu: Compress to ▸ ZIP file / 7z file (app/extract.rs).
     Compress(crate::imaging::archive::NewKind),
+    /// Its ZIP file with password… (app/unlock.rs).
+    CompressLocked,
     /// Convert to ▸ a format (app/extract.rs, convert.rs): the explorer's rows or the viewer's picture.
     Convert(crate::convert::Target),
     ArchiveCopy,

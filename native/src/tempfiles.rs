@@ -27,6 +27,11 @@ struct From {
     archive: PathBuf,
     inside: String,
     locked: bool,
+    /// The archive's date then: another since isn't the same.
+    stamp: u64,
+    /// How many windows were opened on it, and whether the folder's photos are on their way.
+    windows: u32,
+    bringing: bool,
 }
 
 static FROM: std::sync::Mutex<Vec<From>> = std::sync::Mutex::new(Vec::new());
@@ -36,7 +41,49 @@ pub fn note_opened(dir: &Path, archive: &Path, inside: &str, locked: bool) {
     let mut all = FROM.lock().unwrap();
     // (An archive in a locked one.)
     let locked = locked || all.iter().any(|f| f.locked && archive.starts_with(&f.dir));
-    all.push(From { dir: dir.to_path_buf(), archive: archive.to_path_buf(), inside: inside.to_string(), locked });
+    all.push(From { dir: dir.to_path_buf(), archive: archive.to_path_buf(), inside: inside.to_string(), locked, stamp: crate::engine::stamp(archive), windows: 0, bringing: false });
+}
+
+/// The copy of `entry`, of folder `inside` of `archive`, that an earlier one opened from there has with it.
+pub fn again(archive: &Path, inside: &str, entry: &str) -> Option<PathBuf> {
+    let stamp = crate::engine::stamp(archive);
+    let all = FROM.lock().unwrap();
+    all.iter().filter(|f| f.archive == archive && f.inside == inside && f.stamp == stamp).find_map(|f| crate::imaging::archive::safe_target(&f.dir, entry, inside).filter(|p| p.is_file()))
+}
+
+fn with<T>(dir: &Path, f: impl FnOnce(&mut From) -> T) -> Option<T> {
+    FROM.lock().unwrap().iter_mut().find(|x| x.dir == dir).map(f)
+}
+
+/// A window opens on folder `dir`.
+pub fn took(dir: &Path) {
+    with(dir, |f| f.windows += 1);
+}
+
+/// A window showing `file` closed.
+pub fn let_go(file: &Path) {
+    if let Some(dir) = file.parent() {
+        with(dir, |f| f.windows = f.windows.saturating_sub(1));
+    }
+}
+
+/// Whether a window is still open on `dir`.
+pub fn in_use(dir: &Path) -> bool {
+    with(dir, |f| f.windows > 0).unwrap_or(false)
+}
+
+/// The photos for `dir` are about to be brought; false when they are already.
+pub fn start_bringing(dir: &Path) -> bool {
+    with(dir, |f| !std::mem::replace(&mut f.bringing, true)).unwrap_or(false)
+}
+
+pub fn done_bringing(dir: &Path) {
+    with(dir, |f| f.bringing = false);
+}
+
+/// Where they're written first.
+pub fn part_of(dir: &Path) -> PathBuf {
+    dir.with_extension("part")
 }
 
 /// A file of an archive, opened from it: this copy is only looked at, as changes to it wouldn't be in the archive.
@@ -70,10 +117,13 @@ pub fn shown(p: &Path) -> PathBuf {
 }
 
 /// Looker is closing: what was opened from archives with a password doesn't stay behind. (One still in use does, until
-/// it's two days old.)
+/// it's two days old, and one someone has worked on.)
 pub fn forget_locked() {
     for f in FROM.lock().unwrap().iter().filter(|f| f.locked) {
-        let _ = std::fs::remove_dir_all(&f.dir);
+        if std::fs::metadata(&f.dir).is_ok_and(|m| !worked_on(&f.dir, &m)) {
+            let _ = std::fs::remove_dir_all(&f.dir);
+        }
+        let _ = std::fs::remove_dir_all(part_of(&f.dir));
     }
 }
 
@@ -155,6 +205,11 @@ mod tests {
             std::fs::create_dir_all(dir.join(name)).unwrap();
             std::fs::File::create(dir.join(name).join("a.txt")).unwrap().set_modified(saved).unwrap();
         }
+        // (As those for other apps are.)
+        let read_only = dir.join("old").join("a.txt");
+        let mut p = std::fs::metadata(&read_only).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&read_only, p).unwrap();
         std::thread::sleep(Duration::from_millis(30));
         clean(&dir, Duration::from_millis(1));
         assert!(dir.join("edited").join("a.txt").exists() && !dir.join("one").exists() && !dir.join("old").exists());

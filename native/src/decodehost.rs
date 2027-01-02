@@ -706,7 +706,7 @@ pub fn archive_extract(path: &Path, dest: &Path, strip: &str, pick: Option<&[Str
 
 /// Adds `files` to the archive in folder `dir` (imaging/archive.rs `add`), in a host; `progress` as for
 /// `archive_extract`.
-pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
+pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, pw: Option<&str>, progress: &mut dyn FnMut(u64, &str) -> bool) -> Result<usize, String> {
     if active() {
         let stamp = crate::engine::stamp(path);
         if let Some(why) = crashed(path, stamp) {
@@ -719,6 +719,7 @@ pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn
                 w.path(f);
             }
             w.str(dir);
+            w.opt_str(&pw.map(str::to_string));
         };
         let mut on = |b: &[u8]| {
             let mut r = wire::R(b);
@@ -737,7 +738,7 @@ pub fn archive_add(path: &Path, files: &[PathBuf], dir: &str, progress: &mut dyn
             }
         }
     }
-    crate::imaging::archive::add(path, files, dir, progress)
+    crate::imaging::archive::add(path, files, dir, pw, progress)
 }
 
 /// The file's metadata (metadata.rs `read`), read in a host. A crash there leaves the file without it.
@@ -1362,8 +1363,8 @@ fn run_job(kind: u8, r: &mut wire::R, w: &mut wire::W, wic: Option<&windows::Win
                     None => return false,
                 }
             }
-            let Some(dir) = r.str() else { return false };
-            let res = crate::imaging::archive::add(&path, &files, &dir, &mut |n, name| {
+            let (Some(dir), Some(pw)) = (r.str(), r.opt_str()) else { return false };
+            let res = crate::imaging::archive::add(&path, &files, &dir, pw.as_deref(), &mut |n, name| {
                 send_progress(|p| {
                     p.u64(n);
                     p.str(name);
@@ -1603,7 +1604,7 @@ pub(crate) mod wire {
             self.path(p);
             self.opt_str(&crate::imaging::archive::password(p));
         }
-        fn opt_str(&mut self, s: &Option<String>) {
+        pub fn opt_str(&mut self, s: &Option<String>) {
             match s {
                 Some(s) => {
                     self.u8(1);

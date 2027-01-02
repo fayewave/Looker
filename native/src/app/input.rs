@@ -1218,6 +1218,7 @@ impl App {
                             Some(Hit::ArchiveCol(c)) => self.archive_sort(c),
                             Some(Hit::ArchiveTool(i)) => self.archive_tool(i),
                             Some(Hit::ArchiveAddTo(folder)) => self.archive_add_picked(folder),
+                            Some(Hit::ArchiveSetPassword) => self.archive_set_password(),
                             Some(Hit::ArchiveBranch(i)) => self.archive_branch_click(i as usize),
                             Some(Hit::ArchiveChevron(i)) => self.archive_branch_toggle(i as usize),
                             Some(Hit::ArchiveFindClear) => self.archive_find_clear(),
@@ -2791,6 +2792,9 @@ impl App {
                 WM_DESTROY => {
                     self.explorer.shell_windows.clear(); // out of the shell's list of folder windows
                     self.keep_places();
+                    if let Some(p) = self.current_path() {
+                        crate::tempfiles::let_go(p);
+                    }
                     self.close_video(); // stops the sound now, and traces its counts
                     crate::shell_icons::forget(self.hwnd);
                     super::awake::forget(self.hwnd);
@@ -2894,7 +2898,7 @@ impl Hit {
             | Hit::VideoTime | Hit::VideoFullscreen | Hit::VideoPrevChapter | Hit::VideoNextChapter | Hit::VideoLoop
             | Hit::VideoSpeed | Hit::VideoSubs | Hit::MotionBadge | Hit::ArchiveBack | Hit::ArchiveForward
             | Hit::ArchiveUp | Hit::ArchiveCrumb(_) | Hit::ArchiveExtractAll | Hit::ArchiveExtractTo | Hit::ArchiveUnlock
-            | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveAddTo(_) | Hit::ArchiveBranch(_)
+            | Hit::ArchiveWindow | Hit::ArchiveCol(_) | Hit::ArchiveTool(_) | Hit::ArchiveAddTo(_) | Hit::ArchiveSetPassword | Hit::ArchiveBranch(_)
             | Hit::ArchiveChevron(_) | Hit::ArchiveFindClear
             | Hit::AudioClear | Hit::PageMapPage(_) | Hit::TextButton(_) | Hit::TextFoot(_) | Hit::TextMenuBar(_)
             | Hit::ModelCube | Hit::DocFindButton(_) | Hit::SheetTab(_) | Hit::BatchToggle(_) | Hit::BatchButton(_)

@@ -479,6 +479,7 @@ impl App {
             Hit::DocFindField => Info::edit("Find in document", self.doc_find.as_ref().map(|f| f.field.edit.text()).unwrap_or_default()),
             Hit::ArchiveFind => Info::edit("Search this archive", self.archive_find_text()),
             Hit::ArchiveTool(i) => Info::button(self.archive_tool_name(i)),
+            Hit::ArchiveSetPassword => Info::button("Set password"),
             Hit::ArchiveAddTo(folder) => Info::button(if folder { "Add folder" } else { "Add files" }),
             Hit::ArchiveWindow => Info::button("Open in archive window"),
             Hit::ArchiveBranch(_) => Info::item(UIA_TreeItemControlTypeId, inside(), false),

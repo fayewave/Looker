@@ -44,6 +44,8 @@ pub(super) enum DialogKind {
     Rename(PathBuf),
     /// A locked archive's password (unlock.rs). Discard: go on without what's locked.
     Password(Box<super::unlock::Locked>),
+    /// A password for a new archive, typed twice: the first once there is one (unlock.rs).
+    NewPassword(super::unlock::NewLock, Option<String>),
     /// Files for an archive's folder, some of them there already (archive/change.rs).
     ArchiveReplace { archive: PathBuf, paths: Vec<PathBuf>, dir: String },
     Reset,
@@ -624,7 +626,7 @@ impl App {
 
     /// After the text changed: Rename can't commit an empty name, nor an archive's password be empty.
     fn field_changed(&mut self) {
-        if let Some((DialogKind::Password(_), d)) = &mut self.dialog {
+        if let Some((DialogKind::Password(_) | DialogKind::NewPassword(..), d)) = &mut self.dialog {
             d.buttons[0].enabled = d.field.as_ref().is_some_and(|f| !f.edit.units().is_empty());
         }
         if let Some((DialogKind::Rename(_), d)) = &mut self.dialog {
@@ -796,11 +798,14 @@ impl App {
         if let DialogKind::Password(l) = kind {
             return self.password_answer(*l, choice, field.unwrap_or_default());
         }
+        if let DialogKind::NewPassword(what, first) = kind {
+            return self.new_password_answer(what, first, choice, field.unwrap_or_default());
+        }
         if choice != Choice::Confirm {
             return;
         }
         match kind {
-            DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::EditClose | DialogKind::PresetUnsaved(..) | DialogKind::Password(_) => {}
+            DialogKind::NewPassword(..) | DialogKind::TextClose(_) | DialogKind::InfoClose | DialogKind::EditClose | DialogKind::PresetUnsaved(..) | DialogKind::Password(_) => {}
             DialogKind::InfoDiscard => self.info_discard_all(),
             DialogKind::Notice => {}
             DialogKind::DvdNeedsCss(path) => self.choose_dvdcss(Some(path)),
@@ -990,7 +995,7 @@ impl App {
             Done::Compressed { dest, result } => self.on_compressed(dest, result),
             Done::ArchiveAdded { archive, dir, result } => self.on_archive_added(archive, dir, result),
             Done::ArchiveMade { result } => self.on_archive_made(result),
-            Done::ArchiveOpened { name, result } => self.on_archive_opened(name, result),
+            Done::ArchiveOpened { archive, entry, result } => self.on_archive_opened(archive, entry, result),
             Done::ArchiveCopied { result } => self.on_archive_copied(result),
             Done::ArchiveLocked(l) => {
                 self.job_over(super::extract::Slot::Files);

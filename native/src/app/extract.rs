@@ -233,7 +233,7 @@ pub(super) fn problem(done: &Done) -> Option<(&'static str, String)> {
         Done::Compressed { result: Ok((_, left)), .. } if !left.is_empty() => Some(("Some files weren't compressed", failures(left))),
         Done::Compressed { dest, result: Err(e) } if e != "cancelled" => Some(("Couldn't compress", format!("{}: {e}", file_name(dest)))),
         Done::ArchiveAdded { archive, result: Err(e), .. } if e != "cancelled" => Some(("Couldn't add the files", format!("{}: {e}", file_name(archive)))),
-        Done::ArchiveOpened { name, result: Err(e) } if e != "cancelled" => Some(("Couldn't open the file", format!("{name}: {e}"))),
+        Done::ArchiveOpened { entry, result: Err(e), .. } if e != "cancelled" => Some(("Couldn't open the file", format!("{}: {e}", entry.rsplit('/').next().unwrap_or(entry)))),
         Done::ArchiveCopied { result: Err(e) } if e != "cancelled" => Some(("Couldn't copy from the archive", e.clone())),
         Done::Converted { written, failed, cancelled: false, .. } if !failed.is_empty() => {
             Some((if written.is_empty() { "Couldn't convert" } else { "Some pictures weren't converted" }, failures(failed)))
@@ -422,8 +422,8 @@ impl App {
         self.invalidate();
     }
 
-    /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder.
-    pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind) {
+    /// The row menu's Compress to: `paths` into a new archive of `kind` in their folder, locked with `pw` if there's one.
+    pub(super) fn compress(&mut self, paths: Vec<PathBuf>, kind: arc::NewKind, pw: Option<String>) {
         // (A file in a folder that's picked too goes in with the folder.)
         let paths = crate::explorer::outermost(paths.into_iter().filter(|p| !fileops::is_shell_name(p)).collect());
         if self.extracting.is_some() || paths.is_empty() {
@@ -440,10 +440,13 @@ impl App {
         let ex = Extracting::new(Slot::Files, "Compressing", file_name(&dest), 0, None);
         let w = ex.clone();
         let run = move || {
-            let r = arc::create(&dest, &paths, kind, &mut |t| w.total.store(t, Ordering::Relaxed), &mut |n, _| {
+            let r = arc::create(&dest, &paths, kind, pw.as_deref(), &mut |t| w.total.store(t, Ordering::Relaxed), &mut |n, _| {
                 w.set_done(n);
                 w.go_on()
             });
+            if r.is_ok() && pw.is_some() {
+                arc::remember(&dest, pw);
+            }
             Done::Compressed { dest, result: r }
         };
         self.start_in_window(ex, Box::new(run));

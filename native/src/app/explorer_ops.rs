@@ -802,6 +802,7 @@ impl App {
             let rows = vec![
                 item(Action::Compress(NewKind::Zip), 0xF012, "ZIP file", None, free),
                 item(Action::Compress(NewKind::SevenZip), 0xF012, "7z file", None, free),
+                item(Action::CompressLocked, 0xF012, "ZIP file with password\u{2026}", None, free),
             ];
             e.push(Entry::Sub(Some(0xF012), "Compress to".into(), rows));
             skip.push("compress");
@@ -1277,7 +1278,8 @@ impl App {
             (Action::ArchiveExtractHere, MenuKind::Rows(_)) => self.extract_archives(paths, false),
             (Action::PasteEdits(copy), MenuKind::Rows(_)) => self.paste_edits(paths, copy),
             (Action::ArchiveExtractTo, MenuKind::Rows(_)) => self.extract_archives(paths, true),
-            (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind),
+            (Action::Compress(kind), MenuKind::Rows(_)) => self.compress(paths, kind, None),
+            (Action::CompressLocked, MenuKind::Rows(_)) => self.ask_new_password(NewLock::Compress(paths)),
             (Action::Convert(t), MenuKind::Rows(_)) => self.convert_files(paths, t),
             // A row's menu's own files, whatever is selected by now.
             (Action::Cut, MenuKind::Rows(_)) => self.clip_paths(paths, true),
