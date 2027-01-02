@@ -22,8 +22,8 @@ use crate::explorer::{self, ColKind, Layout, Row};
 use crate::listgroups::Spots;
 use crate::motion;
 
-/// The springs' stiffness: nine tenths of the way in 0.2 s, there in about 0.35.
-const STIFF: f32 = 19.0;
+/// The springs' stiffness: nine tenths of the way in 0.17 s, there in about 0.3.
+const STIFF: f32 = 23.0;
 /// A file this near its place (DIPs) is there.
 const THERE: f32 = 0.3;
 /// The longest step a spring takes in a frame: one that took longer to draw doesn't make the files jump.
@@ -132,8 +132,8 @@ impl Mover {
     /// A frame on, `dt` seconds, towards `to`.
     fn step(&mut self, to: &Spot, text_w: f32, dt: f32) {
         /// A name's fade out of one look, and into another.
-        const OUT: f32 = 0.07;
-        const IN: f32 = 0.12;
+        const OUT: f32 = 0.06;
+        const IN: f32 = 0.1;
         self.aim = to.at;
         if self.look.runs_on(to.look, text_w) {
             self.look = to.look;
@@ -908,7 +908,7 @@ mod tests {
             m.step(&beside, 80.0, 1.0 / 120.0);
             // It changes only when nothing of it shows, and never jumps.
             assert!(m.look == was || m.name == 0.0);
-            assert!((m.name - last).abs() < 0.13);
+            assert!((m.name - last).abs() < 0.15);
             last = m.name;
         }
         assert!(m.look == beside.look && m.name == 1.0 && m.now.iter().zip(&beside.at).all(|(a, b)| (a - b).abs() < 0.1));

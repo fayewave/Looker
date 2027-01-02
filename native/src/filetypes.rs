@@ -124,9 +124,11 @@ impl Default for Choices {
 }
 
 impl Choices {
-    /// Someone who had Looker before this page: Windows' default apps, as it always was.
+    /// What a settings file without a line for a kind means. Someone who had Looker before this page: Windows' default
+    /// apps, as it always was; but archives open in Looker for everyone who hasn't said otherwise since they got their window.
     pub fn existing() -> Self {
-        Choices { kinds: Kind::ALL.map(|_| Opener::Windows), types: Vec::new(), extras: Vec::new() }
+        let kinds = Kind::ALL.map(|k| if k == Kind::Archives { Opener::Looker } else { Opener::Windows });
+        Choices { kinds, types: Vec::new(), extras: Vec::new() }
     }
 
     fn own(&self, ext: &str) -> Option<&Opener> {
@@ -203,8 +205,9 @@ impl Choices {
     /// The settings file's lines.
     pub fn lines(&self) -> String {
         let mut out = String::new();
+        let unsaid = Choices::existing();
         for k in Kind::ALL {
-            if self.kinds[k as usize] != Opener::Windows {
+            if self.kinds[k as usize] != unsaid.kinds[k as usize] {
                 out.push_str(&format!("open.kind.{}={}\n", k.key(), write(&self.kinds[k as usize])));
             }
         }
@@ -225,7 +228,8 @@ impl Choices {
                     self.kinds[k as usize] = o;
                 }
             }
-            "type" if EXTENSIONS.contains(&name) && self.own(name).is_none() => self.types.push((name.to_string(), o)),
+            // (Not one that's the same as its kind: it follows it.)
+            "type" if EXTENSIONS.contains(&name) && self.own(name).is_none() && *self.of(name) != o => self.types.push((name.to_string(), o)),
             "extra" if clean(name).as_deref() == Some(name) && !self.extras.iter().any(|(e, _)| e == name) => self.extras.push((name.to_string(), o)),
             _ => {}
         }
@@ -341,7 +345,7 @@ mod tests {
         for (e, looker) in [("jpg", true), ("cr2", true), ("mp4", true), ("wav", true), ("pdf", true), ("stl", true), ("docx", false), ("txt", false), ("zip", true), ("py", false), ("blend", false)] {
             assert_eq!(*new.of(e) == Opener::Looker, looker, "{e}");
         }
-        assert!(EXTENSIONS.iter().all(|e| *Choices::existing().of(e) == Opener::Windows));
+        assert!(EXTENSIONS.iter().all(|e| (*Choices::existing().of(e) == Opener::Looker) == (Kind::of(e) == Some(Kind::Archives))));
     }
 
     #[test]
@@ -360,6 +364,10 @@ mod tests {
         assert_eq!(c.source("nope"), None);
         assert_eq!(back(&c), c);
         assert_eq!(back(&Choices::existing()), Choices::existing());
+        // Archives put back on Windows' default stay there.
+        let mut w = Choices::existing();
+        w.set(Slot::Kind(Kind::Archives as u8), Opener::Windows);
+        assert_eq!((w.lines().as_str(), back(&w)), ("open.kind.archives=windows\n", w));
         c.follow(i("wav"));
         assert_eq!(*c.of("wav"), Opener::Looker);
         assert!(c.types.is_empty());

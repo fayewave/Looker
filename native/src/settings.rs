@@ -1060,7 +1060,7 @@ pub fn parse(text: &str) -> Settings {
     let mut s = Settings::default();
     s.welcome_seen = crate::app::SEEN_VIEWER;
     let mut old_collections: Vec<u8> = Vec::new();
-    // A file from before the File types page has no lines of it: Windows' default apps, as before.
+    // A file from before the File types page has no lines of it: Windows' default apps, as before (archives in Looker).
     s.open_with = crate::filetypes::Choices::existing();
     // The first style line replaces the presets; before styles, `subtitle_size` was the one setting.
     let (mut styles_read, mut legacy_size, mut styles_v) = (false, None, 1);
